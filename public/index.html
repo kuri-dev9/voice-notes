@@ -1,0 +1,447 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>음성 노트</title>
+<style>
+  :root {
+    --bg: #fbfbfa;
+    --sidebar: #f7f8fa;
+    --card: #ffffff;
+    --text: #1a1a2e;
+    --muted: #8a8a93;
+    --accent: #5b5bd6;
+    --accent-soft: #eceaff;
+    --border: #e9e9e7;
+    --danger: #dc2626;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background: var(--bg); color: var(--text);
+  }
+  button { font-family: inherit; }
+  .app { display: flex; height: 100vh; }
+
+  /* ---------- 사이드바 (데스크톱 전용) ---------- */
+  .sidebar {
+    width: 240px; flex-shrink: 0; background: var(--sidebar); border-right: 1px solid var(--border);
+    padding: 18px 14px; overflow-y: auto; display: none;
+  }
+  .brand { font-weight: 700; margin-bottom: 16px; font-size: 1.05em; }
+  .new-btn {
+    width: 100%; background: var(--accent); color: white; border: none; border-radius: 8px;
+    padding: 11px; font-weight: 600; font-size: 0.88em; margin-bottom: 14px; cursor: pointer;
+  }
+  .new-btn.recording { background: var(--danger); }
+  .hist-item {
+    padding: 10px 10px; border-radius: 8px; font-size: 0.85em; margin-bottom: 4px; cursor: pointer;
+    display: flex; justify-content: space-between; align-items: center; gap: 8px;
+  }
+  .hist-item:hover { background: var(--accent-soft); }
+  .hist-item .meta { color: var(--muted); font-size: 0.78em; }
+
+  /* ---------- 메인 영역 ---------- */
+  .main { flex: 1; min-width: 0; overflow-y: auto; }
+  .main-inner { max-width: 760px; margin: 0 auto; padding: 24px 20px 60px; }
+
+  .topbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; }
+  .topbar h1 { font-size: 1.3em; margin: 0; }
+  .status-text { color: var(--muted); font-size: 0.85em; }
+
+  .card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+    padding: 18px; margin-bottom: 16px; box-shadow: 0 1px 2px rgba(0,0,0,0.03);
+  }
+  .card-title { font-size: 0.78em; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 12px; }
+
+  /* 모바일 녹음 카드 (데스크톱에서는 숨김) */
+  .record-card-mobile { display: flex; align-items: center; justify-content: space-between; }
+  .rec-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--danger); margin-right: 8px; animation: blink 1.3s infinite; display: inline-block; vertical-align: middle; }
+  @keyframes blink { 0%,100% { opacity: 1; } 50% { opacity: 0.3; } }
+  .btn { border: none; border-radius: 8px; padding: 10px 18px; font-weight: 600; font-size: 0.88em; cursor: pointer; }
+  .btn-primary { background: var(--accent); color: white; }
+  .btn-primary.recording { background: var(--danger); }
+  .btn-ghost { background: var(--accent-soft); color: var(--accent); }
+
+  .content { display: flex; flex-direction: column; gap: 16px; }
+
+  .transcript-line { display: flex; gap: 10px; margin-bottom: 12px; align-items: flex-start; }
+  .avatar {
+    width: 26px; height: 26px; border-radius: 50%; flex-shrink: 0;
+    display: flex; align-items: center; justify-content: center; font-size: 0.72em; font-weight: 700; color: white;
+  }
+  .transcript-line .name { font-weight: 700; font-size: 0.82em; margin-bottom: 2px; }
+  .transcript-line .text { font-size: 0.92em; line-height: 1.5; }
+
+  .summary-list { margin: 0; padding-left: 18px; }
+  .summary-list li { margin-bottom: 8px; font-size: 0.92em; line-height: 1.5; }
+  .summary-body { white-space: pre-wrap; font-size: 0.92em; line-height: 1.6; margin: 0; }
+
+  .empty-hint { color: var(--muted); font-size: 0.88em; }
+
+  .retry-btn {
+    margin-top: 10px; border: 1px solid var(--border); background: transparent;
+    color: var(--text); padding: 8px 14px; border-radius: 8px; cursor: pointer; font-size: 0.88em;
+  }
+  .retry-btn:hover { background: var(--accent-soft); }
+  .error-text { color: var(--danger); font-size: 0.88em; margin: 0 0 4px; }
+
+  /* 모바일 전용 지난 기록 카드 */
+  .hist-card-mobile .row {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 9px 0; border-bottom: 1px solid var(--border); font-size: 0.88em; cursor: pointer;
+  }
+  .hist-card-mobile .row:last-child { border-bottom: none; }
+  .badge { font-size: 0.72em; padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+
+  /* ---------- 데스크톱(넓은 화면): 사이드바 + 2단 레이아웃 ---------- */
+  @media (min-width: 860px) {
+    .sidebar { display: block; }
+    .main-inner { max-width: none; padding: 20px 28px 40px; }
+    .record-card-mobile, .hist-card-mobile { display: none; }
+    .content { flex-direction: row; align-items: flex-start; }
+    .content > .card { flex: 1; min-width: 0; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">음성 노트</div>
+    <button class="new-btn rec-btn">녹음 시작</button>
+    <div class="status-text status-el" style="margin-bottom: 14px;"></div>
+    <div class="hist-list"></div>
+  </aside>
+
+  <div class="main">
+    <div class="main-inner">
+      <div class="topbar">
+        <h1>음성 노트</h1>
+        <div class="status-text status-el"></div>
+      </div>
+
+      <div class="card record-card-mobile">
+        <div>
+          <div style="font-weight:600;">대화를 녹음해보세요</div>
+          <div class="status-text status-el" style="margin-top:2px;"></div>
+        </div>
+        <button class="btn btn-primary rec-btn">녹음 시작</button>
+      </div>
+
+      <div class="content">
+        <div class="card">
+          <div class="card-title">전사 결과</div>
+          <div class="result-transcript"><div class="empty-hint">아직 녹음된 내용이 없어요.</div></div>
+        </div>
+        <div class="card">
+          <div class="card-title">요약</div>
+          <div class="result-summary"><div class="empty-hint">전사가 끝나면 자동으로 요약돼요.</div></div>
+        </div>
+      </div>
+
+      <div class="card hist-card-mobile">
+        <div class="card-title">지난 기록</div>
+        <div class="hist-list-mobile"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+let mediaRecorder, chunks = [], stream;
+let recordingStartTime = 0, lastConfirmedTime = 0;
+let confirmedText = "", pendingText = "";
+let fastTimer = null, correctionTimer = null;
+let fastBusy = false, correctionBusy = false;
+let activeViewId = null;
+const recBtns = document.querySelectorAll(".rec-btn");
+const statusEls = document.querySelectorAll(".status-el");
+const transcriptEl = document.querySelector(".result-transcript");
+const summaryEl = document.querySelector(".result-summary");
+const histListEl = document.querySelector(".hist-list");
+const histListMobileEl = document.querySelector(".hist-list-mobile");
+
+const SPEAKER_COLORS = ["#2563eb", "#16a34a", "#db2777", "#eab308", "#7c3aed"];
+
+function setStatus(text) {
+  statusEls.forEach(el => el.textContent = text || "");
+}
+
+function setRecordingUi(isRecording) {
+  recBtns.forEach(btn => {
+    btn.textContent = isRecording ? "녹음 중지" : "녹음 시작";
+    btn.classList.toggle("recording", isRecording);
+  });
+}
+
+function pickMimeType() {
+  const candidates = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"];
+  return candidates.find(t => window.MediaRecorder && MediaRecorder.isTypeSupported(t)) || "";
+}
+
+recBtns.forEach(btn => btn.addEventListener("click", async () => {
+  if (mediaRecorder && mediaRecorder.state === "recording") {
+    mediaRecorder.stop();
+    return;
+  }
+  try {
+    // 대면 대화 + 스피커로 재생되는 소리(라디오 등)까지 잡아야 해서, 브라우저의 에코 캔슬링/잡음
+    // 억제를 끈다. 켜져 있으면 "내 스피커에서 나는 소리"로 인식해 오히려 지워버린다.
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+    });
+  } catch (e) {
+    setStatus("마이크 접근 권한이 필요해요: " + e.message);
+    return;
+  }
+  chunks = [];
+  confirmedText = "";
+  pendingText = "";
+  lastConfirmedTime = 0;
+  recordingStartTime = Date.now();
+
+  const mimeType = pickMimeType();
+  mediaRecorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+  mediaRecorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+  mediaRecorder.onstop = onRecordingStop;
+  mediaRecorder.start(1000); // 1초마다 데이터 플러시 (실시간 미리보기용 누적 블롭 생성을 위해)
+  setRecordingUi(true);
+  setStatus("녹음 중...");
+  updateLivePreview();
+
+  fastTimer = setInterval(runFastPreview, 5000);
+  correctionTimer = setInterval(runCorrectionPass, 10000);
+}));
+
+function currentBlob() {
+  return new Blob(chunks, { type: mediaRecorder.mimeType || "audio/webm" });
+}
+
+async function fetchPartialText(model, tailSeconds) {
+  const form = new FormData();
+  const blob = currentBlob();
+  const ext = blob.type.includes("mp4") ? "mp4" : "webm";
+  form.append("audio", blob, `partial.${ext}`);
+  form.append("model", model);
+  form.append("tail_seconds", String(tailSeconds));
+  const res = await fetch("/api/recordings/partial", { method: "POST", body: form });
+  const data = await res.json();
+  return (data.text || "").trim();
+}
+
+async function runFastPreview() {
+  if (fastBusy || !chunks.length) return;
+  fastBusy = true;
+  try {
+    const text = await fetchPartialText("preview", 6);
+    if (text) {
+      pendingText = pendingText ? pendingText + " " + text : text;
+      updateLivePreview();
+    }
+  } catch (e) {
+    // 미리보기 실패는 조용히 무시 (최종본에는 영향 없음)
+  } finally {
+    fastBusy = false;
+  }
+}
+
+async function runCorrectionPass() {
+  if (correctionBusy || !chunks.length) return;
+  correctionBusy = true;
+  const elapsed = (Date.now() - recordingStartTime) / 1000;
+  const span = Math.max(1, elapsed - lastConfirmedTime);
+  try {
+    const text = await fetchPartialText("final", span);
+    confirmedText = confirmedText ? confirmedText + " " + text : text;
+    pendingText = "";
+    lastConfirmedTime = elapsed;
+    updateLivePreview();
+  } catch (e) {
+    // 보정 실패해도 다음 주기에 다시 시도되므로 무시
+  } finally {
+    correctionBusy = false;
+  }
+}
+
+function updateLivePreview() {
+  const confirmed = confirmedText ? escapeHtml(confirmedText) : "";
+  const pending = pendingText ? `<span style="opacity:0.55;">${escapeHtml(pendingText)}</span>` : "";
+  const combined = [confirmed, pending].filter(Boolean).join(" ");
+  transcriptEl.innerHTML = combined
+    ? `<div class="transcript-line"><div class="text">${combined}</div></div>`
+    : `<div class="empty-hint">듣는 중...</div>`;
+}
+
+async function onRecordingStop() {
+  stream.getTracks().forEach(t => t.stop());
+  setRecordingUi(false);
+  clearInterval(fastTimer);
+  clearInterval(correctionTimer);
+
+  const blob = new Blob(chunks, { type: mediaRecorder.mimeType || "audio/webm" });
+  setStatus("업로드 중...");
+  renderResult({ status: "transcribing", transcript: null, summary: null });
+
+  const form = new FormData();
+  const ext = blob.type.includes("mp4") ? "mp4" : "webm";
+  form.append("audio", blob, `recording.${ext}`);
+
+  try {
+    const data = await safeFetchJson("/api/recordings", { method: "POST", body: form });
+    await pollRecording(data.id);
+  } catch (e) {
+    setStatus("업로드 실패 (네트워크 확인 후 다시 녹음해주세요): " + e.message);
+  }
+}
+
+const STATUS_LABEL = {
+  transcribing: "텍스트 변환 중...",
+  summarizing: "요약 중...",
+  done: "완료",
+  error: "처리 실패",
+};
+
+// 무료 터널 특성상 응답이 간헐적으로 HTML 에러 페이지로 올 때가 있어서, 실패하면 몇 번 더 시도해본다.
+async function safeFetchJson(url, options, retries = 2) {
+  for (let i = 0; i <= retries; i++) {
+    try {
+      const res = await fetch(url, options);
+      const contentType = res.headers.get("content-type") || "";
+      if (!contentType.includes("application/json")) throw new Error("일시적 연결 문제");
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "요청 실패");
+      return data;
+    } catch (e) {
+      if (i === retries) throw e;
+      await new Promise(r => setTimeout(r, 1000 * (i + 1)));
+    }
+  }
+}
+
+async function pollRecording(id) {
+  activeViewId = id;
+  for (;;) {
+    if (activeViewId !== id) return; // 사용자가 다른 기록을 보러 이동함 - 화면 덮어쓰기 중단
+    let data;
+    try {
+      data = await safeFetchJson(`/api/recordings/${id}`);
+    } catch (e) {
+      if (activeViewId !== id) return;
+      setStatus("연결 불안정, 재확인 중...");
+      await new Promise(r => setTimeout(r, 2000));
+      continue;
+    }
+    if (activeViewId !== id) return;
+    setStatus(STATUS_LABEL[data.status] || data.status);
+    renderResult(data);
+    if (data.status === "done" || data.status === "error") {
+      loadHistory();
+      return;
+    }
+    await new Promise(r => setTimeout(r, 1500));
+  }
+}
+
+async function retryRecording(id) {
+  setStatus("다시 시도하는 중...");
+  try {
+    const data = await safeFetchJson(`/api/recordings/${id}/retry`, { method: "POST" });
+    await pollRecording(data.id);
+  } catch (e) {
+    setStatus("재시도 요청 실패, 버튼을 다시 눌러주세요.");
+  }
+}
+
+function escapeHtml(s) {
+  return s.replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+}
+
+function speakerColor(name) {
+  const idx = [...name].reduce((a, c) => a + c.charCodeAt(0), 0) % SPEAKER_COLORS.length;
+  return SPEAKER_COLORS[idx];
+}
+
+function renderTranscript(text) {
+  const lines = text.split("\n").filter(l => l.trim());
+  const speakerLine = /^\[(.+?)\]\s*(.*)$/;
+  if (lines.length && lines.every(l => speakerLine.test(l) || l === lines[0])) {
+    const matched = lines.map(l => l.match(speakerLine));
+    if (matched.every(Boolean)) {
+      return matched.map(m => {
+        const [, speaker, text] = m;
+        const color = speakerColor(speaker);
+        const initial = speaker.replace(/[^0-9]/g, "") || speaker[0];
+        return `<div class="transcript-line">
+          <div class="avatar" style="background:${color}">${escapeHtml(initial)}</div>
+          <div><div class="name" style="color:${color}">${escapeHtml(speaker)}</div><div class="text">${escapeHtml(text)}</div></div>
+        </div>`;
+      }).join("");
+    }
+  }
+  return `<div class="transcript-line"><div class="text">${escapeHtml(text)}</div></div>`;
+}
+
+function renderResult(data) {
+  const liveText = [confirmedText, pendingText].filter(Boolean).join(" ");
+  if (data.transcript) {
+    transcriptEl.innerHTML = renderTranscript(data.transcript);
+  } else if (data.status === "transcribing" && liveText) {
+    transcriptEl.innerHTML = `<div class="transcript-line"><div class="text">${escapeHtml(liveText)}</div></div>
+      <div class="empty-hint" style="margin-top:8px;">최종본(화자 구분 포함)으로 정리하는 중...</div>`;
+  } else {
+    transcriptEl.innerHTML = `<div class="empty-hint">${data.status === "transcribing" ? "텍스트 변환 중..." : "아직 녹음된 내용이 없어요."}</div>`;
+  }
+
+  if (data.status === "summarizing") {
+    summaryEl.innerHTML = `<div class="empty-hint">요약 처리 중...</div>`;
+  } else if (data.status === "done") {
+    summaryEl.innerHTML = data.summary
+      ? `<pre class="summary-body">${escapeHtml(data.summary)}</pre>`
+      : `<div class="empty-hint">요약 없음 (ANTHROPIC_API_KEY 설정 필요)</div>`;
+  } else if (data.status === "error") {
+    summaryEl.innerHTML = `
+      <p class="error-text">처리 실패: ${escapeHtml(data.error || "알 수 없는 오류")}</p>
+      <button class="retry-btn" id="retryBtn">다시 시도</button>`;
+    const retryBtn = document.getElementById("retryBtn");
+    if (retryBtn) retryBtn.addEventListener("click", () => retryRecording(data.id));
+  } else {
+    summaryEl.innerHTML = `<div class="empty-hint">전사가 끝나면 자동으로 요약돼요.</div>`;
+  }
+}
+
+async function loadHistory() {
+  const items = await safeFetchJson("/api/recordings");
+  const rowsHtml = items.map(i => `
+    <div class="hist-item-src" data-id="${i.id}">
+      <span>${i.created_at.replace("T", " ").slice(5, 16)}</span>
+      <span class="meta">${i.status}</span>
+    </div>
+  `).join("") || "<div class='empty-hint'>아직 기록이 없어요.</div>";
+
+  histListEl.innerHTML = rowsHtml.replaceAll('class="hist-item-src"', 'class="hist-item"');
+  histListMobileEl.innerHTML = (items.map(i => `
+    <div class="row" data-id="${i.id}"><span>${i.created_at.replace("T", " ").slice(5, 16)}</span><span class="badge">${i.status}</span></div>
+  `).join("")) || "<div class='empty-hint'>아직 기록이 없어요.</div>";
+
+  [...histListEl.querySelectorAll("[data-id]"), ...histListMobileEl.querySelectorAll("[data-id]")].forEach(el => {
+    el.addEventListener("click", async () => {
+      activeViewId = el.dataset.id; // 다른 녹음을 보러 이동 - 기존 폴링이 이 화면을 덮어쓰지 않게 함
+      const data = await safeFetchJson(`/api/recordings/${el.dataset.id}`);
+      if (activeViewId !== el.dataset.id) return; // 그 사이 또 다른 항목을 클릭했으면 무시
+      setStatus(STATUS_LABEL[data.status] || data.status);
+      renderResult(data);
+      if (data.status === "transcribing" || data.status === "summarizing") {
+        pollRecording(el.dataset.id);
+      }
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    });
+  });
+}
+
+loadHistory();
+</script>
+</body>
+</html>

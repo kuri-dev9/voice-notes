@@ -1,0 +1,17 @@
+services:
+  voice-notes:
+    build: .
+    ports:
+      - "${VOICE_NOTES_PORT:-8095}:8000"
+    volumes:
+      - ./data:/app/data
+      - ./data/hf-cache:/root/.cache/huggingface
+      - ./public:/app/public
+    environment:
+      - DATA_DIR=/app/data
+      - FASTER_WHISPER_MODEL=${FASTER_WHISPER_MODEL:-medium}
+      - FASTER_WHISPER_PREVIEW_MODEL=${FASTER_WHISPER_PREVIEW_MODEL:-small}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - ANTHROPIC_MODEL=${ANTHROPIC_MODEL:-claude-sonnet-5}
+      - HF_TOKEN=${HF_TOKEN:-}
+    restart: unless-stopped
