@@ -152,10 +152,9 @@
 
 <script>
 let mediaRecorder, chunks = [], stream;
-let recordingStartTime = 0, lastConfirmedTime = 0;
-let confirmedText = "", pendingText = "";
-let fastTimer = null, correctionTimer = null;
-let fastBusy = false, correctionBusy = false;
+let liveText = "";
+let fastTimer = null;
+let fastBusy = false;
 let activeViewId = null;
 const recBtns = document.querySelectorAll(".rec-btn");
 const statusEls = document.querySelectorAll(".status-el");
@@ -198,10 +197,7 @@ recBtns.forEach(btn => btn.addEventListener("click", async () => {
     return;
   }
   chunks = [];
-  confirmedText = "";
-  pendingText = "";
-  lastConfirmedTime = 0;
-  recordingStartTime = Date.now();
+  liveText = "";
 
   const mimeType = pickMimeType();
   mediaRecorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
@@ -212,8 +208,7 @@ recBtns.forEach(btn => btn.addEventListener("click", async () => {
   setStatus("녹음 중...");
   updateLivePreview();
 
-  fastTimer = setInterval(runFastPreview, 5000);
-  correctionTimer = setInterval(runCorrectionPass, 10000);
+  fastTimer = setInterval(runFastPreview, 4000);
 }));
 
 function currentBlob() {
@@ -236,9 +231,9 @@ async function runFastPreview() {
   if (fastBusy || !chunks.length) return;
   fastBusy = true;
   try {
-    const text = await fetchPartialText("preview", 6);
+    const text = await fetchPartialText("preview", 5);
     if (text) {
-      pendingText = pendingText ? pendingText + " " + text : text;
+      liveText = liveText ? liveText + " " + text : text;
       updateLivePreview();
     }
   } catch (e) {
@@ -248,30 +243,9 @@ async function runFastPreview() {
   }
 }
 
-async function runCorrectionPass() {
-  if (correctionBusy || !chunks.length) return;
-  correctionBusy = true;
-  const elapsed = (Date.now() - recordingStartTime) / 1000;
-  const span = Math.max(1, elapsed - lastConfirmedTime);
-  try {
-    const text = await fetchPartialText("final", span);
-    confirmedText = confirmedText ? confirmedText + " " + text : text;
-    pendingText = "";
-    lastConfirmedTime = elapsed;
-    updateLivePreview();
-  } catch (e) {
-    // 보정 실패해도 다음 주기에 다시 시도되므로 무시
-  } finally {
-    correctionBusy = false;
-  }
-}
-
 function updateLivePreview() {
-  const confirmed = confirmedText ? escapeHtml(confirmedText) : "";
-  const pending = pendingText ? `<span style="opacity:0.55;">${escapeHtml(pendingText)}</span>` : "";
-  const combined = [confirmed, pending].filter(Boolean).join(" ");
-  transcriptEl.innerHTML = combined
-    ? `<div class="transcript-line"><div class="text">${combined}</div></div>`
+  transcriptEl.innerHTML = liveText
+    ? `<div class="transcript-line"><div class="text">${escapeHtml(liveText)}</div></div>`
     : `<div class="empty-hint">듣는 중...</div>`;
 }
 
@@ -279,7 +253,6 @@ async function onRecordingStop() {
   stream.getTracks().forEach(t => t.stop());
   setRecordingUi(false);
   clearInterval(fastTimer);
-  clearInterval(correctionTimer);
 
   const blob = new Blob(chunks, { type: mediaRecorder.mimeType || "audio/webm" });
   setStatus("업로드 중...");
@@ -385,7 +358,6 @@ function renderTranscript(text) {
 }
 
 function renderResult(data) {
-  const liveText = [confirmedText, pendingText].filter(Boolean).join(" ");
   if (data.transcript) {
     transcriptEl.innerHTML = renderTranscript(data.transcript);
   } else if (data.status === "transcribing" && liveText) {
