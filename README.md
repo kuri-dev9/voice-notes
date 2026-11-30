@@ -15,6 +15,15 @@ PC와 폰 브라우저 양쪽에서 쓸 수 있도록 반응형으로 만들어�
   오디오를 들고 있다가 다시 연결되면 이어서 보냅니다(최대 약 2분). 서버가 재시작돼도 받아둔 데까지는 남습니다.
 - **화자 분리**: 최종본에는 "화자 1 / 화자 2"처럼 누가 말했는지 구분해서 표시합니다. 단어 단위로
   화자를 붙여서 한 문장 안에서 화자가 바뀌어도 나눠 표시합니다. 별도 토큰/약관 동의가 필요 없습니다.
+- **녹음 후 화자 수 고르기**: 정밀 처리가 찾아낸 목소리 묶음(예: 6개)을 남겨 두고, 결과 화면의 "화자 수"에서
+  실제 인원(예: 3명)을 고르면 비슷한 목소리끼리 합쳐 바로 다시 그립니다. 다시 받아쓰지 않아서 1초 안에 바뀌고,
+  "자동"으로 언제든 되돌릴 수 있습니다. 녹음 전에 화자 수를 고르는 방식도 그대로 쓸 수 있습니다.
+- **용어집**: 영어 약어·업무 용어(VoLTE, eNB 등)를 받아쓰기 힌트로 줍니다. 화면에서 직접 추가·삭제하고,
+  API 키가 있으면 녹음이 끝날 때마다 AI가 전사본에서 용어를 골라 갱신합니다. 힌트가 대화 주제와 맞지 않아
+  엉뚱한 말이 나오는 조각은 힌트 없이 다시 받아씁니다.
+- **용어 고치기 (선택, `GLOSSARY_FIX=1`)**: 힌트를 줘도 "틸트", "볼트"처럼 한글로 적힌 영어 용어를 용어집 표기로
+  바꿉니다. 바꾼 기록은 결과 json(`glossary_fix`, `text_original`)에 남습니다.
+- **탭**: "녹음·요약"과 "번역(준비 중)". 번역은 아직 자리만 있습니다.
 - **요약**: Anthropic API 키가 설정되어 있으면 핵심 요약/결정 사항/액션 아이템 형태로 자동 요약합니다.
 - **반응형 UI**: 좁은 화면(폰)은 카드형 레이아웃, 넓은 화면(PC)은 사이드바 + 2단 레이아웃.
 - **재시도**: 처리 중 실패하거나(컨테이너 재시작 등) 끊긴 작업은 자동으로 몇 번 재시도하고,
@@ -28,14 +37,17 @@ PC와 폰 브라우저 양쪽에서 쓸 수 있도록 반응형으로 만들어�
    │  WebSocket /ws/stream (100ms 단위)       ※ 미지원 브라우저는 녹음 후 업로드
    ▼
 [Docker] 웹 서버 (server/app.py, server/stream.py)
-   ├─ 스트리밍 세션: 1초마다 미확정 구간 재전사 → 두 번 연속 같은 앞부분만 확정(LocalAgreement)
-   │                  발화가 끝나면 화자 임베딩 → 온라인 군집화로 [화자 N]
+   ├─ 스트리밍 세션 (STREAM_MODE)
+   │    rolling(기본): 1초마다 미확정 구간 재전사 → 두 번 연속 같은 앞부분만 확정(LocalAgreement)
+   │    utterance/hybrid(시제품): 쉼이 오면 그 구간만 한 번 받아써 확정 (hybrid는 말하는 도중 Zipformer 임시 글자)
+   │    발화가 끝나면 화자 임베딩 → 온라인 군집화로 [화자 N], 5초마다 전체 발화를 다시 묶어 번호 보정
    └─ 녹음 종료 후: 전체 정밀 처리, 저장, 재시도, 요약(Anthropic API, 선택)
    │  HTTP (host.docker.internal:8096)
    ▼
 [macOS 직접 실행] 추론 워커 (worker/)    ── 상태 없음: 오디오를 받아 결과만 돌려줌
    ├─ mlx-whisper large-v3-turbo  ── 전사 (Apple GPU / Metal)
-   └─ SpeechBrain ECAPA + 군집화   ── 화자 분리 (Apple GPU / MPS)
+   ├─ SpeechBrain ECAPA + 군집화   ── 화자 분리 (Apple GPU / MPS), 목소리 묶음 다시 묶기(/regroup, CPU)
+   └─ Zipformer (sherpa-onnx)      ── hybrid 방식의 임시 글자 (CPU, 세션별 상태가 있는 유일한 부분)
    │
    ▼
 ./data - 녹음 파일 / 전사(.txt, .json) / 요약 / meta.json
@@ -84,9 +96,17 @@ cp .env.example .env
 
 ## 화자 분리
 
-별도 설정 없이 동작합니다. 화자 수를 자동으로 추정하며, 업로드 시 `num_speakers`를 주면
-그 수에 맞춰 합칩니다. 화자를 너무 잘게 나누면 `.env`의 `WORKER_SPK_THRESHOLD`를 올리고(예: 0.75),
-다른 사람을 한 명으로 합치면 내립니다(예: 0.65). 변경 후 `./vn.sh worker restart`.
+별도 설정 없이 동작합니다. 화자 수를 자동으로 추정합니다.
+
+- **화자가 실제보다 많이 나오면** 결과 화면의 "화자 수"에서 실제 인원을 고르세요. 한 사람이 여러 목소리
+  묶음으로 갈라진 경우를 고쳐 줍니다. 반대로 묶음 하나에 여러 사람이 섞인 경우(실제보다 적게 나옴)는
+  고치지 못합니다.
+- 녹음 전에 화자 수를 고르면(업로드 시 `num_speakers`) 처음부터 그 수에 맞춰 합칩니다. 결과는 녹음 후에
+  같은 수를 고른 것과 같습니다.
+- 전반적으로 너무 잘게 나누면 `.env`의 `WORKER_SPK_THRESHOLD`를 올리고(예: 0.7), 다른 사람을 한 명으로
+  합치면 내립니다(예: 0.55). 변경 후 `./vn.sh worker restart`.
+- 스피커로 튼 소리를 마이크로 받으면(스피커폰 등) 잡음 때문에 화자가 많이 갈라지고 받아쓰기도 나빠집니다.
+  `bench/results/acoustic/README.md`의 흉내 시험 참고.
 
 ## 환경 변수 (`.env`)
 
@@ -97,7 +117,15 @@ cp .env.example .env
 | `ANTHROPIC_MODEL` | 요약에 쓸 모델명 | `claude-sonnet-5` |
 | `WORKER_PORT` | 추론 워커 포트 (127.0.0.1 전용) | `8096` |
 | `WORKER_WHISPER_MODEL` | 전사 모델 (mlx-community 변환본) | `mlx-community/whisper-large-v3-turbo` |
-| `WORKER_SPK_THRESHOLD` | 화자 군집 기준값 (클수록 화자를 적게 봄) | `0.7` |
+| `WORKER_SPK_THRESHOLD` | 정밀 처리 화자 군집 기준값 (코사인 거리, 클수록 화자를 적게 봄) | `0.62` |
+| `STREAM_TICK_SEC` | 실시간(rolling) 받아쓰기 간격(초). 늘리면 GPU를 덜 쓰고 글자가 늦게 뜸 | `1.0` |
+| `STREAM_MODE` | 실시간 받아쓰기 방식 `rolling` / `utterance` / `hybrid` (뒤의 둘은 시제품) | `rolling` |
+| `STREAM_SEG_MAX_SEC` | utterance/hybrid에서 이보다 긴 발화는 짧은 쉼에서 먼저 잘라 확정(초) | `4.0` |
+| `STREAM_VAD_RATIO` | utterance/hybrid에서 잡음 바닥의 몇 배부터 말소리로 볼지 | `1.6` |
+| `STREAM_SPK_SIM` | 실시간 화자 판별 기준 (코사인 유사도) | `0.55` |
+| `STREAM_SPK_THRESHOLD` | 실시간 화자 다시 묶기 기준 (코사인 거리) | `0.5` |
+| `GLOSSARY_FIX` | 정밀 처리 뒤 한글로 적힌 영어 용어를 용어집 표기로 고치기 (`1`이면 켬) | `0` |
+| `WORKER_ZIPFORMER_DIR` | hybrid 임시 글자용 Zipformer 모델 위치 | `bench/downloads/zipformer-kangkyu` |
 | `WORKER_HF_HOME` | 워커 모델 캐시 위치 (비우면 `~/.cache/huggingface`) | (없음) |
 
 ## `vn.sh` 명령어
@@ -147,17 +175,22 @@ voice-notes/
 ├── Dockerfile
 ├── .env.example
 ├── server/                    # [Docker] 웹 서버
-│   ├── app.py                 # FastAPI 백엔드 (업로드/저장/재시도/요약 API, 추론은 워커 호출)
+│   ├── app.py                 # FastAPI 백엔드 (업로드/저장/재시도/요약/화자 수 변경 API, 추론은 워커 호출)
+│   ├── stream.py              # 실시간 세션 (받아쓰기 방식, 확정, 실시간 화자)
+│   ├── glossary.py            # 용어집 (힌트 문자열, AI 갱신)
+│   ├── glossary_fix.py        # 한글로 적힌 영어 용어 고치기 (GLOSSARY_FIX)
 │   └── requirements.txt
 ├── worker/                    # [macOS 직접 실행] 추론 워커
-│   ├── app.py                 # /transcribe, /health
+│   ├── app.py                 # /transcribe, /regroup, /cluster, /embed, /partial, /health
 │   ├── diarize.py             # 화자 분리 (ECAPA 임베딩 + 군집화, 단어 단위 화자 매칭)
 │   └── requirements.txt
 ├── bench/scripts/             # 정확도/속도/자원 측정 스크립트
 ├── public/
-│   └── index.html             # 프론트엔드 (반응형, 바닐라 JS)
+│   ├── index.html             # 프론트엔드 (반응형, 탭: 녹음·요약 / 번역 준비 중)
+│   └── app.js
 ├── data/                       # 런타임 생성, git 추적 안 함
-│   ├── recordings/ transcripts/ summaries/ meta.json
+│   ├── recordings/ transcripts/ summaries/ meta.json, glossary.json
+│   ├── translations/           # (준비 중) 녹음별 번역 결과 자리
 │   └── worker/                 # 워커 로그/pid, 화자 모델 캐시
 └── record_and_transcribe.py   # (레거시) macOS 전용 터미널 CLI
 ```
@@ -172,4 +205,8 @@ voice-notes/
 | `POST /api/recordings` | 녹음 업로드 → 처리 시작 (즉시 응답, 백그라운드 처리). 선택: `num_speakers` |
 | `POST /api/recordings/partial` | 실시간 미리보기용 끝부분 전사 (`tail_seconds`) |
 | `POST /api/recordings/{id}/retry` | 실패한 녹음 재처리 |
+| `POST /api/recordings/{id}/speakers` | 녹음 후 화자 수 바꾸기 (`num_speakers`, 0이면 자동). 다시 받아쓰지 않음 |
+| `GET /api/recordings/{id}/translation` | (준비 중) 번역 결과. 지금은 501 |
+| `GET /api/glossary`, `POST /api/glossary/terms`, `DELETE /api/glossary/terms/{term}` | 용어집 보기·추가·삭제 |
+| `POST /api/recordings/{id}/glossary` | 이 녹음으로 용어집 AI 갱신 다시 돌리기 (API 키 필요) |
 | `WS /ws/stream` | 실시간 녹음. 브라우저→서버: int16 PCM(16kHz 모노) 바이너리, `{"type":"stop"}` / 서버→브라우저: `session`, `ack`, `update`(확정 줄·임시 텍스트), `final`. 재연결: `?resume=<id>` |
