@@ -434,6 +434,8 @@ async def finalize_stream(sess: StreamSession) -> None:
     entry = dict(get_meta(sess.id) or {"id": sess.id, "created_at": datetime.now().isoformat()})
     entry.update(status="transcribing", duration=round(sess.now, 3),
                  live_stats={**sess.stats, "stt_sec": round(sess.stats["stt_sec"], 2),
+                             "recluster_sec": round(sess.stats["recluster_sec"], 2),
+                             "recluster_max_sec": round(sess.stats["recluster_max_sec"], 3),
                              "speakers": len({ln["speaker"] for ln in sess.lines})})
     upsert_meta(entry)
     asyncio.get_running_loop().run_in_executor(None, process_recording, sess.id, wav)

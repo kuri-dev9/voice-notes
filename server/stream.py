@@ -12,6 +12,7 @@ import asyncio
 import io
 import os
 import re
+import time
 import wave
 from pathlib import Path
 
@@ -151,7 +152,8 @@ class StreamSession:
         self.last_recluster = 0.0
         self.reclustered_n = 0
         self.last_speaker: int | None = None
-        self.stats = {"ticks": 0, "stt_sec": 0.0, "embeds": 0, "errors": 0, "reclusters": 0, "relabels": 0}
+        self.stats = {"ticks": 0, "stt_sec": 0.0, "embeds": 0, "errors": 0, "reclusters": 0, "relabels": 0,
+                      "recluster_sec": 0.0, "recluster_max_sec": 0.0}
         # utterance 방식: 소리 크기로 말소리/쉼을 나눈다. 잡음 바닥은 최근 100ms RMS들의 하위 10%로 계속 추정한다
         self.mode = MODE
         self.vad_rms: list[float] = []      # 최근 30초의 100ms RMS
@@ -267,6 +269,7 @@ class StreamSession:
         if not force and self.now - self.last_recluster < RECLUSTER_SEC:
             return
         self.last_recluster, self.reclustered_n = self.now, len(idx)
+        t0 = time.perf_counter()
         try:
             r = await self.http.post(f"{self.worker_url}/cluster", json={
                 "embeddings": [[round(float(x), 5) for x in self.utts[i]["emb"]] for i in idx],
@@ -278,6 +281,9 @@ class StreamSession:
             return
         labels = dict(zip(idx, r.json()["labels"]))
         self.stats["reclusters"] += 1
+        took = time.perf_counter() - t0  # 발화가 쌓일수록 늘어나는지 1시간 시험에서 본다
+        self.stats["recluster_sec"] += took
+        self.stats["recluster_max_sec"] = max(self.stats["recluster_max_sec"], took)
 
         # 처음 말한 순서대로 1, 2, 3… 번호를 붙인다. 앞쪽 화자 번호가 녹음 중에 자꾸 바뀌지 않게 한다.
         order: dict[int, int] = {}

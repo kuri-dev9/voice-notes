@@ -3,6 +3,8 @@
 측정:
 - 확정 지연: 줄에 들어간 텍스트의 끝 시각(오디오 기준)이 실제로 흘러간 뒤 몇 초 만에 화면에 확정됐나
 - 임시 텍스트 지연: 말한 뒤 몇 초 만에 회색 임시 텍스트로라도 처음 보였나 (정답 차례 끝 기준)
+- 말 시작 → 화면 변화: 정답 차례가 시작된 뒤 화면 글자(확정+임시)가 처음 늘어나기까지. 글자 내용과 상관없어서
+  받아쓰기가 많이 틀리는 잡음 조건에서도 "말했는데 화면이 가만히 있는 시간"을 잴 수 있다
 - 종료 → 실시간 최종(final) / 종료 → 정밀 처리 완료(done) 시간
 - 실시간 결과와 정밀 결과 각각의 CER, 화자 정확도, 화자 수
 
@@ -72,6 +74,8 @@ def cer(text):
 async def main():
     lines: list[dict] = []
     commit_lag, first_seen = [], {}
+    growth: list[float] = []  # 화면 글자 수가 늘어난 시각들 (오디오 기준)
+    timeline: list[tuple] = []  # (오디오 시각, 확정 지연). 긴 녹음에서 시간이 갈수록 늘어나는지 본다
     t0 = None
     sent = 0          # 보낸 바이트
     acked = 0         # 서버가 받았다고 한 샘플 수
@@ -97,7 +101,11 @@ async def main():
                 if m["committed_end"] > state.get("committed_end", 0):
                     state["committed_end"] = m["committed_end"]
                     commit_lag.append(now - m["committed_end"])
+                    timeline.append((round(now, 2), round(now - m["committed_end"], 2)))
                 visible = norm(" ".join(l["text"] for l in lines) + m["open"]["text"] + m["tentative"])
+                if len(visible) > state.get("visible_len", 0):
+                    growth.append(now)
+                state["visible_len"] = max(state.get("visible_len", 0), len(visible))
                 # 정답 차례마다, 그 차례의 마지막 6글자가 화면(확정+임시)에 처음 나타난 시각
                 for i, t in enumerate(turns):
                     if i not in first_seen and t["end"] <= now and norm(t["text"])[-6:] in visible:
@@ -146,6 +154,9 @@ async def main():
     live = state["final"]
     refined = json.loads((DATA / "transcripts" / f"{rec_id}.json").read_text(encoding="utf-8"))
     q = lambda xs, p: round(float(np.percentile(xs, p)), 2) if xs else None
+    # 정답 차례 시작마다 그 뒤 처음으로 화면 글자가 늘어난 시각까지 (차례가 1초보다 짧으면 뺀다)
+    respond = [next((g for g in growth if g >= t["start"]), None) for t in turns if t["end"] - t["start"] >= 1.0]
+    respond = [g - t["start"] for g, t in zip(respond, [t for t in turns if t["end"] - t["start"] >= 1.0]) if g is not None]
     report = {
         "file": wav.name, "speed": speed, "id": rec_id, "audio_sec": round(len(audio) / sr, 1),
         "disconnect_test": disconnect_at,
@@ -155,6 +166,7 @@ async def main():
             "처음_보이기까지_중앙값": q(list(first_seen.values()), 50),
             "처음_보이기까지_p90": q(list(first_seen.values()), 90),
             "보인_차례수": f"{len(first_seen)}/{len(turns)}",
+            "말시작_화면변화_중앙값": q(respond, 50), "말시작_화면변화_p90": q(respond, 90),
         },
         "종료후_실시간결과_sec": round(final_sec, 2), "종료후_정밀결과_sec": round(done_sec, 2),
         "live": {"cer": round(cer(" ".join(l["text"] for l in live["lines"])), 4),
@@ -162,7 +174,7 @@ async def main():
                  "speakers": len({l["speaker"] for l in live["lines"]})},
         "refined": {"status": meta["status"], "cer": round(cer(refined["text"]), 4),
                     "speaker_acc": round(speaker_acc(refined["lines"]), 4), "speakers": refined["speakers"]},
-        "live_stats": meta.get("live_stats"), "warnings": state["warnings"],
+        "live_stats": meta.get("live_stats"), "warnings": state["warnings"], "commit_timeline": timeline,
     }
     print(json.dumps(report, ensure_ascii=False, indent=1))
     if out_path:
