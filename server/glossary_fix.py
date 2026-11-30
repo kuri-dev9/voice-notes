@@ -66,14 +66,15 @@ def _spell(term: str) -> list[str]:
 
 
 def candidates(terms: list[dict]) -> list[tuple[str, str, str, int]]:
-    """(용어, 한글 후보, 후보 자모, 허용 편집 거리). 짧은 후보는 일반 단어와 겹치기 쉬워서 엄격하게 본다."""
+    """(용어, 한글 후보, 후보 자모, 허용 편집 거리). 3음절 이하 후보는 정확히 같을 때만 바꾼다.
+    자모 1개 차이를 허용했더니 "많이 모(여)", "마이미"를 MIMO(마이모)로 바꿨다."""
     out = set()
     for t in terms:
         for c in _spell(t["term"]) + [m for m in t.get("misheard_as") or [] if HANGUL.search(m)]:
             c = c.replace(" ", "")
             if len(c) >= 2:
                 j = jamo(c)
-                out.add((t["term"], c, j, 0 if len(c) <= 2 else 1 if len(c) == 3 else int(0.2 * len(j))))
+                out.add((t["term"], c, j, 0 if len(c) <= 3 else int(0.2 * len(j))))
     return sorted(out, key=lambda x: -len(x[1]))
 
 
