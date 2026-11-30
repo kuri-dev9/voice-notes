@@ -603,8 +603,22 @@ function renderResult(data) {
   }
 }
 
+// 처리 중인 기록이 목록에 남아 있으면 끝날 때까지 목록을 스스로 다시 읽는다.
+// 결과 화면 폴링(pollRecording)은 다른 기록을 보러 가면 멈춰서, 그것만 믿으면 목록이 "텍스트 변환 중"에 머물렀다.
+const PENDING = new Set(["transcribing", "summarizing"]);  // recording은 비정상 종료로 남을 수 있어 넣지 않는다
+let historyTimer = null;
+
 async function loadHistory() {
-  const items = await safeFetchJson("/api/recordings");
+  clearTimeout(historyTimer);
+  historyTimer = null;
+  let items;
+  try {
+    items = await safeFetchJson("/api/recordings");
+  } catch (e) {
+    historyTimer = setTimeout(loadHistory, 5000);
+    return;
+  }
+  if (items.some(i => PENDING.has(i.status))) historyTimer = setTimeout(loadHistory, 3000);
   const label = i => (STATUS_LABEL[i.status] && i.status !== "done") ? STATUS_LABEL[i.status].replace("...", "") : (i.status === "done" ? "완료" : i.status);
   const rowsHtml = items.map(i => `
     <div class="hist-item-src" data-id="${i.id}">

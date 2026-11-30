@@ -22,6 +22,7 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
 
 from worker import diarize as dz
+from worker import hallucination
 
 MODEL = os.environ.get("WORKER_WHISPER_MODEL", "mlx-community/whisper-large-v3-turbo")
 MODELS_DIR = Path(__file__).resolve().parent.parent / "data" / "worker" / "models"
@@ -138,7 +139,10 @@ def _clean(segments: list[dict]) -> list[dict]:
             and not _REPEAT.search(s["text"])]
 
 
-def _transcribe(audio: np.ndarray, language: str, initial_prompt: str, words: bool) -> dict:
+LIVE_NO_FALLBACK = os.environ.get("WORKER_LIVE_NO_FALLBACK", "1") != "0"
+
+
+def _transcribe(audio: np.ndarray, language: str, initial_prompt: str, words: bool, live: bool = False) -> dict:
     opts = dict(
         path_or_hf_repo=MODEL,
         language=language,
@@ -146,6 +150,10 @@ def _transcribe(audio: np.ndarray, language: str, initial_prompt: str, words: bo
         condition_on_previous_text=False,  # 한 번 틀리면 같은 문장을 반복하는 환각이 번지는 걸 막는다
         hallucination_silence_threshold=2.0 if words else None,
     )
+    if live and LIVE_NO_FALLBACK:
+        # 실시간은 온도를 올려 다시 받아쓰지(fallback) 않는다. 말소리 없는 조각에서 fallback이 6번까지 돌아
+        # 한 번에 5~10초 걸렸고(실제 스피커 녹음), 2초마다 다시 받아쓰는 실시간이 밀렸다. 틀린 글자는 다음 틱이 고친다
+        opts["temperature"] = 0.0
     if not initial_prompt:
         r = mlx_whisper.transcribe(audio, **opts)
         r["segments"] = _clean(r["segments"])
@@ -177,10 +185,14 @@ def _transcribe(audio: np.ndarray, language: str, initial_prompt: str, words: bo
 
 
 def _run(audio: np.ndarray, language: str, initial_prompt: str, word_timestamps: bool,
-         diarize: bool, num_speakers: int, spk_threshold: float) -> dict:
+         diarize: bool, num_speakers: int, spk_threshold: float, live: bool = False, vad_gain: float = 0.0) -> dict:
     t0 = time.perf_counter()
-    result = _transcribe(audio, language, initial_prompt, word_timestamps or diarize)
+    result = _transcribe(audio, language, initial_prompt, word_timestamps or diarize, live)
     stt_sec = time.perf_counter() - t0
+    # 무음에서 지어낸 조각("다음 영상에서 만나요" 등)을 버린다. 화자 구분 전에 버려야 그 조각이 새 화자가 되지 않는다
+    result["segments"], dropped = hallucination.filter_segments(audio, result["segments"], vad_gain)
+    if dropped:
+        result["text"] = " ".join(s["text"].strip() for s in result["segments"])
 
     segments = [
         {
@@ -198,7 +210,8 @@ def _run(audio: np.ndarray, language: str, initial_prompt: str, word_timestamps:
         for s in result["segments"]
     ]
     out = {"text": result["text"].strip(), "segments": segments, "timing": {"stt": round(stt_sec, 3)},
-           "prompt_rejected": result.get("prompt_rejected", 0)}  # 힌트가 맞지 않아 힌트 없이 다시 받아쓴 조각 수
+           "prompt_rejected": result.get("prompt_rejected", 0),  # 힌트가 맞지 않아 힌트 없이 다시 받아쓴 조각 수
+           "hallucinations": dropped}  # 지어낸 것으로 보고 버린 조각 (되짚어 볼 수 있게 남긴다)
     if diarize:
         t1 = time.perf_counter()
         # voices/words는 녹음 후 화자 수를 바꿀 때(/regroup) 다시 받아쓰지 않고 화자만 다시 묶는 데 쓴다
@@ -224,6 +237,7 @@ def transcribe(
     tail_seconds: float = Form(0.0),    # >0이면 끝부분만 전사
     spk_threshold: float = Form(0.0),   # 화자 군집 기준값 (0이면 기본값). 튜닝용
     priority: str = Form("batch"),      # live(실시간 스트리밍) | batch(녹음 후 처리)
+    vad_gain: float = Form(0.0),        # 실시간: 녹음 전체 음량으로 정한 VAD 소리 키우기 배수 (0이면 이 오디오에서 잰다)
 ):
     if not ready:
         raise HTTPException(503, "모델 로딩 중")
@@ -233,7 +247,7 @@ def transcribe(
 
     started = time.perf_counter()
     out = gpu.submit(_run, samples, language, initial_prompt, word_timestamps, diarize, num_speakers,
-                     spk_threshold, priority=priority).result()
+                     spk_threshold, priority == "live", vad_gain, priority=priority).result()
     out["duration"] = round(len(samples) / dz.SR, 3)
     out["elapsed"] = round(time.perf_counter() - started, 3)
     return out

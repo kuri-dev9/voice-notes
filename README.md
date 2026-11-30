@@ -23,6 +23,9 @@ PC와 폰 브라우저 양쪽에서 쓸 수 있도록 반응형으로 만들어�
   엉뚱한 말이 나오는 조각은 힌트 없이 다시 받아씁니다.
 - **용어 고치기 (선택, `GLOSSARY_FIX=1`)**: 힌트를 줘도 "틸트", "볼트"처럼 한글로 적힌 영어 용어를 용어집 표기로
   바꿉니다. 바꾼 기록은 결과 json(`glossary_fix`, `text_original`)에 남습니다.
+- **무음에서 지어낸 문장 거르기**: 조용할 때 Whisper가 지어내는 "다음 영상에서 만나요", "감사합니다" 같은 줄을
+  Silero VAD(CPU)로 말소리가 있는지 확인해 버립니다(실시간·최종본 모두). 유튜브 끝인사는 늘 버리고, 흔한 인사말과
+  확신 없는 글자는 그 구간에 말소리가 없을 때만 버립니다. 버린 조각은 결과 json의 `hallucinations`에 남습니다.
 - **탭**: "녹음·요약"과 "번역(준비 중)". 번역은 아직 자리만 있습니다.
 - **요약**: Anthropic API 키가 설정되어 있으면 핵심 요약/결정 사항/액션 아이템 형태로 자동 요약합니다.
 - **반응형 UI**: 좁은 화면(폰)은 카드형 레이아웃, 넓은 화면(PC)은 사이드바 + 2단 레이아웃.
@@ -126,6 +129,8 @@ cp .env.example .env
 | `STREAM_SPK_THRESHOLD` | 실시간 화자 다시 묶기 기준 (코사인 거리) | `0.5` |
 | `GLOSSARY_FIX` | 정밀 처리 뒤 한글로 적힌 영어 용어를 용어집 표기로 고치기 (`1`이면 켬) | `0` |
 | `WORKER_ZIPFORMER_DIR` | hybrid 임시 글자용 Zipformer 모델 위치 | `bench/downloads/zipformer-kangkyu` |
+| `WORKER_HALLUCINATION_FILTER` | 무음에서 지어낸 조각 거르기 (`0`이면 끔) | `1` |
+| `WORKER_VAD_NOISE` | 거르기용 VAD가 소리를 키울 때 잡음 바닥 상한 (작을수록 잡음을 말소리로 덜 봄) | `0.02` |
 | `WORKER_HF_HOME` | 워커 모델 캐시 위치 (비우면 `~/.cache/huggingface`) | (없음) |
 
 ## `vn.sh` 명령어
@@ -159,6 +164,10 @@ cp .env.example .env
   Cloudflare 계정에 터널을 등록하는 방식으로 바꿔야 합니다 (현재는 미지원).
 - **처리 중 컨테이너가 재시작되면**: 진행 중이던 작업은 끊기지만, 다음 기동 시 자동으로
   "실패" 상태로 전환되어 "다시 시도" 버튼이 뜹니다 (서버 쪽 원본 음성 파일은 보존됨).
+- **스피커로 튼 영상 받아쓰기**: 노트북 마이크로 스피커 소리를 받으면 여러 사람이 겹쳐 말하고 배경음이 섞인
+  예능·드라마는 거의 알아듣지 못합니다(실제 시험 녹음 기준). 회의처럼 한 사람씩 말하는 소리가 훨씬 낫습니다.
+- **Silero VAD 모델**: 워커가 처음 쓸 때 `data/worker/models/silero/silero_vad.onnx`(약 0.6MB)를 내려받습니다.
+  내려받지 못하면 유튜브 끝인사 규칙만 씁니다.
 - **이전 구성과 비교 (같은 시험 음성)**: 컨테이너 안 faster-whisper medium(CPU)은 3분 대화에 72초,
   CER 6.1% / 워커(mlx turbo, GPU)는 8초, CER 3.9%.
 - `record_and_transcribe.py` — Docker 이전에 만든 macOS 전용(MLX, Apple Silicon GPU) 터미널
@@ -183,6 +192,7 @@ voice-notes/
 ├── worker/                    # [macOS 직접 실행] 추론 워커
 │   ├── app.py                 # /transcribe, /regroup, /cluster, /embed, /partial, /health
 │   ├── diarize.py             # 화자 분리 (ECAPA 임베딩 + 군집화, 단어 단위 화자 매칭)
+│   ├── hallucination.py       # 무음에서 지어낸 조각 거르기 (Silero VAD)
 │   └── requirements.txt
 ├── bench/scripts/             # 정확도/속도/자원 측정 스크립트
 ├── public/

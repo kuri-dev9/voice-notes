@@ -58,6 +58,7 @@ SEG_MAX_SEC = float(os.environ.get("STREAM_SEG_MAX_SEC", "4.0"))
 SEG_HARD_SEC = 15.0   # utterance: 쉼 없이 이만큼 이어지면 그냥 자른다
 VAD_FRAME = 1600      # 100ms
 VAD_RATIO = float(os.environ.get("STREAM_VAD_RATIO", "1.6"))  # utterance: 잡음 바닥의 이 배수보다 크면 말소리
+VAD_NOISE = 0.02      # vad_gain: 워커 WORKER_VAD_NOISE와 같은 값
 SEG_MIN_SEC = 0.8     # utterance: 이보다 짧은 조각은 쉼이 와도 바로 받아쓰지 않고 다음 말과 이어 붙인다 (단 1.5초 넘게 쉬면 받아씀)
 
 
@@ -167,6 +168,10 @@ class StreamSession:
         self.zip_reset = True               # hybrid: 다음에 보낼 때 Zipformer 스트림을 새로 시작한다
         self.fix_cands = glossary_fix.candidates(terms or [])  # 임시 글자의 한글 용어를 용어집 표기로 고칠 후보
         self.last_error: str | None = None
+        # 녹음 전체의 100ms RMS (최근 5분). 워커가 무음에서 지어낸 조각을 가려낼 때 쓰는 VAD 음량 기준(vad_gain)을 만든다.
+        # 조각 하나만 보고 소리를 키우면 무음뿐인 조각에서 잡음이 말소리로 커진다
+        self.level: list[float] = []
+        self.level_carry = np.zeros(0, dtype=np.float32)
 
     # ---------- 오디오 입력 ----------
     def feed(self, data: bytes) -> None:
@@ -176,6 +181,18 @@ class StreamSession:
         x = np.frombuffer(data, dtype="<i2").astype(np.float32) / 32768.0
         self.audio = np.concatenate([self.audio, x])
         self.total += len(x)
+        y = np.concatenate([self.level_carry, x])
+        n = len(y) // VAD_FRAME
+        if n:
+            self.level = (self.level + np.sqrt(np.mean(y[: n * VAD_FRAME].reshape(n, VAD_FRAME) ** 2, axis=1)).tolist())[-3000:]
+        self.level_carry = y[n * VAD_FRAME:]
+
+    def vad_gain(self) -> float:
+        """워커 hallucination.speech_spans와 같은 식: 큰 소리는 0.1로, 잡음 바닥은 VAD_NOISE를 넘지 않게. 0이면 워커가 조각에서 잰다."""
+        if len(self.level) < 50:  # 5초 미만
+            return 0.0
+        return min(0.1 / max(float(np.percentile(self.level, 95)), 1e-5),
+                   VAD_NOISE / max(float(np.percentile(self.level, 10)), 1e-5), 100.0)
 
     @property
     def now(self) -> float:
@@ -199,7 +216,8 @@ class StreamSession:
         r = await self.http.post(
             f"{self.worker_url}/transcribe",
             files={"audio": ("buf.wav", wav_bytes(samples), "audio/wav")},
-            data={"language": "ko", "word_timestamps": "true", "initial_prompt": prompt, "priority": "live"},
+            data={"language": "ko", "word_timestamps": "true", "initial_prompt": prompt, "priority": "live",
+                  "vad_gain": f"{self.vad_gain():.4f}"},
         )
         r.raise_for_status()
         out = r.json()
