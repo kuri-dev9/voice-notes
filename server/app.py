@@ -17,6 +17,8 @@ DATA_DIR = Path(os.environ.get("DATA_DIR", "/app/data"))
 RECORDINGS_DIR = DATA_DIR / "recordings"
 TRANSCRIPTS_DIR = DATA_DIR / "transcripts"
 SUMMARIES_DIR = DATA_DIR / "summaries"
+# 번역(준비 중): 녹음별 번역 결과를 {id}.json으로 둘 자리. 아직 만드는 곳은 없다.
+TRANSLATIONS_DIR = DATA_DIR / "translations"
 META_FILE = DATA_DIR / "meta.json"
 # 용어집: 업무 용어(영어 약어 등)를 Whisper 힌트로 넣어 "볼트"→"VoLTE"처럼 바르게 받아쓰게 한다.
 # 녹음이 끝날 때마다 AI가 전사본을 읽고 갱신한다 (server/glossary.py). 처음 만들 때 glossary.txt가 있으면 기본값으로 쓴다.
@@ -383,6 +385,12 @@ def set_speakers(rec_id: str, background_tasks: BackgroundTasks, num_speakers: i
     if resum:
         background_tasks.add_task(resummarize, rec_id, transcript)
     return get_recording(rec_id)
+
+
+@app.get("/api/recordings/{rec_id}/translation")
+def get_translation(rec_id: str):
+    """번역 결과 자리 (준비 중). 만들면 TRANSLATIONS_DIR/{id}.json을 읽어 돌려준다."""
+    raise HTTPException(501, "번역 기능은 준비 중이에요")
 
 
 # ---------- 실시간 스트리밍 ----------

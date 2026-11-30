@@ -634,4 +634,13 @@ async function loadHistory() {
   });
 }
 
+// 기능 탭 전환. 녹음 중에도 바꿀 수 있고, 탭을 바꿔도 녹음과 화면 갱신은 계속된다.
+document.querySelectorAll(".tab").forEach(tab => tab.addEventListener("click", () => {
+  document.querySelectorAll(".tab").forEach(t => {
+    t.classList.toggle("active", t === tab);
+    t.setAttribute("aria-selected", String(t === tab));
+  });
+  document.querySelectorAll(".tab-panel").forEach(p => p.hidden = p.dataset.panel !== tab.dataset.tab);
+}));
+
 loadHistory();
