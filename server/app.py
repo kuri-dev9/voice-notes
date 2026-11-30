@@ -11,6 +11,7 @@ from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadF
 from fastapi.staticfiles import StaticFiles
 
 from server.glossary import Glossary, ai_update
+from server import glossary_fix
 from server.stream import StreamSession, pcm_to_wav
 
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/app/data"))
@@ -31,6 +32,8 @@ for d in (RECORDINGS_DIR, TRANSCRIPTS_DIR, SUMMARIES_DIR):
 # Docker 컨테이너는 Mac GPU에 접근할 수 없기 때문. 컨테이너에서는 host.docker.internal로 호스트에 닿는다.
 WORKER_URL = os.environ.get("WORKER_URL", "http://host.docker.internal:8096").rstrip("/")
 ANTHROPIC_MODEL = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-5")
+# 정밀 처리 결과에서 한글로 적힌 영어 용어("틸트", "볼트")를 용어집 표기로 고친다 (server/glossary_fix.py). 기본 꺼짐
+GLOSSARY_FIX = os.environ.get("GLOSSARY_FIX", "0").lower() in ("1", "true", "on")
 
 SUMMARY_PROMPT = """다음은 회의/대화를 녹음해서 텍스트로 변환한 내용이야. 아래 형식으로 한국어로 정리해줘.
 
@@ -102,6 +105,12 @@ def mark_interrupted():
 
 def glossary() -> str:
     return GLOSSARY.prompt()
+
+
+def fix_terms(result: dict) -> dict:
+    if GLOSSARY_FIX:
+        glossary_fix.apply(result, GLOSSARY.load()["terms"])
+    return result
 
 
 def format_transcript(result: dict) -> str:
@@ -228,7 +237,7 @@ def process_recording(rec_id: str, audio_path: Path, attempt: int = 1) -> None:
         started = time.perf_counter()
         result = call_worker(audio_path, language="ko", diarize=True, initial_prompt=glossary(),
                              num_speakers=entry.get("num_speakers") or 0)
-        transcript = format_transcript(result)
+        transcript = format_transcript(fix_terms(result))
 
         (TRANSCRIPTS_DIR / f"{rec_id}.txt").write_text(transcript, encoding="utf-8")
         # 구간별 시간/단어/화자까지 담은 원본 결과. 나중에 다시 포맷하거나 검증할 때 쓴다.
@@ -372,9 +381,9 @@ def set_speakers(rec_id: str, background_tasks: BackgroundTasks, num_speakers: i
     except requests.ConnectionError as e:
         raise HTTPException(503, "추론 워커에 연결할 수 없어요. ./vn.sh worker start 로 워커를 켜주세요.") from e
     res.raise_for_status()
-    result.update(res.json())
+    result.update(res.json())  # lines를 words로 다시 만들었으므로 용어 고치기도 다시 한다
 
-    transcript = format_transcript(result)
+    transcript = format_transcript(fix_terms(result))
     (TRANSCRIPTS_DIR / f"{rec_id}.txt").write_text(transcript, encoding="utf-8")
     json_path.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
     # 화자 번호가 바뀌었으니 요약도 다시 만든다 (API 키가 있을 때만. 없으면 요약이 원래 없다)
