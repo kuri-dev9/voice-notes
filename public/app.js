@@ -278,7 +278,53 @@ function abortStream() {
   releaseAudio();
   rec = null;
   setRecordingUi(false);
-  loadHistory();
+  // ---------------------------------------------------------------------------
+// 용어집
+// ---------------------------------------------------------------------------
+
+const glChipsEl = document.querySelector(".gl-chips");
+const glHistoryEl = document.querySelector(".gl-history");
+const glCountEl = document.querySelector(".gl-count");
+const glForm = document.querySelector(".gl-form");
+
+const GL_STATUS = { ok: "갱신", skipped: "건너뜀", error: "실패" };
+
+function renderGlossary(g) {
+  const inPrompt = new Set(g.prompt.split(", ").filter(Boolean));
+  glCountEl.textContent = `· 힌트 ${inPrompt.size}개 / 전체 ${g.terms.length}개`;
+  glChipsEl.innerHTML = g.terms.map(t => {
+    const cls = ["gl-chip", t.source === "manual" ? "manual" : t.source === "ai" ? "ai" : "", inPrompt.has(t.term) ? "" : "out"].join(" ");
+    const tip = [`${t.count}회 등장`, t.misheard_as.length ? `잘못 받아쓴 표기: ${t.misheard_as.join(", ")}` : ""].filter(Boolean).join(" · ");
+    return `<span class="${cls}" title="${escapeHtml(tip)}">${escapeHtml(t.term)}<button data-term="${escapeHtml(t.term)}" title="삭제">×</button></span>`;
+  }).join("") || `<div class="empty-hint">아직 용어가 없어요.</div>`;
+  glChipsEl.querySelectorAll("button[data-term]").forEach(b => b.addEventListener("click", async () => {
+    renderGlossary(await safeFetchJson(`/api/glossary/terms/${encodeURIComponent(b.dataset.term)}`, { method: "DELETE" }));
+  }));
+  const hist = g.history.slice(0, 5).map(h => {
+    const what = h.status === "ok"
+      ? [h.added.length ? `추가 ${h.added.join(", ")}` : "", h.confirmed.length ? `확인 ${h.confirmed.length}개` : ""].filter(Boolean).join(" · ") || "변화 없음"
+      : h.note;
+    return `${h.at.replace("T", " ").slice(5, 16)} ${GL_STATUS[h.status] || h.status}: ${escapeHtml(what)}`;
+  });
+  glHistoryEl.innerHTML = (g.ai_enabled ? "" : "AI 자동 갱신 꺼짐: .env에 ANTHROPIC_API_KEY를 넣으면 켜져요.<br>") + hist.join("<br>");
+}
+
+async function loadGlossary() {
+  try { renderGlossary(await safeFetchJson("/api/glossary")); } catch (e) { /* 다음에 다시 */ }
+}
+
+glForm.addEventListener("submit", async e => {
+  e.preventDefault();
+  const term = glForm.term.value.trim();
+  if (!term) return;
+  const form = new FormData();
+  form.append("term", term);
+  renderGlossary(await safeFetchJson("/api/glossary/terms", { method: "POST", body: form }));
+  glForm.term.value = "";
+});
+
+loadHistory();
+loadGlossary();
   if (id) pollRecording(id);
 }
 
@@ -479,6 +525,12 @@ function renderTranscript(text) {
   return `<div class="transcript-line"><div class="text">${escapeHtml(text)}</div></div>`;
 }
 
+function glossaryAddedHtml(data) {
+  const g = data.glossary_update;
+  if (!g || g.status !== "ok" || !(g.added || []).length) return "";
+  return `<div class="gl-added">이번 녹음으로 용어집에 추가: ${g.added.map(escapeHtml).join(", ")}</div>`;
+}
+
 function renderResult(data) {
   const refining = data.live && (data.status === "transcribing" || data.status === "summarizing");
   if (data.transcript) {
@@ -494,9 +546,10 @@ function renderResult(data) {
   if (data.status === "summarizing") {
     summaryEl.innerHTML = `<div class="empty-hint">요약 처리 중...</div>`;
   } else if (data.status === "done") {
-    summaryEl.innerHTML = data.summary
+    summaryEl.innerHTML = (data.summary
       ? `<pre class="summary-body">${escapeHtml(data.summary)}</pre>`
-      : `<div class="empty-hint">요약 없음 (ANTHROPIC_API_KEY 설정 필요)</div>`;
+      : `<div class="empty-hint">요약 없음 (ANTHROPIC_API_KEY 설정 필요)</div>`) + glossaryAddedHtml(data);
+    loadGlossary();
   } else if (data.status === "error") {
     summaryEl.innerHTML = `
       <p class="error-text">처리 실패: ${escapeHtml(data.error || "알 수 없는 오류")}</p>

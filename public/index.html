@@ -88,6 +88,19 @@
     border: 1px solid var(--border); border-radius: 8px; padding: 7px 8px; font-size: 0.85em;
     background: var(--card); color: var(--text); font-family: inherit;
   }
+  .gl-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+  .gl-chip {
+    font-size: 0.8em; padding: 3px 4px 3px 9px; border-radius: 999px; background: var(--sidebar);
+    border: 1px solid var(--border); display: inline-flex; align-items: center; gap: 4px;
+  }
+  .gl-chip.manual { background: var(--accent-soft); border-color: var(--accent-soft); color: var(--accent); }
+  .gl-chip.ai { background: #ecfdf5; border-color: #a7f3d0; color: #047857; }
+  .gl-chip.out { opacity: 0.45; }
+  .gl-chip button { border: none; background: none; cursor: pointer; color: inherit; opacity: 0.6; padding: 0 3px; font-size: 1em; }
+  .gl-form { display: flex; gap: 6px; margin-bottom: 8px; }
+  .gl-form input { flex: 1; min-width: 0; border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; font-family: inherit; font-size: 0.85em; }
+  .gl-meta { color: var(--muted); font-size: 0.78em; line-height: 1.6; }
+  .gl-added { font-size: 0.82em; color: #047857; margin-top: 8px; }
   .spk-row { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; font-size: 0.82em; color: var(--muted); }
 
   .retry-btn {
@@ -162,6 +175,16 @@
           <div class="card-title">요약</div>
           <div class="result-summary"><div class="empty-hint">전사가 끝나면 자동으로 요약돼요.</div></div>
         </div>
+      </div>
+
+      <div class="card gl-card">
+        <div class="card-title">용어집 <span class="gl-count" style="font-weight:400;"></span></div>
+        <div class="gl-meta" style="margin-bottom:10px;">녹음이 끝날 때마다 AI가 전사본을 읽고 업무 용어를 골라 갱신해요.
+          여기 있는 용어를 힌트로 줘서 다음 녹음부터 영어 약어·전문 용어를 더 정확히 받아써요.
+          <span style="color:var(--accent)">■</span> 직접 추가 <span style="color:#047857">■</span> AI가 찾음 · 흐린 것은 길이 한도로 이번 힌트에서 빠진 용어</div>
+        <div class="gl-chips"></div>
+        <form class="gl-form"><input name="term" placeholder="용어 직접 추가 (예: VoLTE)" autocomplete="off"><button class="btn btn-ghost" type="submit">추가</button></form>
+        <div class="gl-meta gl-history"></div>
       </div>
 
       <div class="card hist-card-mobile">

@@ -10,6 +10,7 @@ import requests
 from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
 
+from server.glossary import Glossary, ai_update
 from server.stream import StreamSession, pcm_to_wav
 
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/app/data"))
@@ -18,8 +19,8 @@ TRANSCRIPTS_DIR = DATA_DIR / "transcripts"
 SUMMARIES_DIR = DATA_DIR / "summaries"
 META_FILE = DATA_DIR / "meta.json"
 # 용어집: 업무 용어(영어 약어 등)를 Whisper 힌트로 넣어 "볼트"→"VoLTE"처럼 바르게 받아쓰게 한다.
-# 쉼표로 구분한 용어 목록. 너무 길면(약 150토큰, 한글+영어 300자 정도 이상) 앞부분이 잘려 효과가 없다.
-GLOSSARY_FILE = DATA_DIR / "glossary.txt"
+# 녹음이 끝날 때마다 AI가 전사본을 읽고 갱신한다 (server/glossary.py). 처음 만들 때 glossary.txt가 있으면 기본값으로 쓴다.
+GLOSSARY = Glossary(DATA_DIR / "glossary.json", seed_txt=DATA_DIR / "glossary.txt")
 
 for d in (RECORDINGS_DIR, TRANSCRIPTS_DIR, SUMMARIES_DIR):
     d.mkdir(parents=True, exist_ok=True)
@@ -98,7 +99,7 @@ def mark_interrupted():
 
 
 def glossary() -> str:
-    return GLOSSARY_FILE.read_text(encoding="utf-8").strip() if GLOSSARY_FILE.exists() else ""
+    return GLOSSARY.prompt()
 
 
 def format_transcript(result: dict) -> str:
@@ -158,6 +159,43 @@ def health():
     return {"ok": True, "worker": worker}
 
 
+@app.get("/api/glossary")
+def get_glossary():
+    data = GLOSSARY.load()
+    from server.glossary import ranked, score
+    return {
+        "prompt": GLOSSARY.prompt(),
+        "terms": [{**t, "score": round(score(t), 2)} for t in ranked(data["terms"])],
+        "history": data["history"][-10:][::-1],
+        "ai_enabled": bool(os.environ.get("ANTHROPIC_API_KEY")),
+    }
+
+
+@app.post("/api/glossary/terms")
+def add_glossary_term(term: str = Form(...)):
+    try:
+        GLOSSARY.add_manual(term)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return get_glossary()
+
+
+@app.delete("/api/glossary/terms/{term}")
+def remove_glossary_term(term: str):
+    GLOSSARY.remove(term)
+    return get_glossary()
+
+
+@app.post("/api/recordings/{rec_id}/glossary")
+def refresh_glossary_from(rec_id: str, background_tasks: BackgroundTasks):
+    """이미 처리된 녹음으로 용어집 AI 갱신을 다시 돌린다."""
+    txt = TRANSCRIPTS_DIR / f"{rec_id}.txt"
+    if get_meta(rec_id) is None or not txt.exists():
+        raise HTTPException(404, "전사본이 없어요")
+    background_tasks.add_task(ai_update, GLOSSARY, rec_id, txt.read_text(encoding="utf-8"), ANTHROPIC_MODEL)
+    return {"ok": True}
+
+
 @app.get("/api/recordings")
 def list_recordings():
     return read_meta()
@@ -206,14 +244,26 @@ def process_recording(rec_id: str, audio_path: Path, attempt: int = 1) -> None:
         entry["processed_at"] = datetime.now().isoformat()
         upsert_meta(entry)
     except Exception as e:
-        if attempt < MAX_ATTEMPTS:
-            print(f"[voice-notes] {rec_id} 처리 실패({attempt}/{MAX_ATTEMPTS}), 재시도합니다: {e}")
-            time.sleep(3)
-            process_recording(rec_id, audio_path, attempt=attempt + 1)
-        else:
-            entry["status"] = "error"
-            entry["error"] = str(e)
-            upsert_meta(entry)
+        process_failed(rec_id, audio_path, attempt, entry, e)
+        return
+    # 다음 녹음부터 더 정확히 받아쓰도록 이번 전사본으로 용어집을 갱신한다 (실패해도 녹음 처리에는 영향 없음)
+    try:
+        result = ai_update(GLOSSARY, rec_id, transcript, ANTHROPIC_MODEL)
+        upsert_meta({**(get_meta(rec_id) or entry), "glossary_update": {k: result.get(k) for k in ("status", "added", "confirmed")}})
+    except Exception as e:
+        print(f"[voice-notes] {rec_id} 용어집 갱신 실패: {e}")
+        GLOSSARY.record_error(rec_id, str(e)[:300])
+
+
+def process_failed(rec_id: str, audio_path: Path, attempt: int, entry: dict, e: Exception) -> None:
+    if attempt < MAX_ATTEMPTS:
+        print(f"[voice-notes] {rec_id} 처리 실패({attempt}/{MAX_ATTEMPTS}), 재시도합니다: {e}")
+        time.sleep(3)
+        process_recording(rec_id, audio_path, attempt=attempt + 1)
+    else:
+        entry["status"] = "error"
+        entry["error"] = str(e)
+        upsert_meta(entry)
 
 
 def find_audio_path(rec_id: str) -> Path | None:
