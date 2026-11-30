@@ -1,17 +1,13 @@
 import json
 import os
-import subprocess
-import tempfile
 import time
 import uuid
 from datetime import datetime
 from pathlib import Path
 
-import soundfile as sf
+import requests
 from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from faster_whisper import WhisperModel
 
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/app/data"))
 RECORDINGS_DIR = DATA_DIR / "recordings"
@@ -22,7 +18,9 @@ META_FILE = DATA_DIR / "meta.json"
 for d in (RECORDINGS_DIR, TRANSCRIPTS_DIR, SUMMARIES_DIR):
     d.mkdir(parents=True, exist_ok=True)
 
-WHISPER_MODEL = os.environ.get("FASTER_WHISPER_MODEL", "medium")
+# 전사/화자 분리는 macOS에서 직접 실행하는 추론 워커(worker/app.py)가 맡는다.
+# Docker 컨테이너는 Mac GPU에 접근할 수 없기 때문. 컨테이너에서는 host.docker.internal로 호스트에 닿는다.
+WORKER_URL = os.environ.get("WORKER_URL", "http://host.docker.internal:8096").rstrip("/")
 ANTHROPIC_MODEL = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-5")
 
 SUMMARY_PROMPT = """다음은 회의/대화를 녹음해서 텍스트로 변환한 내용이야. 아래 형식으로 한국어로 정리해줘.
@@ -44,20 +42,32 @@ SUMMARY_PROMPT = """다음은 회의/대화를 녹음해서 텍스트로 변환�
 {transcript}
 """
 
-PREVIEW_MODEL = os.environ.get("FASTER_WHISPER_PREVIEW_MODEL", "small")
-
 app = FastAPI(title="voice-notes")
-whisper_model: WhisperModel | None = None
-preview_model: WhisperModel | None = None
-diarization_pipeline = None
+
+
+class WorkerUnavailable(RuntimeError):
+    pass
+
+
+def call_worker(audio_path: Path, **fields) -> dict:
+    try:
+        with audio_path.open("rb") as f:
+            res = requests.post(
+                f"{WORKER_URL}/transcribe",
+                files={"audio": (audio_path.name, f)},
+                data={k: str(v).lower() if isinstance(v, bool) else str(v) for k, v in fields.items()},
+                timeout=(5, 3600),
+            )
+    except requests.ConnectionError as e:
+        raise WorkerUnavailable("추론 워커에 연결할 수 없어요. ./vn.sh worker start 로 워커를 켜주세요.") from e
+    if res.status_code == 503:
+        raise WorkerUnavailable("추론 워커가 아직 모델을 불러오는 중이에요. 잠시 후 다시 시도해주세요.")
+    res.raise_for_status()
+    return res.json()
 
 
 @app.on_event("startup")
-def load_model():
-    global whisper_model, preview_model, diarization_pipeline
-    whisper_model = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8")
-    preview_model = WhisperModel(PREVIEW_MODEL, device="cpu", compute_type="int8")
-
+def mark_interrupted():
     # 이전 실행 중 컨테이너가 재시작되면서 끊긴 작업은 영원히 "처리 중"으로 남으므로,
     # 재시작 시 그런 항목을 실패로 표시해 재시도 버튼이 뜨게 한다.
     items = read_meta()
@@ -70,66 +80,13 @@ def load_model():
     if changed:
         write_meta(items)
 
-    hf_token = os.environ.get("HF_TOKEN")
-    if hf_token:
-        from pyannote.audio import Pipeline
 
-        try:
-            diarization_pipeline = Pipeline.from_pretrained(
-                "pyannote/speaker-diarization-3.1", use_auth_token=hf_token
-            )
-        except Exception as e:
-            print(f"[voice-notes] 화자 분리 모델 로드 실패, 화자 구분 없이 진행합니다: {e}")
-
-
-def to_wav(src: Path) -> Path:
-    wav_path = src.with_suffix(".16k.wav")
-    subprocess.run(
-        ["ffmpeg", "-y", "-i", str(src), "-ar", "16000", "-ac", "1", str(wav_path)],
-        check=True, capture_output=True,
-    )
-    return wav_path
-
-
-def tail_wav(full_wav: Path, tail_seconds: float = 6.0) -> Path:
-    data, sr = sf.read(str(full_wav), dtype="float32")
-    tail_samples = int(tail_seconds * sr)
-    clip = data[-tail_samples:] if len(data) > tail_samples else data
-    clip_path = full_wav.with_suffix(".clip.wav")
-    sf.write(str(clip_path), clip, sr)
-    return clip_path
-
-
-def diarized_transcript(wav_path: Path, segments: list) -> str:
-    diarization = diarization_pipeline(str(wav_path))
-    turns = [(turn.start, turn.end, speaker) for turn, _, speaker in diarization.itertracks(yield_label=True)]
-    if not turns:
-        return " ".join(seg.text.strip() for seg in segments).strip()
-
-    speaker_names: dict[str, str] = {}
-
-    def label_for(speaker: str) -> str:
-        if speaker not in speaker_names:
-            speaker_names[speaker] = f"화자 {len(speaker_names) + 1}"
-        return speaker_names[speaker]
-
-    def overlap(a_start, a_end, b_start, b_end) -> float:
-        return max(0.0, min(a_end, b_end) - max(a_start, b_start))
-
-    lines = []
-    last_speaker = None
-    for seg in segments:
-        text = seg.text.strip()
-        if not text:
-            continue
-        best_turn = max(turns, key=lambda t: overlap(seg.start, seg.end, t[0], t[1]))
-        speaker = label_for(best_turn[2])
-        if speaker == last_speaker:
-            lines[-1] += f" {text}"
-        else:
-            lines.append(f"[{speaker}] {text}")
-            last_speaker = speaker
-    return "\n".join(lines)
+def format_transcript(result: dict) -> str:
+    # 화자가 2명 이상으로 구분됐을 때만 [화자 N] 라벨을 붙인다.
+    lines = result.get("lines") or []
+    if result.get("speakers", 0) >= 2:
+        return "\n".join(f"[화자 {ln['speaker']}] {ln['text']}" for ln in lines)
+    return result.get("text", "").strip()
 
 
 def read_meta() -> list[dict]:
@@ -143,6 +100,10 @@ def write_meta(items: list[dict]) -> None:
     tmp_path = META_FILE.with_suffix(".json.tmp")
     tmp_path.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp_path.replace(META_FILE)
+
+
+def get_meta(rec_id: str) -> dict | None:
+    return next((i for i in read_meta() if i["id"] == rec_id), None)
 
 
 def upsert_meta(entry: dict) -> None:
@@ -170,7 +131,11 @@ def summarize(transcript: str) -> str | None:
 
 @app.get("/health")
 def health():
-    return {"ok": True}
+    try:
+        worker = requests.get(f"{WORKER_URL}/health", timeout=2).json()
+    except requests.RequestException:
+        worker = {"ok": False}
+    return {"ok": True, "worker": worker}
 
 
 @app.get("/api/recordings")
@@ -180,10 +145,9 @@ def list_recordings():
 
 @app.get("/api/recordings/{rec_id}")
 def get_recording(rec_id: str):
-    items = {i["id"]: i for i in read_meta()}
-    if rec_id not in items:
+    entry = get_meta(rec_id)
+    if entry is None:
         raise HTTPException(404, "not found")
-    entry = items[rec_id]
     txt_path = TRANSCRIPTS_DIR / f"{rec_id}.txt"
     summary_path = SUMMARIES_DIR / f"{rec_id}.txt"
     entry = dict(entry)
@@ -196,20 +160,22 @@ MAX_ATTEMPTS = 3
 
 
 def process_recording(rec_id: str, audio_path: Path, attempt: int = 1) -> None:
-    entry = {"id": rec_id, "created_at": _created_at(rec_id), "status": "transcribing"}
+    entry = dict(get_meta(rec_id) or {"id": rec_id, "created_at": datetime.now().isoformat()})
+    entry.update(status="transcribing", attempts=attempt)
+    entry.pop("error", None)
+    upsert_meta(entry)
     try:
-        wav_path = to_wav(audio_path)
-        segments, _ = whisper_model.transcribe(str(wav_path), language="ko")
-        segments = list(segments)
-
-        if diarization_pipeline is not None:
-            transcript = diarized_transcript(wav_path, segments)
-        else:
-            transcript = " ".join(seg.text.strip() for seg in segments).strip()
+        started = time.perf_counter()
+        result = call_worker(audio_path, language="ko", diarize=True,
+                             num_speakers=entry.get("num_speakers") or 0)
+        transcript = format_transcript(result)
 
         (TRANSCRIPTS_DIR / f"{rec_id}.txt").write_text(transcript, encoding="utf-8")
+        # 구간별 시간/단어/화자까지 담은 원본 결과. 나중에 다시 포맷하거나 검증할 때 쓴다.
+        (TRANSCRIPTS_DIR / f"{rec_id}.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
 
-        entry["status"] = "summarizing"
+        entry.update(status="summarizing", duration=result.get("duration"), speakers=result.get("speakers"),
+                     timing={**result.get("timing", {}), "total": round(time.perf_counter() - started, 3)})
         upsert_meta(entry)
 
         summary = summarize(transcript) if transcript else None
@@ -217,6 +183,7 @@ def process_recording(rec_id: str, audio_path: Path, attempt: int = 1) -> None:
             (SUMMARIES_DIR / f"{rec_id}.txt").write_text(summary, encoding="utf-8")
 
         entry["status"] = "done"
+        entry["processed_at"] = datetime.now().isoformat()
         upsert_meta(entry)
     except Exception as e:
         if attempt < MAX_ATTEMPTS:
@@ -229,11 +196,6 @@ def process_recording(rec_id: str, audio_path: Path, attempt: int = 1) -> None:
             upsert_meta(entry)
 
 
-def _created_at(rec_id: str) -> str:
-    items = {i["id"]: i for i in read_meta()}
-    return items[rec_id]["created_at"]
-
-
 def find_audio_path(rec_id: str) -> Path | None:
     for p in RECORDINGS_DIR.glob(f"{rec_id}.*"):
         if not p.name.endswith(".16k.wav"):
@@ -242,7 +204,11 @@ def find_audio_path(rec_id: str) -> Path | None:
 
 
 @app.post("/api/recordings")
-def create_recording(background_tasks: BackgroundTasks, audio: UploadFile = File(...)):
+def create_recording(
+    background_tasks: BackgroundTasks,
+    audio: UploadFile = File(...),
+    num_speakers: int = Form(0),  # 0이면 자동 추정
+):
     rec_id = datetime.now().strftime("%Y%m%d_%H%M%S_") + uuid.uuid4().hex[:6]
     ext = ".webm"
     if audio.content_type and "mp4" in audio.content_type:
@@ -257,6 +223,7 @@ def create_recording(background_tasks: BackgroundTasks, audio: UploadFile = File
         "id": rec_id,
         "created_at": datetime.now().isoformat(),
         "status": "transcribing",
+        "num_speakers": num_speakers or None,
     }
     upsert_meta(entry)
 
@@ -268,40 +235,32 @@ def create_recording(background_tasks: BackgroundTasks, audio: UploadFile = File
 @app.post("/api/recordings/partial")
 def transcribe_partial(
     audio: UploadFile = File(...),
-    model: str = Form("preview"),
+    model: str = Form("preview"),  # 하위 호환용. 워커는 모델 하나로 미리보기/최종을 모두 처리한다
     tail_seconds: float = Form(6.0),
 ):
-    suffix = ".webm"
-    if audio.content_type and "mp4" in audio.content_type:
-        suffix = ".mp4"
-
-    chosen_model = whisper_model if model == "final" else preview_model
-
-    with tempfile.TemporaryDirectory() as tmp:
-        src = Path(tmp) / f"partial{suffix}"
-        src.write_bytes(audio.file.read())
-        try:
-            clip_path = tail_wav(to_wav(src), tail_seconds=max(1.0, tail_seconds))
-            segments, _ = chosen_model.transcribe(str(clip_path), language="ko")
-            text = " ".join(s.text.strip() for s in segments).strip()
-        except Exception as e:
-            print(f"[voice-notes] 실시간 미리보기 전사 실패: {e}")
-            return {"text": ""}
-
-    return {"text": text}
+    suffix = ".mp4" if audio.content_type and "mp4" in audio.content_type else ".webm"
+    tmp = DATA_DIR / f".partial_{uuid.uuid4().hex}{suffix}"
+    tmp.write_bytes(audio.file.read())
+    try:
+        result = call_worker(tmp, language="ko", tail_seconds=max(1.0, tail_seconds))
+        return {"text": result.get("text", "")}
+    except Exception as e:
+        print(f"[voice-notes] 실시간 미리보기 전사 실패: {e}")
+        return {"text": ""}
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 @app.post("/api/recordings/{rec_id}/retry")
 def retry_recording(rec_id: str, background_tasks: BackgroundTasks):
-    items = {i["id"]: i for i in read_meta()}
-    if rec_id not in items:
+    entry = get_meta(rec_id)
+    if entry is None:
         raise HTTPException(404, "not found")
     audio_path = find_audio_path(rec_id)
     if audio_path is None:
         raise HTTPException(404, "원본 음성 파일을 찾을 수 없어요")
 
-    entry = {"id": rec_id, "created_at": items[rec_id]["created_at"], "status": "transcribing"}
-    upsert_meta(entry)
+    upsert_meta({**entry, "status": "transcribing"})
     background_tasks.add_task(process_recording, rec_id, audio_path)
 
     return {"id": rec_id, "status": "transcribing"}

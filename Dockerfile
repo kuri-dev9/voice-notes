@@ -1,8 +1,6 @@
 FROM python:3.11-slim
 
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
-    && rm -rf /var/lib/apt/lists/*
-
+# 오디오 변환/전사/화자 분리는 호스트의 추론 워커가 하므로 ffmpeg·torch 등은 필요 없다.
 WORKDIR /app
 
 COPY server/requirements.txt server/requirements.txt

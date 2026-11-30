@@ -5,3 +5,6 @@ transcripts/
 *.pyc
 data/
 .env
+worker/.venv/
+bench/downloads/
+bench/results/

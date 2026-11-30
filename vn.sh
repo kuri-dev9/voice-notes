@@ -10,6 +10,15 @@ PORT="${PORT:-8095}"
 TUNNEL_LOG=/tmp/vn_cf_tunnel.log
 TUNNEL_PID_FILE=/tmp/vn_cf_tunnel.pid
 
+# 추론 워커: Docker는 Mac GPU에 접근할 수 없어서 모델 추론만 macOS에서 직접 실행한다.
+# 127.0.0.1에만 열고, 컨테이너는 host.docker.internal로 접근한다.
+WORKER_PORT="$(grep -E '^WORKER_PORT=' .env 2>/dev/null | cut -d= -f2 || true)"
+WORKER_PORT="${WORKER_PORT:-8096}"
+WORKER_DIR=data/worker
+WORKER_LOG="$WORKER_DIR/worker.log"
+WORKER_PID_FILE="$WORKER_DIR/worker.pid"
+WORKER_VENV=worker/.venv
+
 wait_for_url() {
   for i in $(seq 1 30); do
     url=$(grep -o 'https://[a-zA-Z0-9.-]*\.trycloudflare\.com' "$TUNNEL_LOG" 2>/dev/null | head -1)
@@ -22,17 +31,80 @@ wait_for_url() {
   echo ""
 }
 
+worker_running() {
+  [ -f "$WORKER_PID_FILE" ] && kill -0 "$(cat "$WORKER_PID_FILE")" 2>/dev/null
+}
+
+setup_worker() {
+  # 가상환경이 없거나 requirements.txt가 바뀌었으면 설치한다.
+  local stamp="$WORKER_VENV/.installed"
+  if [ ! -x "$WORKER_VENV/bin/python" ]; then
+    python3 -m venv "$WORKER_VENV"
+  fi
+  if [ ! -f "$stamp" ] || [ worker/requirements.txt -nt "$stamp" ]; then
+    echo "워커 패키지 설치..."
+    "$WORKER_VENV/bin/pip" install -q --upgrade pip
+    "$WORKER_VENV/bin/pip" install -q -r worker/requirements.txt
+    touch "$stamp"
+  fi
+}
+
+start_worker() {
+  if worker_running; then
+    echo "워커 이미 실행 중 (pid $(cat "$WORKER_PID_FILE"))"
+    return 0
+  fi
+  setup_worker
+  mkdir -p "$WORKER_DIR"
+  # .env의 워커용 값(WORKER_*, HF_TOKEN)만 넘긴다. 모델 캐시는 Hugging Face 기본 위치
+  # (~/.cache/huggingface)를 쓴다. 다른 곳에 두려면 .env에 WORKER_HF_HOME을 지정한다.
+  (
+    set -a
+    [ -f .env ] && eval "$(grep -E '^(WORKER_[A-Z_]*|HF_TOKEN)=' .env || true)"
+    set +a
+    if [ -n "${WORKER_HF_HOME:-}" ]; then export HF_HOME="$WORKER_HF_HOME"; fi
+    nohup "$WORKER_VENV/bin/uvicorn" worker.app:app --host 127.0.0.1 --port "$WORKER_PORT" \
+      >> "$WORKER_LOG" 2>&1 &
+    echo $! > "$WORKER_PID_FILE"
+  )
+  echo -n "워커 모델 로딩 대기"
+  for i in $(seq 1 600); do
+    if curl -s "http://127.0.0.1:${WORKER_PORT}/health" 2>/dev/null | grep -q '"ok":true'; then
+      echo " -> 준비 완료 (http://127.0.0.1:${WORKER_PORT})"
+      return 0
+    fi
+    if ! worker_running; then
+      echo " -> 실패. 로그 확인: $WORKER_LOG" >&2
+      tail -20 "$WORKER_LOG" >&2
+      return 1
+    fi
+    echo -n "."
+    sleep 1
+  done
+  echo " -> 시간 초과. 로그 확인: $WORKER_LOG" >&2
+  return 1
+}
+
+stop_worker() {
+  if worker_running; then
+    kill "$(cat "$WORKER_PID_FILE")" 2>/dev/null || true
+  fi
+  rm -f "$WORKER_PID_FILE"
+}
+
 usage() {
   cat <<'USAGE'
 사용법: ./vn.sh <command>
 
-  up        이미지 빌드 -> 컨테이너 기동 -> cloudflared 터널 시작 (전체 스택)
-  down      터널 종료 + 컨테이너 정지 (데이터 볼륨은 유지)
+  up        워커 기동 -> 이미지 빌드 -> 컨테이너 기동 -> cloudflared 터널 시작 (전체 스택)
+            --local 을 붙이면 터널 없이 로컬(http://localhost:포트)에서만 띄운다
+  down      터널 종료 + 컨테이너 정지 + 워커 종료 (데이터 볼륨은 유지)
   restart   설정(.env) 변경 반영 후 재기동 (컨테이너 재생성)
   rebuild   소스 변경 반영 후 재빌드 + 재기동
-  status    컨테이너 + 터널 상태
+  status    워커 + 컨테이너 + 터널 상태
   logs      voice-notes 로그 팔로우
-  health    /health 확인 (로컬)
+  health    워커/웹 /health 확인 (로컬)
+  worker    워커만 관리: worker start|stop|restart|logs
   url       현재 터널 HTTPS 주소 출력
 USAGE
 }
@@ -60,16 +132,24 @@ stop_tunnel() {
 
 case "${1:-}" in
   up)
-    echo "[1/2] 컨테이너 기동..."
+    echo "[1/3] 추론 워커 기동..."
+    start_worker
+    echo "[2/3] 컨테이너 기동..."
     docker compose up -d --build
-    echo "[2/2] cloudflared 터널 시작..."
-    start_tunnel
+    if [ "${2:-}" = "--local" ]; then
+      echo "[3/3] 터널 생략 (--local). 접속: http://localhost:${PORT}"
+    else
+      echo "[3/3] cloudflared 터널 시작..."
+      start_tunnel
+    fi
     ;;
   down)
-    echo "[1/2] 터널 종료..."
+    echo "[1/3] 터널 종료..."
     stop_tunnel
-    echo "[2/2] 컨테이너 정지..."
+    echo "[2/3] 컨테이너 정지..."
     docker compose down
+    echo "[3/3] 워커 종료..."
+    stop_worker
     ;;
   restart)
     docker compose up -d --force-recreate voice-notes
@@ -79,6 +159,12 @@ case "${1:-}" in
     docker compose up -d --force-recreate voice-notes
     ;;
   status)
+    echo "--- 워커 상태 ---"
+    if worker_running; then
+      echo "실행 중 (pid $(cat "$WORKER_PID_FILE"), $(curl -s "http://127.0.0.1:${WORKER_PORT}/health" || echo '응답 없음'))"
+    else
+      echo "꺼짐"
+    fi
     echo "--- 컨테이너 상태 ---"
     docker compose ps
     echo "--- 터널 상태 ---"
@@ -90,7 +176,19 @@ case "${1:-}" in
     fi
     ;;
   logs) docker compose logs -f -t voice-notes ;;
-  health) curl --fail --silent --show-error "http://127.0.0.1:${PORT}/health"; echo ;;
+  health)
+    echo -n "워커: "; curl --silent --show-error "http://127.0.0.1:${WORKER_PORT}/health" || true; echo
+    echo -n "웹:   "; curl --silent --show-error "http://127.0.0.1:${PORT}/health" || true; echo
+    ;;
+  worker)
+    case "${2:-}" in
+      start) start_worker ;;
+      stop) stop_worker; echo "워커 종료" ;;
+      restart) stop_worker; sleep 1; start_worker ;;
+      logs) tail -f "$WORKER_LOG" ;;
+      *) echo "사용법: ./vn.sh worker start|stop|restart|logs"; exit 1 ;;
+    esac
+    ;;
   url)
     grep -o 'https://[a-zA-Z0-9.-]*\.trycloudflare\.com' "$TUNNEL_LOG" 2>/dev/null | head -1
     ;;

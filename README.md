@@ -1,16 +1,17 @@
 # voice-notes
 
 대화를 녹음하면 텍스트로 변환하고(화자 구분 포함), 요약까지 자동으로 해주는 개인용 웹 앱.
-PC와 폰 브라우저 양쪽에서 쓸 수 있도록 반응형으로 만들어졌고, Docker Compose로 관리합니다.
+PC와 폰 브라우저 양쪽에서 쓸 수 있도록 반응형으로 만들어졌습니다. 웹 서버는 Docker Compose로,
+모델 추론은 Apple Silicon GPU를 쓰기 위해 macOS에서 직접 도는 워커로 나눠 `vn.sh` 하나로 관리합니다.
 
 ## 기능
 
 - 브라우저 마이크로 녹음 → 멈추면 자동으로 텍스트 변환 → 요약
-- **실시간 미리보기**: 녹음 중에도 4초마다 빠른 모델(small)로 대략적인 텍스트를 화면에 보여줍니다
-  (참고용, 화자 구분 없음). 녹음을 멈추면 전체를 정확한 모델(medium)로 한 번에 다시 처리한
-  최종본(화자 분리 포함)으로 완전히 교체됩니다 — **실제 저장/요약에 쓰이는 결과는 항상 이 최종본**입니다.
-- **화자 분리**: 최종본에는 "화자 1 / 화자 2"처럼 누가 말했는지 구분해서 표시합니다
-  (Hugging Face 토큰 설정 시에만 동작, 없으면 화자 구분 없이 전사만 됩니다).
+- **실시간 미리보기**: 녹음 중에도 4초마다 최근 구간의 대략적인 텍스트를 화면에 보여줍니다
+  (참고용, 화자 구분 없음). 녹음을 멈추면 전체를 다시 처리한 최종본(화자 분리 포함)으로 완전히
+  교체됩니다 — **실제 저장/요약에 쓰이는 결과는 항상 이 최종본**입니다.
+- **화자 분리**: 최종본에는 "화자 1 / 화자 2"처럼 누가 말했는지 구분해서 표시합니다. 단어 단위로
+  화자를 붙여서 한 문장 안에서 화자가 바뀌어도 나눠 표시합니다. 별도 토큰/약관 동의가 필요 없습니다.
 - **요약**: Anthropic API 키가 설정되어 있으면 핵심 요약/결정 사항/액션 아이템 형태로 자동 요약합니다.
 - **반응형 UI**: 좁은 화면(폰)은 카드형 레이아웃, 넓은 화면(PC)은 사이드바 + 2단 레이아웃.
 - **재시도**: 처리 중 실패하거나(컨테이너 재시작 등) 끊긴 작업은 자동으로 몇 번 재시도하고,
@@ -23,25 +24,31 @@ PC와 폰 브라우저 양쪽에서 쓸 수 있도록 반응형으로 만들어�
 브라우저 (녹음, MediaRecorder API)
    │  오디오 업로드
    ▼
-FastAPI 서버 (server/app.py)
-   ├─ faster-whisper (medium)   ── 최종 전사
-   ├─ faster-whisper (small)    ── 실시간 미리보기
-   ├─ pyannote.audio            ── 화자 분리 (선택)
-   └─ Anthropic API             ── 요약 (선택)
+[Docker] 웹 서버 (server/app.py)        ── 화면, 업로드, 저장, 재시도, 요약(Anthropic API, 선택)
+   │  HTTP (host.docker.internal:8096)
+   ▼
+[macOS 직접 실행] 추론 워커 (worker/)    ── 상태 없음: 오디오를 받아 결과만 돌려줌
+   ├─ mlx-whisper large-v3-turbo  ── 전사 (Apple GPU / Metal)
+   └─ SpeechBrain ECAPA + 군집화   ── 화자 분리 (Apple GPU / MPS)
    │
    ▼
-./data (볼륨) - 녹음 파일 / 전사 / 요약 / meta.json
+./data - 녹음 파일 / 전사(.txt, .json) / 요약 / meta.json
 ```
 
-전부 CPU로 동작합니다 (mlx 등 GPU 전용 라이브러리 사용 안 함 — Docker 컨테이너에서
-Apple Silicon GPU에 접근할 수 없기 때문). 최종 전사는 오디오 길이와 거의 1:1 속도,
-미리보기는 그보다 훨씬 빠릅니다.
+Docker 컨테이너는 Mac GPU에 접근할 수 없어서 추론만 워커로 분리했습니다. 워커는 `127.0.0.1`에만
+열려 외부에서 접근할 수 없고, 컨테이너는 `host.docker.internal`로 접근합니다.
+워커가 꺼져 있으면 녹음은 저장되고 "실패"로 표시되며, 워커를 켠 뒤 "다시 시도"하면 됩니다.
+
+**측정치 (M5, 24GB)** — 공개 한국어 음성(Zeroth Korean)으로 만든 6인 5분 가상 대화, 배경 소음 포함:
+5분 녹음 처리 약 17초 (실시간의 약 18배), 글자 오류율(CER) 약 7~9%, 화자 구분 정확도 95~99%.
+처리 중 GPU 사용률 약 90%, 워커 메모리 약 2.4GB. 측정 스크립트는 `bench/scripts/` 참고.
 
 ## 요구 사항
 
-- Docker Desktop (또는 Docker Engine + Compose)
+- **Apple Silicon Mac** (추론 워커가 Metal/MPS를 사용)
+- Docker Desktop
+- Python 3.11 이상 (`python3`), `ffmpeg` (`brew install ffmpeg`) — 워커가 사용
 - `cloudflared` (폰 접속용 HTTPS 터널에 필요. `brew install cloudflared`)
-- (선택) Hugging Face 계정 — 화자 분리를 쓰려면 필요
 - (선택) Anthropic API 키 — 요약을 쓰려면 필요
 
 ## 설치 / 시작하기
@@ -53,51 +60,53 @@ cp .env.example .env
 ```
 
 `.env`를 열어서 필요한 값을 채웁니다 (자세한 설명은 아래 "환경 변수" 참고).
-요약/화자 분리 없이 전사만 쓰고 싶다면 `ANTHROPIC_API_KEY`, `HF_TOKEN`은 비워둬도 됩니다.
+요약 없이 전사만 쓰고 싶다면 `ANTHROPIC_API_KEY`는 비워둬도 됩니다.
 
 ```bash
 ./vn.sh up
 ```
 
-- 이미지를 빌드하고 컨테이너를 띄운 뒤, cloudflared로 HTTPS 임시 주소를 만들어 출력합니다.
-- 최초 실행 시 Whisper 모델(medium + small)을 Hugging Face Hub에서 내려받습니다
-  (medium 기준 약 1.5GB). 이후엔 `./data/hf-cache`에 캐시되어 재기동해도 다시 받지 않습니다.
+- 워커용 가상환경(`worker/.venv`)을 만들어 패키지를 설치하고 워커를 띄운 뒤, 이미지를 빌드해
+  컨테이너를 띄우고, cloudflared로 HTTPS 임시 주소를 만들어 출력합니다.
+- 최초 실행 시 Whisper 모델(약 1.6GB)과 화자 임베딩 모델(약 80MB)을 내려받습니다. Whisper는
+  Hugging Face 기본 캐시(`~/.cache/huggingface`, `.env`의 `WORKER_HF_HOME`으로 변경 가능),
+  화자 모델은 `./data/worker/models`에 캐시됩니다.
+- 이 PC에서만 쓴다면 `./vn.sh up --local` — 터널 없이 `http://localhost:8095`로만 띄웁니다.
 - 출력된 `https://xxxx.trycloudflare.com` 주소를 폰/PC 브라우저로 열면 됩니다.
   (로컬 PC에서만 쓴다면 `http://localhost:8095`도 가능하지만, **폰에서는 반드시 HTTPS 주소로
   접속해야 마이크 권한이 동작합니다** — 브라우저가 비보안 origin에서 마이크 접근을 막기 때문.)
 
-## 화자 분리 설정 (선택)
+## 화자 분리
 
-1. Hugging Face 계정으로 로그인한 상태에서 아래 두 페이지에서 "Agree and access repository" 클릭
-   - https://huggingface.co/pyannote/speaker-diarization-3.1
-   - https://huggingface.co/pyannote/segmentation-3.0
-2. https://huggingface.co/settings/tokens 에서 Read 권한 토큰 발급
-3. `.env`의 `HF_TOKEN`에 붙여넣고 `./vn.sh restart`
-
-토큰이 없으면 화자 분리 없이 전사만 됩니다 (에러 없이 자동으로 건너뜀).
+별도 설정 없이 동작합니다. 화자 수를 자동으로 추정하며, 업로드 시 `num_speakers`를 주면
+그 수에 맞춰 합칩니다. 화자를 너무 잘게 나누면 `.env`의 `WORKER_SPK_THRESHOLD`를 올리고(예: 0.75),
+다른 사람을 한 명으로 합치면 내립니다(예: 0.65). 변경 후 `./vn.sh worker restart`.
 
 ## 환경 변수 (`.env`)
 
 | 변수 | 설명 | 기본값 |
 |---|---|---|
 | `VOICE_NOTES_PORT` | 호스트에서 쓸 포트 | `8095` |
-| `FASTER_WHISPER_MODEL` | 최종 전사용 모델 (tiny/base/small/medium/large-v3) | `medium` |
-| `FASTER_WHISPER_PREVIEW_MODEL` | 실시간 미리보기용 모델 | `small` |
 | `ANTHROPIC_API_KEY` | 요약에 쓸 Anthropic API 키 (비우면 요약 생략) | (없음) |
 | `ANTHROPIC_MODEL` | 요약에 쓸 모델명 | `claude-sonnet-5` |
-| `HF_TOKEN` | 화자 분리용 Hugging Face 토큰 (비우면 화자 분리 생략) | (없음) |
+| `WORKER_PORT` | 추론 워커 포트 (127.0.0.1 전용) | `8096` |
+| `WORKER_WHISPER_MODEL` | 전사 모델 (mlx-community 변환본) | `mlx-community/whisper-large-v3-turbo` |
+| `WORKER_SPK_THRESHOLD` | 화자 군집 기준값 (클수록 화자를 적게 봄) | `0.7` |
+| `WORKER_HF_HOME` | 워커 모델 캐시 위치 (비우면 `~/.cache/huggingface`) | (없음) |
 
 ## `vn.sh` 명령어
 
 ```
-./vn.sh up        이미지 빌드 → 컨테이너 기동 → cloudflared 터널 시작 (전체 스택)
-./vn.sh down      터널 종료 + 컨테이너 정지 (데이터 볼륨은 유지)
-./vn.sh restart   .env 등 설정 변경 반영 후 재기동
-./vn.sh rebuild   소스(server/, Dockerfile, requirements.txt) 변경 반영 후 재빌드 + 재기동
-./vn.sh status    컨테이너 + 터널 상태
-./vn.sh logs      로그 팔로우
-./vn.sh health    /health 확인 (로컬)
-./vn.sh url       현재 터널 HTTPS 주소 출력
+./vn.sh up          워커 기동 → 이미지 빌드 → 컨테이너 기동 → cloudflared 터널 시작 (전체 스택)
+./vn.sh up --local  위와 같지만 터널 없이 로컬에서만
+./vn.sh down        터널 종료 + 컨테이너 정지 + 워커 종료 (데이터는 유지)
+./vn.sh restart     .env 등 설정 변경 반영 후 컨테이너 재기동
+./vn.sh rebuild     소스(server/, Dockerfile, requirements.txt) 변경 반영 후 재빌드 + 재기동
+./vn.sh status      워커 + 컨테이너 + 터널 상태
+./vn.sh logs        웹 서버 로그 팔로우
+./vn.sh health      워커/웹 /health 확인 (로컬)
+./vn.sh url         현재 터널 HTTPS 주소 출력
+./vn.sh worker start|stop|restart|logs   워커만 관리 (worker/ 코드 변경 시 restart)
 ```
 
 `public/` 폴더(프론트엔드 HTML/JS)는 볼륨 마운트되어 있어서, 수정 후 `restart`/`rebuild` 없이
@@ -112,9 +121,8 @@ cp .env.example .env
   Cloudflare 계정에 터널을 등록하는 방식으로 바꿔야 합니다 (현재는 미지원).
 - **처리 중 컨테이너가 재시작되면**: 진행 중이던 작업은 끊기지만, 다음 기동 시 자동으로
   "실패" 상태로 전환되어 "다시 시도" 버튼이 뜹니다 (서버 쪽 원본 음성 파일은 보존됨).
-- **모델 속도 (M-시리즈 CPU 기준 실측)**: medium은 오디오 길이와 거의 1:1 속도(실시간),
-  small은 그보다 약 3~4배 빠릅니다. 둘 다 고정 오버헤드(ffmpeg 변환 등)가 있어서, 아주 짧은
-  구간으로 쪼개도 비례해서 빨라지지는 않습니다.
+- **이전 구성과 비교 (같은 시험 음성)**: 컨테이너 안 faster-whisper medium(CPU)은 3분 대화에 72초,
+  CER 6.1% / 워커(mlx turbo, GPU)는 8초, CER 3.9%.
 - `record_and_transcribe.py` — Docker 이전에 만든 macOS 전용(MLX, Apple Silicon GPU) 터미널
   스크립트입니다. 웹 버전과 별개로 남겨둔 것으로, 쓰려면 `python3 -m venv venv && source
   venv/bin/activate && pip install -r`가 필요한데 이 파일을 위한 requirements는 따로 없으니
@@ -124,18 +132,23 @@ cp .env.example .env
 
 ```
 voice-notes/
-├── vn.sh                     # 운영 스크립트 (docker compose + cloudflared)
+├── vn.sh                     # 운영 스크립트 (워커 + docker compose + cloudflared)
 ├── docker-compose.yml
 ├── Dockerfile
 ├── .env.example
-├── server/
-│   ├── app.py                 # FastAPI 백엔드 (전사/화자분리/요약/재시도 API)
+├── server/                    # [Docker] 웹 서버
+│   ├── app.py                 # FastAPI 백엔드 (업로드/저장/재시도/요약 API, 추론은 워커 호출)
 │   └── requirements.txt
+├── worker/                    # [macOS 직접 실행] 추론 워커
+│   ├── app.py                 # /transcribe, /health
+│   ├── diarize.py             # 화자 분리 (ECAPA 임베딩 + 군집화, 단어 단위 화자 매칭)
+│   └── requirements.txt
+├── bench/scripts/             # 정확도/속도/자원 측정 스크립트
 ├── public/
 │   └── index.html             # 프론트엔드 (반응형, 바닐라 JS)
 ├── data/                       # 런타임 생성, git 추적 안 함
 │   ├── recordings/ transcripts/ summaries/ meta.json
-│   └── hf-cache/               # Whisper/pyannote 모델 캐시
+│   └── worker/                 # 워커 로그/pid, 화자 모델 캐시
 └── record_and_transcribe.py   # (레거시) macOS 전용 터미널 CLI
 ```
 
@@ -146,6 +159,6 @@ voice-notes/
 | `GET /health` | 헬스 체크 |
 | `GET /api/recordings` | 녹음 목록 |
 | `GET /api/recordings/{id}` | 녹음 상세 (전사/요약 포함) |
-| `POST /api/recordings` | 녹음 업로드 → 처리 시작 (즉시 응답, 백그라운드 처리) |
-| `POST /api/recordings/partial` | 실시간 미리보기용 짧은 구간 전사 (`model`: `preview`/`final`, `tail_seconds`) |
+| `POST /api/recordings` | 녹음 업로드 → 처리 시작 (즉시 응답, 백그라운드 처리). 선택: `num_speakers` |
+| `POST /api/recordings/partial` | 실시간 미리보기용 끝부분 전사 (`tail_seconds`) |
 | `POST /api/recordings/{id}/retry` | 실패한 녹음 재처리 |

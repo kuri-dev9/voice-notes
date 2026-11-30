@@ -5,13 +5,13 @@ services:
       - "${VOICE_NOTES_PORT:-8095}:8000"
     volumes:
       - ./data:/app/data
-      - ./data/hf-cache:/root/.cache/huggingface
       - ./public:/app/public
     environment:
       - DATA_DIR=/app/data
-      - FASTER_WHISPER_MODEL=${FASTER_WHISPER_MODEL:-medium}
-      - FASTER_WHISPER_PREVIEW_MODEL=${FASTER_WHISPER_PREVIEW_MODEL:-small}
+      # 전사/화자 분리는 호스트(macOS)에서 직접 도는 추론 워커가 맡는다 (./vn.sh가 함께 띄움)
+      - WORKER_URL=http://host.docker.internal:${WORKER_PORT:-8096}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - ANTHROPIC_MODEL=${ANTHROPIC_MODEL:-claude-sonnet-5}
-      - HF_TOKEN=${HF_TOKEN:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     restart: unless-stopped

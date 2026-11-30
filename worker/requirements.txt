@@ -1,0 +1,11 @@
+# 추론 워커 (macOS 네이티브, Apple Silicon 전용)
+mlx-whisper==0.4.3
+fastapi==0.165.0
+uvicorn[standard]==0.55.0
+python-multipart==0.0.34
+soundfile==0.14.0
+# 화자 분리 (HF 토큰 불필요)
+speechbrain==1.1.2
+torch==2.15.0
+torchaudio==2.11.1
+scikit-learn==1.9.1
