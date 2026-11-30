@@ -91,7 +91,8 @@ class OnlineSpeakers:
 
 class StreamSession:
     def __init__(self, rec_id: str, pcm_path: Path, worker_url: str, num_speakers: int = 0,
-                 spk_sim: float = 0.0):
+                 spk_sim: float = 0.0, glossary: str = ""):
+        self.glossary = glossary
         self.id = rec_id
         self.pcm_path = pcm_path
         self.worker_url = worker_url
@@ -140,7 +141,10 @@ class StreamSession:
 
     # ---------- 워커 호출 ----------
     async def _transcribe(self, samples: np.ndarray) -> dict:
-        prompt = "".join(w["word"] for w in self.committed[-40:]).strip()[-200:]
+        # 힌트 = 용어집 + 직전에 확정된 말 끝부분. Whisper는 힌트의 뒤쪽 약 220토큰만 쓰므로
+        # 용어집이 잘리지 않게 직전 문맥은 짧게 둔다.
+        tail = "".join(w["word"] for w in self.committed[-20:]).strip()[-80:]
+        prompt = f"{self.glossary} {tail}".strip()
         r = await self.http.post(
             f"{self.worker_url}/transcribe",
             files={"audio": ("buf.wav", wav_bytes(samples), "audio/wav")},

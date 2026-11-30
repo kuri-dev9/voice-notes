@@ -98,18 +98,59 @@ def load_audio(data: bytes, suffix: str) -> np.ndarray:
     return audio
 
 
+CHUNK_MAX_SEC = 28.0   # 힌트를 줄 때 이 길이 이하 조각으로 나눈다 (Whisper 창이 30초)
+CHUNK_SEARCH_SEC = 8.0  # 조각 끝 앞쪽 이 범위에서 가장 조용한 지점을 자를 곳으로 고른다
+
+
+def _split_at_silence(audio: np.ndarray) -> list[tuple[int, int]]:
+    sr, frame = dz.SR, 480  # 30ms
+    if len(audio) <= CHUNK_MAX_SEC * sr:
+        return [(0, len(audio))]
+    n = len(audio) // frame
+    rms = np.sqrt(np.mean(audio[: n * frame].reshape(n, frame) ** 2, axis=1))
+    rms = np.convolve(rms, np.ones(10) / 10, mode="same")  # 300ms 평균: 단어 사이 짧은 틈보다 긴 쉼을 고른다
+    bounds, pos = [], 0
+    while len(audio) - pos > CHUNK_MAX_SEC * sr:
+        lo = (pos + int((CHUNK_MAX_SEC - CHUNK_SEARCH_SEC) * sr)) // frame
+        hi = (pos + int(CHUNK_MAX_SEC * sr)) // frame
+        cut = (lo + int(np.argmin(rms[lo:hi]))) * frame
+        bounds.append((pos, cut))
+        pos = cut
+    bounds.append((pos, len(audio)))
+    return bounds
+
+
+def _transcribe(audio: np.ndarray, language: str, initial_prompt: str, words: bool) -> dict:
+    opts = dict(
+        path_or_hf_repo=MODEL,
+        language=language,
+        word_timestamps=words,
+        condition_on_previous_text=False,  # 한 번 틀리면 같은 문장을 반복하는 환각이 번지는 걸 막는다
+        hallucination_silence_threshold=2.0 if words else None,
+    )
+    if not initial_prompt:
+        return mlx_whisper.transcribe(audio, **opts)
+    # condition_on_previous_text=False면 Whisper는 initial_prompt를 첫 30초 창에만 쓴다.
+    # 용어집 같은 힌트가 녹음 전체에 적용되도록 조용한 지점에서 직접 잘라 조각마다 힌트를 넣는다.
+    segments, texts = [], []
+    for start, end in _split_at_silence(audio):
+        r = mlx_whisper.transcribe(audio[start:end], initial_prompt=initial_prompt, **opts)
+        off = start / dz.SR
+        for s in r["segments"]:
+            s["start"] += off
+            s["end"] += off
+            for w in s.get("words", []):
+                w["start"] += off
+                w["end"] += off
+            segments.append(s)
+        texts.append(r["text"].strip())
+    return {"text": " ".join(t for t in texts if t), "segments": segments}
+
+
 def _run(audio: np.ndarray, language: str, initial_prompt: str, word_timestamps: bool,
          diarize: bool, num_speakers: int, spk_threshold: float) -> dict:
     t0 = time.perf_counter()
-    result = mlx_whisper.transcribe(
-        audio,
-        path_or_hf_repo=MODEL,
-        language=language,
-        initial_prompt=initial_prompt or None,
-        word_timestamps=word_timestamps or diarize,
-        condition_on_previous_text=False,  # 한 번 틀리면 같은 문장을 반복하는 환각이 번지는 걸 막는다
-        hallucination_silence_threshold=2.0 if (word_timestamps or diarize) else None,
-    )
+    result = _transcribe(audio, language, initial_prompt, word_timestamps or diarize)
     stt_sec = time.perf_counter() - t0
 
     segments = [

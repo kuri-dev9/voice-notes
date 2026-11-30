@@ -1,0 +1,1 @@
+LTE, 5G NR, NSA, eNB, gNB, MME, S1, X2, RRC, TAU, TAC, paging, bearer, QCI, VoLTE, KPI, call drop, handover, neighbor list, PCI, RSRP, RSRQ, SINR, CQI, MIMO, PRB, throughput, downlink, uplink, carrier aggregation, coverage, interference, overshooting, tilt, VSWR, drive test, scheduler, parameter, threshold, SgNB, SCTP, rollback, dBm, GHz

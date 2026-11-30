@@ -17,6 +17,9 @@ RECORDINGS_DIR = DATA_DIR / "recordings"
 TRANSCRIPTS_DIR = DATA_DIR / "transcripts"
 SUMMARIES_DIR = DATA_DIR / "summaries"
 META_FILE = DATA_DIR / "meta.json"
+# 용어집: 업무 용어(영어 약어 등)를 Whisper 힌트로 넣어 "볼트"→"VoLTE"처럼 바르게 받아쓰게 한다.
+# 쉼표로 구분한 용어 목록. 너무 길면(약 150토큰, 한글+영어 300자 정도 이상) 앞부분이 잘려 효과가 없다.
+GLOSSARY_FILE = DATA_DIR / "glossary.txt"
 
 for d in (RECORDINGS_DIR, TRANSCRIPTS_DIR, SUMMARIES_DIR):
     d.mkdir(parents=True, exist_ok=True)
@@ -92,6 +95,10 @@ def mark_interrupted():
             changed = True
     if changed:
         write_meta(items)
+
+
+def glossary() -> str:
+    return GLOSSARY_FILE.read_text(encoding="utf-8").strip() if GLOSSARY_FILE.exists() else ""
 
 
 def format_transcript(result: dict) -> str:
@@ -179,7 +186,7 @@ def process_recording(rec_id: str, audio_path: Path, attempt: int = 1) -> None:
     upsert_meta(entry)
     try:
         started = time.perf_counter()
-        result = call_worker(audio_path, language="ko", diarize=True,
+        result = call_worker(audio_path, language="ko", diarize=True, initial_prompt=glossary(),
                              num_speakers=entry.get("num_speakers") or 0)
         transcript = format_transcript(result)
 
@@ -365,7 +372,8 @@ async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_
     if sess is None:
         rec_id = datetime.now().strftime("%Y%m%d_%H%M%S_") + uuid.uuid4().hex[:6]
         # spk_sim: 실시간 화자 판별 기준값 (0이면 기본값). 튜닝용
-        sess = StreamSession(rec_id, RECORDINGS_DIR / f"{rec_id}.pcm", WORKER_URL, num_speakers, spk_sim)
+        sess = StreamSession(rec_id, RECORDINGS_DIR / f"{rec_id}.pcm", WORKER_URL, num_speakers, spk_sim,
+                             glossary=glossary())
         SESSIONS[rec_id] = sess
         upsert_meta({"id": rec_id, "created_at": datetime.now().isoformat(), "status": "recording",
                      "live": True, "num_speakers": num_speakers or None})
