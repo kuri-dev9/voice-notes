@@ -5,6 +5,7 @@
 결과: <출력>/<이름>_<i>.wav, <이름>_<i>.ref.json ([{speaker:"?", start, end, text}])
 
 사용법: python yt_chunks.py <오디오> <vtt 또는 -> <출력 디렉터리> <이름> <분> <조각 번호,...>
+조각 번호 대신 "@초"를 주면 그 시각부터 자르고 파일 이름에 번호를 붙이지 않는다 (예: @1020 → <이름>.wav)
 """
 import json
 import re
@@ -36,13 +37,14 @@ if vtt != "-":
         if text:
             cues.append({"start": ts(m.group(1)), "end": ts(m.group(2)), "text": text})
 
-for i in (int(x) for x in idxs.split(",")):
-    s0 = i * span
-    wav = out / f"{name}_{i}.wav"
+for x in idxs.split(","):
+    s0 = float(x[1:]) if x.startswith("@") else int(x) * span
+    stem = name if x.startswith("@") else f"{name}_{x}"
+    wav = out / f"{stem}.wav"
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", str(s0), "-t", str(span), "-i", audio,
                     "-ar", "16000", "-ac", "1", str(wav)], check=True)
     # 조각 경계에 걸친 자막은 가운데 시각이 조각 안에 있으면 넣는다
     ref = [{"speaker": "?", "start": round(c["start"] - s0, 3), "end": round(c["end"] - s0, 3), "text": c["text"]}
            for c in cues if s0 <= (c["start"] + c["end"]) / 2 < s0 + span]
-    (out / f"{name}_{i}.ref.json").write_text(json.dumps(ref, ensure_ascii=False, indent=1), encoding="utf-8")
+    (out / f"{stem}.ref.json").write_text(json.dumps(ref, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"{wav.name}: {s0 / 60:.0f}~{(s0 + span) / 60:.0f}분, 자막 {len(ref)}줄")
