@@ -12,6 +12,8 @@ services:
       - WORKER_URL=http://host.docker.internal:${WORKER_PORT:-8096}
       # 실시간 화자 판별 기준값 (기존 화자와 코사인 유사도가 이 이상이면 같은 사람)
       - STREAM_SPK_SIM=${STREAM_SPK_SIM:-0.55}
+      # 녹음 중 몇 초마다 전체 발화를 다시 묶을 때 기준 (코사인 거리, 작을수록 엄격)
+      - STREAM_SPK_THRESHOLD=${STREAM_SPK_THRESHOLD:-0.5}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - ANTHROPIC_MODEL=${ANTHROPIC_MODEL:-claude-sonnet-5}
     extra_hosts:

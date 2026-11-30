@@ -32,8 +32,14 @@ CHUNK_GAP = 0.5       # 이만큼 쉬면 발화가 끝난 것으로 본다 (화�
 LINE_GAP = 2.0        # 같은 화자라도 이만큼 쉬면 줄을 나눈다
 PEEK_SEC = 1.5        # 발화가 이보다 길어지면 끝나기 전이라도 임시 화자를 표시
 MIN_EMBED_SEC = 0.8   # 이보다 짧은 발화는 임베딩이 불안정해서 직전 화자로 본다
-# 온라인 화자 판별: 기존 화자 중심과의 코사인 유사도가 이 이상이면 같은 사람으로 본다
+# 온라인 화자 판별: 기존 화자 중심과의 코사인 유사도가 이 이상이면 같은 사람으로 본다 (발화 직후의 임시 판단)
 SPK_SIM = float(os.environ.get("STREAM_SPK_SIM", "0.55"))
+# 발화 하나씩 바로 정하면 같은 사람이 새 화자로 자꾸 생긴다. 이만큼마다(새 발화가 있을 때) 지금까지의 발화 전체를
+# 정밀 처리와 같은 방식(평균 연결 군집)으로 다시 묶어 화자 번호를 고친다.
+RECLUSTER_SEC = 5.0
+# 다시 묶을 때 기준(코사인 거리). 발화 하나를 통째로 임베딩하므로 2초 창을 쓰는 정밀 처리(0.62)보다 엄격하게 둔다.
+# 0.62로는 합성 7인 대화가 3명으로 합쳐졌다 (bench/scripts/spk_tune.py로 조정)
+SPK_THRESHOLD = float(os.environ.get("STREAM_SPK_THRESHOLD", "0.5"))
 
 
 def norm_word(w: str) -> str:
@@ -79,6 +85,11 @@ class OnlineSpeakers:
         i, sim = self._best(emb)
         return i + 1 if sim >= self.sim or (self.max and len(self.centroids) >= self.max) else len(self.centroids) + 1
 
+    def reset(self, centroids: list[np.ndarray], counts: list[int]) -> None:
+        # 전체를 다시 묶은 결과로 화자 중심을 바꾼다 (번호 = 목록 순서 + 1)
+        self.centroids = [c / np.linalg.norm(c) for c in centroids]
+        self.counts = [min(n, 30) for n in counts]
+
     def assign(self, emb: np.ndarray) -> int:
         if self.centroids:
             i, sim = self._best(emb)
@@ -119,8 +130,12 @@ class StreamSession:
         self.dirty_from: int | None = None  # 클라이언트에 다시 보내야 할 첫 줄 번호
         self.tentative = ""
         self.speakers = OnlineSpeakers(num_speakers, spk_sim or SPK_SIM)
+        self.num_speakers = num_speakers
+        self.utts: list[dict] = []          # 화자를 정한 발화 {start, end, text, emb(없으면 None), speaker}
+        self.last_recluster = 0.0
+        self.reclustered_n = 0
         self.last_speaker: int | None = None
-        self.stats = {"ticks": 0, "stt_sec": 0.0, "embeds": 0, "errors": 0}
+        self.stats = {"ticks": 0, "stt_sec": 0.0, "embeds": 0, "errors": 0, "reclusters": 0, "relabels": 0}
         self.last_error: str | None = None
 
     # ---------- 오디오 입력 ----------
@@ -208,11 +223,65 @@ class StreamSession:
         if not utt:
             return
         start, end = utt[0]["start"], utt[-1]["end"]
+        emb = None
         if end - start >= MIN_EMBED_SEC or self.last_speaker is None:
-            speaker = self.speakers.assign(await self._embed(self.read_range(start, end)))
+            emb = await self._embed(self.read_range(start, end))
+            speaker = self.speakers.assign(emb)
         else:
             speaker = self.last_speaker
+        self.utts.append({"start": round(start, 3), "end": round(end, 3),
+                          "text": "".join(w["word"] for w in utt).strip(), "emb": emb, "speaker": speaker})
         self._add_line(speaker, utt)
+        await self._recluster()
+
+    async def _recluster(self, force: bool = False) -> None:
+        idx = [i for i, u in enumerate(self.utts) if u["emb"] is not None]
+        if len(idx) < 2 or len(idx) == self.reclustered_n:
+            return
+        if not force and self.now - self.last_recluster < RECLUSTER_SEC:
+            return
+        self.last_recluster, self.reclustered_n = self.now, len(idx)
+        try:
+            r = await self.http.post(f"{self.worker_url}/cluster", json={
+                "embeddings": [[round(float(x), 5) for x in self.utts[i]["emb"]] for i in idx],
+                "num_speakers": self.num_speakers, "threshold": SPK_THRESHOLD})
+            r.raise_for_status()
+        except httpx.HTTPError as e:
+            # 다시 묶기는 보정일 뿐이라 실패해도 실시간 표시는 계속한다 (녹음 후 정밀 처리가 바로잡음)
+            print(f"[voice-notes] {self.id} 화자 다시 묶기 실패: {e}")
+            return
+        labels = dict(zip(idx, r.json()["labels"]))
+        self.stats["reclusters"] += 1
+
+        # 처음 말한 순서대로 1, 2, 3… 번호를 붙인다. 앞쪽 화자 번호가 녹음 중에 자꾸 바뀌지 않게 한다.
+        order: dict[int, int] = {}
+        for i in idx:
+            order.setdefault(labels[i], len(order) + 1)
+        prev = 1
+        for i, u in enumerate(self.utts):
+            # 임베딩이 없는 짧은 발화는 바로 앞 발화의 화자를 따른다 (처음 정할 때와 같은 규칙)
+            new = order[labels[i]] if i in labels else prev
+            if new != u["speaker"]:
+                self.stats["relabels"] += 1
+            u["speaker"] = prev = new
+        groups = [[self.utts[i]["emb"] for i in idx if order[labels[i]] == k] for k in range(1, len(order) + 1)]
+        self.speakers.reset([np.mean(g, axis=0) for g in groups], [len(g) for g in groups])
+        self.last_speaker = self.utts[-1]["speaker"]
+        self._rebuild_lines()
+
+    def _rebuild_lines(self) -> None:
+        lines: list[dict] = []
+        for u in self.utts:
+            last = lines[-1] if lines else None
+            if last and last["speaker"] == u["speaker"] and u["start"] - last["end"] < LINE_GAP:
+                last["text"] = (last["text"] + " " + u["text"]).strip()
+                last["end"] = u["end"]
+            else:
+                lines.append({"speaker": u["speaker"], "start": u["start"], "end": u["end"], "text": u["text"]})
+        k = next((i for i, (a, b) in enumerate(zip(self.lines, lines)) if a != b), min(len(self.lines), len(lines)))
+        if k < max(len(self.lines), len(lines)):
+            self._mark_dirty(k)
+        self.lines = lines
 
     async def _commit(self, words: list[dict]) -> None:
         for w in words:
@@ -300,6 +369,7 @@ class StreamSession:
         await self.tick(force=True)
         async with self.lock:
             await self._close_utterance()
+            await self._recluster(force=True)
             self.tentative = ""
             self.prev_hyp = []
         self.pcm.close()

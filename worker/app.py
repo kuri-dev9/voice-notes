@@ -19,6 +19,7 @@ import mlx_whisper
 import numpy as np
 import soundfile as sf
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from pydantic import BaseModel
 
 from worker import diarize as dz
 
@@ -235,6 +236,23 @@ def transcribe(
     out["duration"] = round(len(samples) / dz.SR, 3)
     out["elapsed"] = round(time.perf_counter() - started, 3)
     return out
+
+
+class ClusterRequest(BaseModel):
+    embeddings: list[list[float]]
+    num_speakers: int = 0
+    threshold: float = 0.0
+
+
+@app.post("/cluster")
+def cluster(req: ClusterRequest):
+    """발화 임베딩들을 정밀 처리와 같은 방식으로 다시 묶는다 (실시간 화자 번호 보정용). CPU라 GPU 큐를 거치지 않는다."""
+    if not req.embeddings:
+        return {"labels": []}
+    embs = np.asarray(req.embeddings, dtype=np.float32)
+    embs /= np.linalg.norm(embs, axis=1, keepdims=True)
+    labels = dz._cluster(embs, req.num_speakers, req.threshold or dz.THRESHOLD)
+    return {"labels": [int(x) for x in labels]}
 
 
 @app.post("/embed")
