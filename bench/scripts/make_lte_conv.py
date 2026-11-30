@@ -4,7 +4,9 @@
 화자별로 다른 목소리를 쓰고 음량을 다르게 하며, 배경 소음 버전도 만든다.
 결과: lte6.wav, lte6_noisy.wav, lte6.json (차례별 화자/시작/끝/정답)
 
-사용법: python make_lte_conv.py <출력 디렉터리>
+사용법: python make_lte_conv.py <출력 디렉터리> [--voice 목소리]
+--voice를 주면 모든 화자를 그 목소리 하나로 만든다 (음량은 화자마다 다름). 파일 이름 끝에 _목소리(소문자)가 붙는다.
+기계음이 강한 목소리 때문에 받아쓰기 모델 비교가 흔들릴 때 쓴다 (예: --voice Yuna → lte6_yuna.wav).
 """
 import json
 import random
@@ -17,7 +19,10 @@ import numpy as np
 import soundfile as sf
 
 SR = 16000
-out = Path(sys.argv[1])
+args = sys.argv[1:]
+one_voice = args[args.index("--voice") + 1] if "--voice" in args else None
+out = Path(args[0])
+NAME = f"lte6_{one_voice.lower()}" if one_voice else "lte6"
 out.mkdir(parents=True, exist_ok=True)
 rng = random.Random(5)
 
@@ -25,6 +30,8 @@ VOICES = {  # 화자 → macOS 목소리
     "A": "Yuna", "B": "Reed (한국어(한국))", "C": "Flo (한국어(한국))",
     "D": "Rocko (한국어(한국))", "E": "Shelley (한국어(한국))", "F": "Grandpa (한국어(한국))",
 }
+if one_voice:
+    VOICES = {s: one_voice for s in VOICES}
 
 SCRIPT = [
     ("A", "자 그럼 오늘 주간 LTE 품질 회의 시작하겠습니다. 먼저 지난주 KPI부터 볼까요?"),
@@ -94,12 +101,12 @@ with tempfile.TemporaryDirectory() as tmp:
 
 clean = np.concatenate(audio)
 clean = clean / max(1.0, np.abs(clean).max() / 0.95)
-sf.write(out / "lte6.wav", clean, SR, subtype="PCM_16")
+sf.write(out / f"{NAME}.wav", clean, SR, subtype="PCM_16")
 noise = np.cumsum(np.random.default_rng(5).standard_normal(len(clean))).astype("float32")
 noise -= np.convolve(noise, np.ones(400) / 400, mode="same")
 speech_rms = np.sqrt(np.mean(clean[np.abs(clean) > 0.01] ** 2))
 noise *= speech_rms / np.sqrt(np.mean(noise ** 2)) / 10 ** (15 / 20)
 noisy = clean + noise
-sf.write(out / "lte6_noisy.wav", noisy / max(1.0, np.abs(noisy).max() / 0.95), SR, subtype="PCM_16")
-(out / "lte6.json").write_text(json.dumps(turns, ensure_ascii=False, indent=1), encoding="utf-8")
-print(f"lte6: {t:.1f}초, {len(turns)}차례, 화자 {len(VOICES)}명")
+sf.write(out / f"{NAME}_noisy.wav", noisy / max(1.0, np.abs(noisy).max() / 0.95), SR, subtype="PCM_16")
+(out / f"{NAME}.json").write_text(json.dumps(turns, ensure_ascii=False, indent=1), encoding="utf-8")
+print(f"{NAME}: {t:.1f}초, {len(turns)}차례, 화자 {len(VOICES)}명")
