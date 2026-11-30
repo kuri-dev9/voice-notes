@@ -24,8 +24,10 @@ from server import glossary_fix
 SR = 16000
 GLOSSARY_RETRY_SEC = 60  # 용어집 힌트가 거부되면 이만큼 지난 뒤 다시 써 본다
 # 새 오디오가 이만큼 쌓이면 다시 전사. 전사할 때마다 최근 버퍼 전체를 다시 받아쓰므로 GPU 사용량이 이 값에 거의 반비례한다.
-# 늘리면 GPU를 덜 쓰는 대신 글자가 늦게 뜬다. 발화 끝 판정(CHUNK_GAP + TICK_SEC)도 그만큼 늦어진다.
-TICK_SEC = float(os.environ.get("STREAM_TICK_SEC", "1.0"))
+# 늘리면 GPU를 덜 쓰는 대신 확정이 늦어진다. 발화 끝 판정(CHUNK_GAP + TICK_SEC)도 그만큼 늦어진다.
+# 잡음 섞인 5분 조각 4개에서 1초는 GPU가 따라가지 못해(5분에 250초) 받아쓰기가 밀렸고, 2초가 말 시작→화면 변화
+# (중앙 1.7초), CER, 화자 모두 가장 좋으면서 GPU는 30% 덜 썼다. 대신 확정 지연 중앙값이 4.2 → 6.7초 (bench/results/tick2)
+TICK_SEC = float(os.environ.get("STREAM_TICK_SEC", "2.0"))
 TRIM_SEC = 8.0        # 전사 버퍼가 이보다 길면 마지막 확정 지점까지 잘라낸다
 MAX_BUF_SEC = 20.0    # 확정을 못 한 채 버퍼가 이보다 길어지면 끝 FORCE_KEEP_SEC를 빼고 강제 확정
 FORCE_KEEP_SEC = 4.0

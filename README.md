@@ -7,7 +7,7 @@ PC와 폰 브라우저 양쪽에서 쓸 수 있도록 반응형으로 만들어�
 ## 기능
 
 - 브라우저 마이크로 녹음 → 말하는 동안 실시간으로 텍스트·화자 표시 → 멈추면 정밀 처리 → 요약
-- **실시간 변환**: 말한 내용이 약 1초 뒤 회색 '임시' 텍스트로 나타나고, 몇 초 안에 확정되어
+- **실시간 변환**: 말한 내용이 약 2초 안에 회색 '임시' 텍스트로 나타나고, 몇 초 안에 확정되어
   [화자 N] 라벨과 함께 굳습니다. 녹음을 멈추면 실시간 결과가 바로 보이고, 이어서 전체를 다시
   들으며 정밀 처리한 최종본으로 교체됩니다 — **저장/요약에 쓰이는 결과는 이 최종본**입니다
   (실시간 결과도 `transcripts/<id>.live.txt`로 따로 남습니다).
@@ -38,7 +38,7 @@ PC와 폰 브라우저 양쪽에서 쓸 수 있도록 반응형으로 만들어�
    ▼
 [Docker] 웹 서버 (server/app.py, server/stream.py)
    ├─ 스트리밍 세션 (STREAM_MODE)
-   │    rolling(기본): 1초마다 미확정 구간 재전사 → 두 번 연속 같은 앞부분만 확정(LocalAgreement)
+   │    rolling(기본): 2초마다 미확정 구간 재전사 → 두 번 연속 같은 앞부분만 확정(LocalAgreement)
    │    utterance/hybrid(시제품): 쉼이 오면 그 구간만 한 번 받아써 확정 (hybrid는 말하는 도중 Zipformer 임시 글자)
    │    발화가 끝나면 화자 임베딩 → 온라인 군집화로 [화자 N], 5초마다 전체 발화를 다시 묶어 번호 보정
    └─ 녹음 종료 후: 전체 정밀 처리, 저장, 재시도, 요약(Anthropic API, 선택)
@@ -118,7 +118,7 @@ cp .env.example .env
 | `WORKER_PORT` | 추론 워커 포트 (127.0.0.1 전용) | `8096` |
 | `WORKER_WHISPER_MODEL` | 전사 모델 (mlx-community 변환본) | `mlx-community/whisper-large-v3-turbo` |
 | `WORKER_SPK_THRESHOLD` | 정밀 처리 화자 군집 기준값 (코사인 거리, 클수록 화자를 적게 봄) | `0.62` |
-| `STREAM_TICK_SEC` | 실시간(rolling) 받아쓰기 간격(초). 늘리면 GPU를 덜 쓰고 글자가 늦게 뜸 | `1.0` |
+| `STREAM_TICK_SEC` | 실시간(rolling) 받아쓰기 간격(초). 늘리면 GPU를 덜 쓰고 확정이 늦어짐 | `2.0` |
 | `STREAM_MODE` | 실시간 받아쓰기 방식 `rolling` / `utterance` / `hybrid` (뒤의 둘은 시제품) | `rolling` |
 | `STREAM_SEG_MAX_SEC` | utterance/hybrid에서 이보다 긴 발화는 짧은 쉼에서 먼저 잘라 확정(초) | `4.0` |
 | `STREAM_VAD_RATIO` | utterance/hybrid에서 잡음 바닥의 몇 배부터 말소리로 볼지 | `1.6` |
