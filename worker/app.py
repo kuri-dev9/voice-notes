@@ -7,6 +7,7 @@ import io
 import itertools
 import os
 import queue
+import re
 import subprocess
 import tempfile
 import threading
@@ -120,6 +121,22 @@ def _split_at_silence(audio: np.ndarray) -> list[tuple[int, int]]:
     return bounds
 
 
+BAD_LOGPROB = -1.0       # 이보다 낮으면 모델이 자신 없이 지어낸 결과로 본다
+BAD_COMPRESSION = 2.4    # 같은 말이 반복되면 압축률이 높다 (Whisper 기본 기준과 같음)
+_REPEAT = re.compile(r"(.{1,4}?)\1{7,}")  # 한두 글자가 8번 이상 이어지는 반복 환각 ("염염염…")
+
+
+def _bad(segments: list[dict]) -> bool:
+    return any(not np.isfinite(s.get("avg_logprob", 0)) or s.get("avg_logprob", 0) < BAD_LOGPROB or s.get("compression_ratio", 0) > BAD_COMPRESSION
+               or _REPEAT.search(s["text"]) for s in segments if s["text"].strip())
+
+
+def _clean(segments: list[dict]) -> list[dict]:
+    # 그래도 남은 반복 환각, 빈 조각, 점수가 nan인 조각("!" 같은 한 글자)은 버린다
+    return [s for s in segments if s["text"].strip() and np.isfinite(s.get("avg_logprob", 0))
+            and not _REPEAT.search(s["text"])]
+
+
 def _transcribe(audio: np.ndarray, language: str, initial_prompt: str, words: bool) -> dict:
     opts = dict(
         path_or_hf_repo=MODEL,
@@ -129,12 +146,23 @@ def _transcribe(audio: np.ndarray, language: str, initial_prompt: str, words: bo
         hallucination_silence_threshold=2.0 if words else None,
     )
     if not initial_prompt:
-        return mlx_whisper.transcribe(audio, **opts)
+        r = mlx_whisper.transcribe(audio, **opts)
+        r["segments"] = _clean(r["segments"])
+        r["text"] = "".join(s["text"] for s in r["segments"])
+        return r
     # condition_on_previous_text=False면 Whisper는 initial_prompt를 첫 30초 창에만 쓴다.
     # 용어집 같은 힌트가 녹음 전체에 적용되도록 조용한 지점에서 직접 잘라 조각마다 힌트를 넣는다.
-    segments, texts = [], []
+    # 힌트가 대화 내용과 맞지 않으면(LTE 용어집으로 다른 주제 대화를 받아쓸 때) Whisper가 엉뚱한 말을 지어내거나
+    # 같은 글자를 반복하거나 구간을 통째로 빠뜨린다. 그런 조각은 힌트 없이 다시 받아쓴다.
+    segments, texts, rejected = [], [], 0
     for start, end in _split_at_silence(audio):
-        r = mlx_whisper.transcribe(audio[start:end], initial_prompt=initial_prompt, **opts)
+        # 힌트를 준 첫 시도는 온도 재시도(fallback) 없이 한 번만: 실패하면 어차피 힌트 없이 다시 받아쓴다
+        r = mlx_whisper.transcribe(audio[start:end], initial_prompt=initial_prompt, **{**opts, "temperature": 0.0})
+        if _bad(r["segments"]):
+            rejected += 1
+            r = mlx_whisper.transcribe(audio[start:end], **opts)
+        r["segments"] = _clean(r["segments"])
+        r["text"] = "".join(s["text"] for s in r["segments"])
         off = start / dz.SR
         for s in r["segments"]:
             s["start"] += off
@@ -144,7 +172,7 @@ def _transcribe(audio: np.ndarray, language: str, initial_prompt: str, words: bo
                 w["end"] += off
             segments.append(s)
         texts.append(r["text"].strip())
-    return {"text": " ".join(t for t in texts if t), "segments": segments}
+    return {"text": " ".join(t for t in texts if t), "segments": segments, "prompt_rejected": rejected}
 
 
 def _run(audio: np.ndarray, language: str, initial_prompt: str, word_timestamps: bool,
@@ -168,7 +196,8 @@ def _run(audio: np.ndarray, language: str, initial_prompt: str, word_timestamps:
         }
         for s in result["segments"]
     ]
-    out = {"text": result["text"].strip(), "segments": segments, "timing": {"stt": round(stt_sec, 3)}}
+    out = {"text": result["text"].strip(), "segments": segments, "timing": {"stt": round(stt_sec, 3)},
+           "prompt_rejected": result.get("prompt_rejected", 0)}  # 힌트가 맞지 않아 힌트 없이 다시 받아쓴 조각 수
     if diarize:
         t1 = time.perf_counter()
         out["lines"] = dz.diarize(audio, segments, num_speakers, spk_threshold or None)

@@ -19,6 +19,7 @@ import httpx
 import numpy as np
 
 SR = 16000
+GLOSSARY_RETRY_SEC = 60  # 용어집 힌트가 거부되면 이만큼 지난 뒤 다시 써 본다
 TICK_SEC = 1.0        # 새 오디오가 이만큼 쌓이면 다시 전사
 TRIM_SEC = 8.0        # 전사 버퍼가 이보다 길면 마지막 확정 지점까지 잘라낸다
 MAX_BUF_SEC = 20.0    # 확정을 못 한 채 버퍼가 이보다 길어지면 끝 FORCE_KEEP_SEC를 빼고 강제 확정
@@ -93,6 +94,7 @@ class StreamSession:
     def __init__(self, rec_id: str, pcm_path: Path, worker_url: str, num_speakers: int = 0,
                  spk_sim: float = 0.0, glossary: str = ""):
         self.glossary = glossary
+        self.glossary_off_until = 0.0  # 용어집 힌트가 대화와 맞지 않아 잠시 끈 경우, 다시 써 볼 시각(초)
         self.id = rec_id
         self.pcm_path = pcm_path
         self.worker_url = worker_url
@@ -144,14 +146,20 @@ class StreamSession:
         # 힌트 = 용어집 + 직전에 확정된 말 끝부분. Whisper는 힌트의 뒤쪽 약 220토큰만 쓰므로
         # 용어집이 잘리지 않게 직전 문맥은 짧게 둔다.
         tail = "".join(w["word"] for w in self.committed[-20:]).strip()[-80:]
-        prompt = f"{self.glossary} {tail}".strip()
+        glossary = self.glossary if self.now >= self.glossary_off_until else ""
+        prompt = f"{glossary} {tail}".strip()
         r = await self.http.post(
             f"{self.worker_url}/transcribe",
             files={"audio": ("buf.wav", wav_bytes(samples), "audio/wav")},
             data={"language": "ko", "word_timestamps": "true", "initial_prompt": prompt, "priority": "live"},
         )
         r.raise_for_status()
-        return r.json()
+        out = r.json()
+        # 워커가 힌트를 거부했다(힌트 때문에 엉뚱한 말이 나와 힌트 없이 다시 받아씀) = 용어집이 지금 대화 주제와 다르다.
+        # 매 틱마다 두 번씩 받아쓰면 실시간이 밀리므로 한동안 용어집 없이 직전 문맥만 힌트로 준다.
+        if glossary and out.get("prompt_rejected"):
+            self.glossary_off_until = self.now + GLOSSARY_RETRY_SEC
+        return out
 
     async def _embed(self, samples: np.ndarray) -> np.ndarray:
         r = await self.http.post(
