@@ -3,3 +3,5 @@ uvicorn[standard]==0.34.0
 python-multipart==0.0.20
 anthropic==0.69.0
 requests==2.32.3
+numpy==2.2.6
+httpx==0.28.1

@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import time
@@ -6,8 +7,10 @@ from datetime import datetime
 from pathlib import Path
 
 import requests
-from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
+
+from server.stream import StreamSession, pcm_to_wav
 
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/app/data"))
 RECORDINGS_DIR = DATA_DIR / "recordings"
@@ -49,13 +52,14 @@ class WorkerUnavailable(RuntimeError):
     pass
 
 
-def call_worker(audio_path: Path, **fields) -> dict:
+def call_worker(audio_path: Path, priority: str = "batch", **fields) -> dict:
     try:
         with audio_path.open("rb") as f:
             res = requests.post(
                 f"{WORKER_URL}/transcribe",
                 files={"audio": (audio_path.name, f)},
-                data={k: str(v).lower() if isinstance(v, bool) else str(v) for k, v in fields.items()},
+                data={**{k: str(v).lower() if isinstance(v, bool) else str(v) for k, v in fields.items()},
+                      "priority": priority},
                 timeout=(5, 3600),
             )
     except requests.ConnectionError as e:
@@ -76,6 +80,15 @@ def mark_interrupted():
         if item.get("status") in ("transcribing", "summarizing"):
             item["status"] = "error"
             item["error"] = "서버 재시작으로 처리가 중단됐어요. 다시 시도해주세요."
+            changed = True
+        elif item.get("status") == "recording":
+            # 실시간 녹음 도중 서버가 재시작됨: 받아둔 오디오까지는 wav로 살려서 재처리할 수 있게 한다
+            pcm = RECORDINGS_DIR / f"{item['id']}.pcm"
+            if pcm.exists():
+                pcm_to_wav(pcm, RECORDINGS_DIR / f"{item['id']}.wav")
+                pcm.unlink()
+            item["status"] = "error"
+            item["error"] = "녹음 중 서버가 재시작됐어요. 저장된 부분까지 다시 처리할 수 있어요."
             changed = True
     if changed:
         write_meta(items)
@@ -198,7 +211,7 @@ def process_recording(rec_id: str, audio_path: Path, attempt: int = 1) -> None:
 
 def find_audio_path(rec_id: str) -> Path | None:
     for p in RECORDINGS_DIR.glob(f"{rec_id}.*"):
-        if not p.name.endswith(".16k.wav"):
+        if not p.name.endswith((".16k.wav", ".pcm")):
             return p
     return None
 
@@ -264,6 +277,124 @@ def retry_recording(rec_id: str, background_tasks: BackgroundTasks):
     background_tasks.add_task(process_recording, rec_id, audio_path)
 
     return {"id": rec_id, "status": "transcribing"}
+
+
+# ---------- 실시간 스트리밍 ----------
+# 브라우저 → (WebSocket, 16kHz int16 PCM) → StreamSession → 워커. 연결이 끊겨도 세션은 RESUME_SEC 동안 유지되어
+# 같은 id로 다시 붙으면 서버가 받은 지점부터 이어 받는다. 그 안에 안 돌아오면 받은 데까지로 마무리한다.
+SESSIONS: dict[str, StreamSession] = {}
+RESUME_SEC = 120
+
+
+async def finalize_stream(sess: StreamSession) -> None:
+    if getattr(sess, "finalizing", False):
+        return
+    sess.finalizing = True
+    try:
+        await sess.finish()
+    except Exception as e:
+        print(f"[voice-notes] {sess.id} 실시간 마무리 중 오류 (정밀 처리는 계속): {e}")
+        sess.pcm.close()
+    SESSIONS.pop(sess.id, None)
+
+    wav = RECORDINGS_DIR / f"{sess.id}.wav"
+    await asyncio.to_thread(pcm_to_wav, sess.pcm_path, wav)
+    sess.pcm_path.unlink(missing_ok=True)
+
+    live_text = sess.transcript_text()
+    (TRANSCRIPTS_DIR / f"{sess.id}.live.txt").write_text(live_text, encoding="utf-8")
+    (TRANSCRIPTS_DIR / f"{sess.id}.live.json").write_text(
+        json.dumps({"lines": sess.lines, "stats": sess.stats}, ensure_ascii=False, indent=1), encoding="utf-8")
+    # 정밀 처리가 끝날 때까지는 실시간 결과를 전사본으로 보여준다 (끝나면 덮어씀)
+    (TRANSCRIPTS_DIR / f"{sess.id}.txt").write_text(live_text, encoding="utf-8")
+
+    entry = dict(get_meta(sess.id) or {"id": sess.id, "created_at": datetime.now().isoformat()})
+    entry.update(status="transcribing", duration=round(sess.now, 3),
+                 live_stats={**sess.stats, "stt_sec": round(sess.stats["stt_sec"], 2),
+                             "speakers": len({ln["speaker"] for ln in sess.lines})})
+    upsert_meta(entry)
+    asyncio.get_running_loop().run_in_executor(None, process_recording, sess.id, wav)
+
+
+async def expire_if_abandoned(sess: StreamSession) -> None:
+    await asyncio.sleep(RESUME_SEC)
+    if sess.ws is None and sess.id in SESSIONS:
+        print(f"[voice-notes] {sess.id} 재연결이 없어 받은 데까지로 마무리합니다")
+        await finalize_stream(sess)
+
+
+async def ticker(sess: StreamSession) -> None:
+    # 새 오디오가 쌓이는 대로 전사를 갱신해서 붙어 있는 클라이언트에 보낸다
+    acked = -1
+    while sess.id in SESSIONS and not getattr(sess, "finalizing", False):
+        await asyncio.sleep(0.25)
+        try:
+            changed = await sess.tick()
+            sess.last_error = None
+        except Exception as e:
+            sess.stats["errors"] += 1
+            changed = False
+            if sess.last_error is None and sess.ws:
+                try:
+                    await sess.ws.send_json({"type": "warning", "message": "실시간 변환이 잠시 멈췄어요. 녹음은 계속 저장돼요."})
+                except Exception:
+                    pass
+            sess.last_error = str(e)
+            await asyncio.sleep(2)
+        ws = sess.ws
+        if ws is None:
+            continue
+        try:
+            if changed:
+                await ws.send_json(sess.update_message())
+            if sess.total != acked:
+                acked = sess.total
+                await ws.send_json({"type": "ack", "received": sess.total})
+        except Exception:
+            pass
+
+
+@app.websocket("/ws/stream")
+async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_sim: float = 0.0):
+    await ws.accept()
+    sess = SESSIONS.get(resume) if resume else None
+    if resume and sess is None:
+        await ws.send_json({"type": "error", "message": "이어서 녹음할 세션이 없어요 (이미 마무리됨)."})
+        await ws.close()
+        return
+    if sess is None:
+        rec_id = datetime.now().strftime("%Y%m%d_%H%M%S_") + uuid.uuid4().hex[:6]
+        # spk_sim: 실시간 화자 판별 기준값 (0이면 기본값). 튜닝용
+        sess = StreamSession(rec_id, RECORDINGS_DIR / f"{rec_id}.pcm", WORKER_URL, num_speakers, spk_sim)
+        SESSIONS[rec_id] = sess
+        upsert_meta({"id": rec_id, "created_at": datetime.now().isoformat(), "status": "recording",
+                     "live": True, "num_speakers": num_speakers or None})
+        asyncio.create_task(ticker(sess))
+    sess.ws = ws
+    await ws.send_json({"type": "session", "id": sess.id, "received": sess.total})
+    if resume:
+        await ws.send_json({**sess.update_message(), "from": 0, "lines": sess.lines})
+
+    try:
+        while True:
+            msg = await ws.receive()
+            if msg["type"] == "websocket.disconnect":
+                raise WebSocketDisconnect()
+            if msg.get("bytes"):
+                sess.feed(msg["bytes"])
+            elif msg.get("text"):
+                data = json.loads(msg["text"])
+                if data.get("type") == "stop":
+                    sess.ws = None
+                    await finalize_stream(sess)
+                    await ws.send_json({"type": "final", "id": sess.id, "lines": sess.lines,
+                                        "transcript": sess.transcript_text()})
+                    await ws.close()
+                    return
+    except WebSocketDisconnect:
+        if sess.ws is ws:
+            sess.ws = None
+            asyncio.create_task(expire_if_abandoned(sess))
 
 
 app.mount("/", StaticFiles(directory="/app/public", html=True), name="public")

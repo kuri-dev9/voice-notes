@@ -10,11 +10,11 @@ import torch
 from sklearn.cluster import AgglomerativeClustering
 
 SR = 16000
-WIN = 1.5    # 임베딩 창 길이(초)
-HOP = 0.75   # 창 간격(초)
+WIN = 2.0    # 임베딩 창 길이(초). 1.5초는 화자 구분 경계값 근처에서 결과가 흔들려서 늘렸다
+HOP = 1.0    # 창 간격(초)
 MIN_WIN = 1.0  # 이보다 짧은 말소리 구간은 앞뒤를 넓혀서 임베딩한다
-# 군집을 합치는 코사인 거리 기준. 클수록 화자를 적게(합쳐서) 본다. 3인 개발용 대화로 맞춘 값.
-THRESHOLD = float(os.environ.get("WORKER_SPK_THRESHOLD", "0.7"))
+# 군집을 합치는 코사인 거리 기준. 클수록 화자를 적게(합쳐서) 본다. 0.6~0.65에서 결과가 안정적이었다.
+THRESHOLD = float(os.environ.get("WORKER_SPK_THRESHOLD", "0.62"))
 
 _encoder = None
 
@@ -66,6 +66,16 @@ def _embed(audio: np.ndarray, wins) -> np.ndarray:
         embs.append(_encoder.encode_batch(clip).squeeze().float().cpu().numpy())
     embs = np.stack(embs)
     return embs / np.linalg.norm(embs, axis=1, keepdims=True)
+
+
+@torch.inference_mode()
+def embed_one(audio: np.ndarray) -> np.ndarray:
+    """발화 하나 전체의 임베딩. 너무 짧으면 MIN_WIN까지 0으로 채운다."""
+    if len(audio) < int(MIN_WIN * SR):
+        audio = np.pad(audio, (0, int(MIN_WIN * SR) - len(audio)))
+    clip = torch.from_numpy(audio.astype(np.float32)).unsqueeze(0).to(device())
+    e = _encoder.encode_batch(clip).squeeze().float().cpu().numpy()
+    return e / np.linalg.norm(e)
 
 
 def _centroids(embs: np.ndarray, labels: np.ndarray, ids) -> np.ndarray:

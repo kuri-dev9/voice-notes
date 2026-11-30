@@ -10,6 +10,8 @@ services:
       - DATA_DIR=/app/data
       # 전사/화자 분리는 호스트(macOS)에서 직접 도는 추론 워커가 맡는다 (./vn.sh가 함께 띄움)
       - WORKER_URL=http://host.docker.internal:${WORKER_PORT:-8096}
+      # 실시간 화자 판별 기준값 (기존 화자와 코사인 유사도가 이 이상이면 같은 사람)
+      - STREAM_SPK_SIM=${STREAM_SPK_SIM:-0.55}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - ANTHROPIC_MODEL=${ANTHROPIC_MODEL:-claude-sonnet-5}
     extra_hosts:

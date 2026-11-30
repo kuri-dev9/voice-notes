@@ -1,0 +1,172 @@
+"""브라우저 대신 wav를 실시간 속도로 WebSocket(/ws/stream)에 흘려보내 스트리밍 품질을 잰다.
+
+측정:
+- 확정 지연: 줄에 들어간 텍스트의 끝 시각(오디오 기준)이 실제로 흘러간 뒤 몇 초 만에 화면에 확정됐나
+- 임시 텍스트 지연: 말한 뒤 몇 초 만에 회색 임시 텍스트로라도 처음 보였나 (정답 차례 끝 기준)
+- 종료 → 실시간 최종(final) / 종료 → 정밀 처리 완료(done) 시간
+- 실시간 결과와 정밀 결과 각각의 CER, 화자 정확도, 화자 수
+
+사용법: python stream_sim.py <wav> <정답 json> [속도배수=1.0] [--disconnect 초] [--out 결과.json]
+"""
+import asyncio
+import json
+import re
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+import jiwer
+import numpy as np
+import soundfile as sf
+import websockets
+from scipy.optimize import linear_sum_assignment
+
+WEB = "127.0.0.1:8095"
+DATA = Path(__file__).resolve().parents[2] / "data"
+argv = sys.argv[1:]
+
+
+def opt(name, default=None, cast=str):
+    if name in argv:
+        i = argv.index(name)
+        v = argv[i + 1]
+        del argv[i:i + 2]
+        return cast(v)
+    return default
+
+
+disconnect_at = opt("--disconnect", None, float)
+out_path = opt("--out", None)
+spk_sim = opt("--spk-sim", None, float)
+wav, ref_path = Path(argv[0]), Path(argv[1])
+speed = float(argv[2]) if len(argv) > 2 else 1.0
+turns = json.loads(ref_path.read_text(encoding="utf-8"))
+audio, sr = sf.read(str(wav), dtype="float32")
+pcm = (np.clip(audio, -1, 1) * 32767).astype("<i2").tobytes()
+FRAME = 1600 * 2  # 100ms
+
+
+def norm(s):
+    return re.sub(r"[^\w]|_", "", s)
+
+
+def speaker_acc(lines):
+    if not lines:
+        return 0.0
+    hyp = sorted({l["speaker"] for l in lines}); ref = sorted({t["speaker"] for t in turns})
+    m = np.zeros((len(hyp), len(ref)))
+    for l in lines:
+        for t in turns:
+            ov = min(l["end"], t["end"]) - max(l["start"], t["start"])
+            if ov > 0:
+                m[hyp.index(l["speaker"]), ref.index(t["speaker"])] += ov
+    r, c = linear_sum_assignment(-m)
+    return float(m[r, c].sum() / m.sum())
+
+
+def cer(text):
+    return jiwer.cer("".join(norm(t["text"]) for t in turns), norm(text) or "-")
+
+
+async def main():
+    lines: list[dict] = []
+    commit_lag, first_seen = [], {}
+    t0 = None
+    sent = 0          # 보낸 바이트
+    acked = 0         # 서버가 받았다고 한 샘플 수
+    state = {"id": None, "final": None, "warnings": 0}
+    seen_text = ""
+
+    def audio_clock():  # 지금까지 흘러간 오디오 시각(초)
+        return (time.perf_counter() - t0) * speed
+
+    async def receiver(ws):
+        nonlocal lines, acked, seen_text
+        async for raw in ws:
+            m = json.loads(raw)
+            if m["type"] == "session":
+                state["id"] = m["id"]; acked = m["received"]
+            elif m["type"] == "ack":
+                acked = m["received"]
+            elif m["type"] == "warning":
+                state["warnings"] += 1
+            elif m["type"] == "update":
+                now = audio_clock()
+                lines[m["from"]:] = m["lines"]
+                if m["committed_end"] > state.get("committed_end", 0):
+                    state["committed_end"] = m["committed_end"]
+                    commit_lag.append(now - m["committed_end"])
+                visible = norm(" ".join(l["text"] for l in lines) + m["open"]["text"] + m["tentative"])
+                # 정답 차례마다, 그 차례의 마지막 6글자가 화면(확정+임시)에 처음 나타난 시각
+                for i, t in enumerate(turns):
+                    if i not in first_seen and t["end"] <= now and norm(t["text"])[-6:] in visible:
+                        first_seen[i] = now - t["end"]
+            elif m["type"] == "final":
+                state["final"] = m
+                return
+
+    # --- 1차 연결: 전송
+    url = f"ws://{WEB}/ws/stream"
+    ws = await websockets.connect(url + (f"?spk_sim={spk_sim}" if spk_sim else ""), max_size=None)
+    rx = asyncio.create_task(receiver(ws))
+    t0 = time.perf_counter()
+    dropped = False
+    while sent < len(pcm):
+        target = int(audio_clock() * sr) * 2
+        if disconnect_at and not dropped and audio_clock() >= disconnect_at:
+            # 네트워크 끊김 흉내: 3초 동안 연결 없이 오디오만 쌓았다가 재연결해서 이어 보낸다
+            dropped = True
+            await ws.close(); rx.cancel()
+            await asyncio.sleep(3 / speed)
+            ws = await websockets.connect(f"{url}?resume={state['id']}", max_size=None)
+            rx = asyncio.create_task(receiver(ws))
+            while state["id"] is None or acked == 0:
+                await asyncio.sleep(0.05)
+            await asyncio.sleep(0.2)
+            sent = acked * 2  # 서버가 받은 지점부터 다시 보낸다
+            continue
+        while sent + FRAME <= min(target, len(pcm)) or (target >= len(pcm) and sent < len(pcm)):
+            await ws.send(pcm[sent:sent + FRAME]); sent += FRAME
+        await asyncio.sleep(0.1 / speed)
+
+    stop_at = time.perf_counter()
+    await ws.send(json.dumps({"type": "stop"}))
+    await rx
+    final_sec = time.perf_counter() - stop_at
+    rec_id = state["id"]
+
+    while True:
+        meta = json.loads(urllib.request.urlopen(f"http://{WEB}/api/recordings/{rec_id}").read())
+        if meta["status"] in ("done", "error"):
+            break
+        await asyncio.sleep(0.3)
+    done_sec = time.perf_counter() - stop_at
+
+    live = state["final"]
+    refined = json.loads((DATA / "transcripts" / f"{rec_id}.json").read_text(encoding="utf-8"))
+    q = lambda xs, p: round(float(np.percentile(xs, p)), 2) if xs else None
+    report = {
+        "file": wav.name, "speed": speed, "id": rec_id, "audio_sec": round(len(audio) / sr, 1),
+        "disconnect_test": disconnect_at,
+        "saved_audio_sec": round(sf.info(str(DATA / "recordings" / f"{rec_id}.wav")).duration, 2),
+        "latency": {
+            "확정_지연_중앙값": q(commit_lag, 50), "확정_지연_p90": q(commit_lag, 90),
+            "처음_보이기까지_중앙값": q(list(first_seen.values()), 50),
+            "처음_보이기까지_p90": q(list(first_seen.values()), 90),
+            "보인_차례수": f"{len(first_seen)}/{len(turns)}",
+        },
+        "종료후_실시간결과_sec": round(final_sec, 2), "종료후_정밀결과_sec": round(done_sec, 2),
+        "live": {"cer": round(cer(" ".join(l["text"] for l in live["lines"])), 4),
+                 "speaker_acc": round(speaker_acc(live["lines"]), 4),
+                 "speakers": len({l["speaker"] for l in live["lines"]})},
+        "refined": {"status": meta["status"], "cer": round(cer(refined["text"]), 4),
+                    "speaker_acc": round(speaker_acc(refined["lines"]), 4), "speakers": refined["speakers"]},
+        "live_stats": meta.get("live_stats"), "warnings": state["warnings"],
+    }
+    print(json.dumps(report, ensure_ascii=False, indent=1))
+    if out_path:
+        Path(out_path).write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+asyncio.run(main())

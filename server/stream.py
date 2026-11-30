@@ -1,0 +1,309 @@
+"""실시간 스트리밍 전사 세션.
+
+브라우저가 WebSocket으로 16kHz 모노 PCM(int16)을 보내면:
+- 받은 오디오는 즉시 recordings/<id>.pcm 에 이어 쓴다 (브라우저/네트워크가 죽어도 그때까지는 남는다)
+- 새 오디오가 TICK_SEC 쌓일 때마다 "아직 확정 안 된 구간"을 워커로 다시 전사하고,
+  연속 두 번의 결과에서 앞부분이 일치하는 단어만 확정한다 (LocalAgreement 방식).
+  일치하지 않는 끝부분은 '임시' 텍스트로 보여주기만 한다.
+- 확정된 단어는 쉼(CHUNK_GAP)을 기준으로 발화 단위로 묶고, 발화가 끝나면 화자 임베딩을 뽑아
+  온라인 군집화로 [화자 N]을 붙인다. 녹음 종료 후에는 전체를 다시 정밀 처리해서 교체한다.
+"""
+import asyncio
+import io
+import os
+import re
+import wave
+from pathlib import Path
+
+import httpx
+import numpy as np
+
+SR = 16000
+TICK_SEC = 1.0        # 새 오디오가 이만큼 쌓이면 다시 전사
+TRIM_SEC = 8.0        # 전사 버퍼가 이보다 길면 마지막 확정 지점까지 잘라낸다
+MAX_BUF_SEC = 20.0    # 확정을 못 한 채 버퍼가 이보다 길어지면 끝 FORCE_KEEP_SEC를 빼고 강제 확정
+FORCE_KEEP_SEC = 4.0
+SILENCE_RMS = 0.004   # 이보다 조용하면 전사하지 않는다 (float -1~1 기준)
+CHUNK_GAP = 0.5       # 이만큼 쉬면 발화가 끝난 것으로 본다 (화자 판별 단위)
+LINE_GAP = 2.0        # 같은 화자라도 이만큼 쉬면 줄을 나눈다
+PEEK_SEC = 1.5        # 발화가 이보다 길어지면 끝나기 전이라도 임시 화자를 표시
+MIN_EMBED_SEC = 0.8   # 이보다 짧은 발화는 임베딩이 불안정해서 직전 화자로 본다
+# 온라인 화자 판별: 기존 화자 중심과의 코사인 유사도가 이 이상이면 같은 사람으로 본다
+SPK_SIM = float(os.environ.get("STREAM_SPK_SIM", "0.55"))
+
+
+def norm_word(w: str) -> str:
+    return re.sub(r"[^\w]|_", "", w).lower()
+
+
+def wav_bytes(samples: np.ndarray) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(SR)
+        w.writeframes((np.clip(samples, -1, 1) * 32767).astype("<i2").tobytes())
+    return buf.getvalue()
+
+
+def pcm_to_wav(pcm_path: Path, wav_path: Path) -> None:
+    with wave.open(str(wav_path), "wb") as w, pcm_path.open("rb") as f:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(SR)
+        while chunk := f.read(1 << 20):
+            w.writeframes(chunk)
+
+
+class OnlineSpeakers:
+    """발화 임베딩을 하나씩 받아 가장 가까운 화자 중심에 붙이거나 새 화자를 만든다."""
+
+    def __init__(self, max_speakers: int = 0, sim: float = SPK_SIM):
+        self.sim = sim
+        self.centroids: list[np.ndarray] = []
+        self.counts: list[int] = []
+        self.max = max_speakers
+
+    def _best(self, emb: np.ndarray) -> tuple[int, float]:
+        sims = [float(c @ emb) for c in self.centroids]
+        i = int(np.argmax(sims))
+        return i, sims[i]
+
+    def peek(self, emb: np.ndarray) -> int:
+        if not self.centroids:
+            return 1
+        i, sim = self._best(emb)
+        return i + 1 if sim >= self.sim or (self.max and len(self.centroids) >= self.max) else len(self.centroids) + 1
+
+    def assign(self, emb: np.ndarray) -> int:
+        if self.centroids:
+            i, sim = self._best(emb)
+            if sim >= self.sim or (self.max and len(self.centroids) >= self.max):
+                n = self.counts[i]
+                c = self.centroids[i] * n + emb
+                self.centroids[i] = c / np.linalg.norm(c)
+                self.counts[i] = min(n + 1, 30)  # 최근 발화도 반영되게 가중치 상한
+                return i + 1
+        self.centroids.append(emb)
+        self.counts.append(1)
+        return len(self.centroids)
+
+
+class StreamSession:
+    def __init__(self, rec_id: str, pcm_path: Path, worker_url: str, num_speakers: int = 0,
+                 spk_sim: float = 0.0):
+        self.id = rec_id
+        self.pcm_path = pcm_path
+        self.worker_url = worker_url
+        self.pcm = pcm_path.open("ab")
+        self.http = httpx.AsyncClient(timeout=httpx.Timeout(120, connect=5))
+        self.lock = asyncio.Lock()
+
+        self.audio = np.zeros(0, dtype=np.float32)  # buf_start 이후, 아직 버리지 않은 오디오
+        self.buf_start = 0.0                          # self.audio[0]의 절대 시각(초)
+        self.total = 0                                # 지금까지 받은 샘플 수
+        self.last_tick_total = 0
+
+        self.prev_hyp: list[dict] = []     # 지난번 전사의 미확정 단어 (절대 시각)
+        self.committed: list[dict] = []    # 확정된 단어 전체 (n-gram 중복 제거용으로 끝부분만 본다)
+        self.committed_end = 0.0
+        self.open_utt: list[dict] = []     # 확정됐지만 화자 판별 전인 현재 발화
+        self.open_speaker: int | None = None
+        self.lines: list[dict] = []        # 화자가 정해진 줄 {speaker, start, end, text}
+        self.dirty_from: int | None = None  # 클라이언트에 다시 보내야 할 첫 줄 번호
+        self.tentative = ""
+        self.speakers = OnlineSpeakers(num_speakers, spk_sim or SPK_SIM)
+        self.last_speaker: int | None = None
+        self.stats = {"ticks": 0, "stt_sec": 0.0, "embeds": 0, "errors": 0}
+        self.last_error: str | None = None
+
+    # ---------- 오디오 입력 ----------
+    def feed(self, data: bytes) -> None:
+        if len(data) % 2:
+            data = data[:-1]
+        self.pcm.write(data)
+        x = np.frombuffer(data, dtype="<i2").astype(np.float32) / 32768.0
+        self.audio = np.concatenate([self.audio, x])
+        self.total += len(x)
+
+    @property
+    def now(self) -> float:
+        return self.total / SR
+
+    def read_range(self, start: float, end: float) -> np.ndarray:
+        # 화자 판별용 오디오는 디스크의 PCM에서 읽는다 (전사 버퍼는 이미 잘려 나갔을 수 있다)
+        self.pcm.flush()
+        with self.pcm_path.open("rb") as f:
+            f.seek(int(start * SR) * 2)
+            data = f.read(int((end - start) * SR) * 2)
+        return np.frombuffer(data, dtype="<i2").astype(np.float32) / 32768.0
+
+    # ---------- 워커 호출 ----------
+    async def _transcribe(self, samples: np.ndarray) -> dict:
+        prompt = "".join(w["word"] for w in self.committed[-40:]).strip()[-200:]
+        r = await self.http.post(
+            f"{self.worker_url}/transcribe",
+            files={"audio": ("buf.wav", wav_bytes(samples), "audio/wav")},
+            data={"language": "ko", "word_timestamps": "true", "initial_prompt": prompt, "priority": "live"},
+        )
+        r.raise_for_status()
+        return r.json()
+
+    async def _embed(self, samples: np.ndarray) -> np.ndarray:
+        r = await self.http.post(
+            f"{self.worker_url}/embed",
+            files={"audio": ("utt.wav", wav_bytes(samples), "audio/wav")},
+            data={"priority": "live"},
+        )
+        r.raise_for_status()
+        self.stats["embeds"] += 1
+        return np.asarray(r.json()["embedding"], dtype=np.float32)
+
+    # ---------- 확정/화자 ----------
+    def _drop_overlap(self, words: list[dict]) -> list[dict]:
+        # 버퍼에 이미 확정한 구간이 남아 있으면 같은 단어가 다시 나온다. 시각으로 1차 제거하고,
+        # 타임스탬프 오차로 경계 단어가 겹치면 확정된 끝 n단어와 새 앞 n단어가 같은지로 한 번 더 제거한다.
+        words = [w for w in words if w["end"] > self.committed_end + 0.05]
+        if words and self.committed and abs(words[0]["start"] - self.committed_end) < 1.0:
+            tail = [norm_word(w["word"]) for w in self.committed[-5:]]
+            head = [norm_word(w["word"]) for w in words[:5]]
+            for n in range(min(len(tail), len(head)), 0, -1):
+                if tail[-n:] == head[:n]:
+                    return words[n:]
+        return words
+
+    def _mark_dirty(self, idx: int) -> None:
+        self.dirty_from = idx if self.dirty_from is None else min(self.dirty_from, idx)
+
+    def _add_line(self, speaker: int, words: list[dict]) -> None:
+        text = "".join(w["word"] for w in words).strip()
+        start, end = words[0]["start"], words[-1]["end"]
+        last = self.lines[-1] if self.lines else None
+        if last and last["speaker"] == speaker and start - last["end"] < LINE_GAP:
+            last["text"] = (last["text"] + " " + text).strip()
+            last["end"] = round(end, 3)
+            self._mark_dirty(len(self.lines) - 1)
+        else:
+            self.lines.append({"speaker": speaker, "start": round(start, 3), "end": round(end, 3), "text": text})
+            self._mark_dirty(len(self.lines) - 1)
+        self.last_speaker = speaker
+
+    async def _close_utterance(self) -> None:
+        utt, self.open_utt, self.open_speaker = self.open_utt, [], None
+        if not utt:
+            return
+        start, end = utt[0]["start"], utt[-1]["end"]
+        if end - start >= MIN_EMBED_SEC or self.last_speaker is None:
+            speaker = self.speakers.assign(await self._embed(self.read_range(start, end)))
+        else:
+            speaker = self.last_speaker
+        self._add_line(speaker, utt)
+
+    async def _commit(self, words: list[dict]) -> None:
+        for w in words:
+            if self.open_utt and w["start"] - self.open_utt[-1]["end"] > CHUNK_GAP:
+                await self._close_utterance()
+            self.open_utt.append(w)
+            self.committed.append(w)
+            self.committed_end = w["end"]
+        self.committed = self.committed[-50:]
+        # 길어지는 발화는 끝나기 전에 임시 화자를 먼저 보여준다 (군집 중심은 건드리지 않음)
+        if self.open_utt and self.open_speaker is None:
+            s, e = self.open_utt[0]["start"], self.open_utt[-1]["end"]
+            if e - s >= PEEK_SEC:
+                self.open_speaker = self.speakers.peek(await self._embed(self.read_range(s, e)))
+
+    # ---------- 한 번의 갱신 ----------
+    async def tick(self, force: bool = False) -> bool:
+        """새 오디오를 반영한다. 화면에 보낼 변화가 있으면 True."""
+        async with self.lock:
+            new = self.total - self.last_tick_total
+            # 발화가 끝났는지(쉼이 이어지는지)는 전사 없이도 판단할 수 있다
+            if (not force and self.open_utt and not self.prev_hyp
+                    and self.now - self.open_utt[-1]["end"] > CHUNK_GAP + TICK_SEC):
+                await self._close_utterance()
+                return True
+            if not force and new < TICK_SEC * SR:
+                return False
+            self.last_tick_total = self.total
+            buf, start = self.audio.copy(), self.buf_start
+            if len(buf) < int(0.3 * SR):
+                return False
+
+            if not force and not self.prev_hyp and new and float(np.sqrt(np.mean(buf[-new:] ** 2))) < SILENCE_RMS:
+                # 조용한 구간: 전사하지 않고 버퍼만 1초로 줄인다
+                drop = len(self.audio) - SR
+                if drop > 0 and not self.open_utt:
+                    self.audio = self.audio[drop:]
+                    self.buf_start += drop / SR
+                if self.open_utt:
+                    await self._close_utterance()
+                    return True
+                return False
+
+            res = await self._transcribe(buf)
+            self.stats["ticks"] += 1
+            self.stats["stt_sec"] += res.get("elapsed", 0)
+            words = []
+            for seg in res["segments"]:
+                # Whisper 기준과 같은 무음 판정: 말소리 없을 확률이 높고 확신도 낮으면 환각으로 본다
+                if seg.get("no_speech_prob", 0) > 0.6 and seg.get("avg_logprob", 0) < -1.0:
+                    continue
+                for w in seg["words"]:
+                    if norm_word(w["word"]):
+                        words.append({"start": w["start"] + start, "end": w["end"] + start, "word": w["word"]})
+            words = self._drop_overlap(words)
+
+            if force:
+                n = len(words)
+            else:
+                n = 0
+                while (n < min(len(words), len(self.prev_hyp))
+                       and norm_word(words[n]["word"]) == norm_word(self.prev_hyp[n]["word"])):
+                    n += 1
+                if n == 0 and len(buf) / SR > MAX_BUF_SEC:
+                    limit = start + len(buf) / SR - FORCE_KEEP_SEC
+                    n = sum(1 for w in words if w["end"] < limit)
+            await self._commit(words[:n])
+            self.prev_hyp = words[n:]
+            self.tentative = "".join(w["word"] for w in self.prev_hyp).strip()
+
+            # 전사 버퍼 정리: 확정된 앞부분은 버린다
+            if len(self.audio) / SR > TRIM_SEC and self.committed_end > self.buf_start:
+                cut = int((self.committed_end - self.buf_start) * SR)
+                self.audio = self.audio[cut:]
+                self.buf_start += cut / SR
+            elif not words and len(self.audio) / SR > TRIM_SEC:
+                drop = len(self.audio) - SR
+                self.audio = self.audio[drop:]
+                self.buf_start += drop / SR
+            return True
+
+    async def finish(self) -> None:
+        """남은 오디오를 모두 확정하고 마지막 발화의 화자를 정한다."""
+        self.last_tick_total = -10 ** 9
+        await self.tick(force=True)
+        async with self.lock:
+            await self._close_utterance()
+            self.tentative = ""
+            self.prev_hyp = []
+        self.pcm.close()
+        await self.http.aclose()
+
+    def update_message(self) -> dict | None:
+        k = len(self.lines) if self.dirty_from is None else self.dirty_from
+        self.dirty_from = None
+        return {
+            "type": "update",
+            "from": k,
+            "lines": self.lines[k:],
+            "open": {"speaker": self.open_speaker, "text": "".join(w["word"] for w in self.open_utt).strip()},
+            "tentative": self.tentative,
+            "audio_sec": round(self.now, 2),
+            "committed_end": round(self.committed_end, 2),
+        }
+
+    def transcript_text(self) -> str:
+        if len({ln["speaker"] for ln in self.lines}) >= 2:
+            return "\n".join(f"[화자 {ln['speaker']}] {ln['text']}" for ln in self.lines)
+        return " ".join(ln["text"] for ln in self.lines).strip()
