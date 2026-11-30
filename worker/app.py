@@ -201,7 +201,8 @@ def _run(audio: np.ndarray, language: str, initial_prompt: str, word_timestamps:
            "prompt_rejected": result.get("prompt_rejected", 0)}  # 힌트가 맞지 않아 힌트 없이 다시 받아쓴 조각 수
     if diarize:
         t1 = time.perf_counter()
-        out["lines"] = dz.diarize(audio, segments, num_speakers, spk_threshold or None)
+        # voices/words는 녹음 후 화자 수를 바꿀 때(/regroup) 다시 받아쓰지 않고 화자만 다시 묶는 데 쓴다
+        out.update(dz.diarize_full(audio, segments, num_speakers, spk_threshold or None))
         out["speakers"] = len({ln["speaker"] for ln in out["lines"]})
         out["timing"]["diarize"] = round(time.perf_counter() - t1, 3)
     return out
@@ -253,6 +254,21 @@ def cluster(req: ClusterRequest):
     embs /= np.linalg.norm(embs, axis=1, keepdims=True)
     labels = dz._cluster(embs, req.num_speakers, req.threshold or dz.THRESHOLD)
     return {"labels": [int(x) for x in labels]}
+
+
+class RegroupRequest(BaseModel):
+    voices: list[dict]   # [{"mean": [...192], "count": n}] (/transcribe 결과의 voices)
+    words: list[dict]    # [{"start", "end", "word", "voice"}] (/transcribe 결과의 words)
+    num_speakers: int = 0
+
+
+@app.post("/regroup")
+def regroup(req: RegroupRequest):
+    """녹음 후 화자 수를 바꿀 때: 저장된 목소리 묶음을 그 인원수로 다시 묶어 발화 줄을 만든다. CPU라 GPU 큐를 거치지 않는다."""
+    if req.words and any(not 0 <= w.get("voice", -1) < len(req.voices) for w in req.words):
+        raise HTTPException(400, "단어의 목소리 번호가 voices 범위를 벗어났어요")
+    lines = dz.regroup(req.voices, req.words, req.num_speakers)
+    return {"lines": lines, "speakers": len({ln["speaker"] for ln in lines})}
 
 
 @app.post("/embed")

@@ -14,6 +14,8 @@ const statusEls = document.querySelectorAll(".status-el");
 const spkSelects = document.querySelectorAll(".spk-select");
 const transcriptEl = document.querySelector(".result-transcript");
 const summaryEl = document.querySelector(".result-summary");
+const resultSpkEl = document.querySelector(".result-spk");
+const resultSpkSelect = document.querySelector(".result-spk-select");
 const histListEl = document.querySelector(".hist-list");
 const histListMobileEl = document.querySelector(".hist-list-mobile");
 
@@ -31,6 +33,7 @@ function setRecordingUi(isRecording) {
     btn.disabled = false;
   });
   spkSelects.forEach(s => s.disabled = isRecording);
+  if (isRecording) resultSpkEl.style.display = "none";
 }
 
 // 사이드바/모바일 두 곳의 화자 수 선택을 같은 값으로 맞춘다
@@ -531,7 +534,46 @@ function glossaryAddedHtml(data) {
   return `<div class="gl-added">이번 녹음으로 용어집에 추가: ${g.added.map(escapeHtml).join(", ")}</div>`;
 }
 
+// 녹음 후 화자 수 선택: 정밀 처리가 찾은 목소리 묶음(data.voices개)을 고른 인원수로 다시 묶는다.
+// 처리 중이거나 목소리 묶음 정보가 없는 예전 기록이면 숨긴다.
+function renderSpeakerPicker(data) {
+  if (rec || data.status !== "done" || !data.voices) {
+    resultSpkEl.style.display = "none";
+    return;
+  }
+  const opts = [`<option value="0">자동</option>`];
+  for (let n = 1; n <= data.voices; n++) opts.push(`<option value="${n}">${n}명</option>`);
+  resultSpkSelect.innerHTML = opts.join("");
+  // 녹음 전에 목소리 묶음 수보다 많은 인원을 골랐으면 합칠 것이 없으니 묶음 수로 보여준다
+  resultSpkSelect.value = String(Math.min(data.num_speakers || 0, data.voices));
+  resultSpkSelect.disabled = false;
+  resultSpkSelect.dataset.id = data.id;
+  resultSpkEl.querySelector(".result-spk-hint").textContent =
+    `지금 ${data.speakers || 1}명 · 찾은 목소리 ${data.voices}개`;
+  resultSpkEl.style.display = "";
+}
+
+resultSpkSelect.addEventListener("change", async () => {
+  const id = resultSpkSelect.dataset.id;
+  const form = new FormData();
+  form.append("num_speakers", resultSpkSelect.value);
+  resultSpkSelect.disabled = true;
+  setStatus("화자를 다시 묶는 중...");
+  try {
+    const data = await safeFetchJson(`/api/recordings/${id}/speakers`, { method: "POST", body: form }, 0);
+    if (activeViewId !== id) return;
+    setStatus(statusLabel(data));
+    renderResult(data);
+    loadHistory();
+    if (data.status === "summarizing") pollRecording(id);
+  } catch (e) {
+    setStatus("화자 수 변경 실패: " + e.message);
+    resultSpkSelect.disabled = false;
+  }
+});
+
 function renderResult(data) {
+  renderSpeakerPicker(data);
   const refining = data.live && (data.status === "transcribing" || data.status === "summarizing");
   if (data.transcript) {
     transcriptEl.innerHTML = renderTranscript(data.transcript) +

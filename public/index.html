@@ -84,7 +84,7 @@
   .tentative { color: var(--muted); }
   .avatar.pending { opacity: 0.4; }
   .refine-hint { color: var(--accent); font-size: 0.85em; margin-top: 4px; }
-  .spk-select {
+  .spk-select, .result-spk-select {
     border: 1px solid var(--border); border-radius: 8px; padding: 7px 8px; font-size: 0.85em;
     background: var(--card); color: var(--text); font-family: inherit;
   }
@@ -169,6 +169,9 @@
       <div class="content">
         <div class="card">
           <div class="card-title">전사 결과</div>
+          <div class="spk-row result-spk" style="display:none;">화자 수
+            <select class="result-spk-select" title="목소리가 비슷한 것끼리 묶어 이 인원수로 맞춰요. 다시 받아쓰지 않아요"></select>
+            <span class="result-spk-hint"></span></div>
           <div class="result-transcript"><div class="empty-hint">아직 녹음된 내용이 없어요.</div></div>
         </div>
         <div class="card">

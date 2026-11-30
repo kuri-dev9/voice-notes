@@ -232,13 +232,13 @@ def process_recording(rec_id: str, audio_path: Path, attempt: int = 1) -> None:
         # 구간별 시간/단어/화자까지 담은 원본 결과. 나중에 다시 포맷하거나 검증할 때 쓴다.
         (TRANSCRIPTS_DIR / f"{rec_id}.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
 
+        # voices: 찾아낸 목소리 묶음 수. 녹음 후 화자 수를 고르는 선택지(1~voices)로 쓴다
         entry.update(status="summarizing", duration=result.get("duration"), speakers=result.get("speakers"),
+                     voices=len(result.get("voices") or []),
                      timing={**result.get("timing", {}), "total": round(time.perf_counter() - started, 3)})
         upsert_meta(entry)
 
-        summary = summarize(transcript) if transcript else None
-        if summary:
-            (SUMMARIES_DIR / f"{rec_id}.txt").write_text(summary, encoding="utf-8")
+        write_summary(rec_id, transcript)
 
         entry["status"] = "done"
         entry["processed_at"] = datetime.now().isoformat()
@@ -253,6 +253,22 @@ def process_recording(rec_id: str, audio_path: Path, attempt: int = 1) -> None:
     except Exception as e:
         print(f"[voice-notes] {rec_id} 용어집 갱신 실패: {e}")
         GLOSSARY.record_error(rec_id, str(e)[:300])
+
+
+def write_summary(rec_id: str, transcript: str) -> None:
+    summary = summarize(transcript) if transcript else None
+    if summary:
+        (SUMMARIES_DIR / f"{rec_id}.txt").write_text(summary, encoding="utf-8")
+
+
+def resummarize(rec_id: str, transcript: str) -> None:
+    try:
+        write_summary(rec_id, transcript)
+    except Exception as e:
+        print(f"[voice-notes] {rec_id} 화자 수 변경 후 요약 실패: {e}")
+    entry = get_meta(rec_id)
+    if entry and entry.get("status") == "summarizing":
+        upsert_meta({**entry, "status": "done"})
 
 
 def process_failed(rec_id: str, audio_path: Path, attempt: int, entry: dict, e: Exception) -> None:
@@ -334,6 +350,39 @@ def retry_recording(rec_id: str, background_tasks: BackgroundTasks):
     background_tasks.add_task(process_recording, rec_id, audio_path)
 
     return {"id": rec_id, "status": "transcribing"}
+
+
+@app.post("/api/recordings/{rec_id}/speakers")
+def set_speakers(rec_id: str, background_tasks: BackgroundTasks, num_speakers: int = Form(0)):
+    """녹음 후 화자 수를 바꾼다 (0이면 자동). 정밀 처리가 찾아 둔 목소리 묶음만 다시 묶으므로 다시 받아쓰지 않는다."""
+    entry = get_meta(rec_id)
+    if entry is None:
+        raise HTTPException(404, "not found")
+    if entry.get("status") != "done":
+        raise HTTPException(409, "처리가 끝난 뒤에 화자 수를 바꿀 수 있어요")
+    json_path = TRANSCRIPTS_DIR / f"{rec_id}.json"
+    result = json.loads(json_path.read_text(encoding="utf-8")) if json_path.exists() else {}
+    if not result.get("voices"):
+        raise HTTPException(409, "목소리 묶음 정보가 없는 예전 기록이에요. 다시 처리하면 화자 수를 바꿀 수 있어요")
+    try:
+        res = requests.post(f"{WORKER_URL}/regroup", timeout=(5, 60), json={
+            "voices": result["voices"], "words": result["words"], "num_speakers": max(0, num_speakers)})
+    except requests.ConnectionError as e:
+        raise HTTPException(503, "추론 워커에 연결할 수 없어요. ./vn.sh worker start 로 워커를 켜주세요.") from e
+    res.raise_for_status()
+    result.update(res.json())
+
+    transcript = format_transcript(result)
+    (TRANSCRIPTS_DIR / f"{rec_id}.txt").write_text(transcript, encoding="utf-8")
+    json_path.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+    # 화자 번호가 바뀌었으니 요약도 다시 만든다 (API 키가 있을 때만. 없으면 요약이 원래 없다)
+    resum = bool(os.environ.get("ANTHROPIC_API_KEY")) and bool(transcript)
+    entry = {**entry, "speakers": result["speakers"], "num_speakers": num_speakers or None,
+             "status": "summarizing" if resum else "done"}
+    upsert_meta(entry)
+    if resum:
+        background_tasks.add_task(resummarize, rec_id, transcript)
+    return get_recording(rec_id)
 
 
 # ---------- 실시간 스트리밍 ----------
