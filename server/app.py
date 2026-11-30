@@ -489,7 +489,7 @@ async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_
         rec_id = datetime.now().strftime("%Y%m%d_%H%M%S_") + uuid.uuid4().hex[:6]
         # spk_sim: 실시간 화자 판별 기준값 (0이면 기본값). 튜닝용
         sess = StreamSession(rec_id, RECORDINGS_DIR / f"{rec_id}.pcm", WORKER_URL, num_speakers, spk_sim,
-                             glossary=glossary())
+                             glossary=glossary(), terms=GLOSSARY.load()["terms"])
         SESSIONS[rec_id] = sess
         upsert_meta({"id": rec_id, "created_at": datetime.now().isoformat(), "status": "recording",
                      "live": True, "num_speakers": num_speakers or None})

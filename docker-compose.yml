@@ -16,6 +16,11 @@ services:
       - STREAM_SPK_SIM=${STREAM_SPK_SIM:-0.55}
       # 녹음 중 몇 초마다 전체 발화를 다시 묶을 때 기준 (코사인 거리, 작을수록 엄격)
       - STREAM_SPK_THRESHOLD=${STREAM_SPK_THRESHOLD:-0.5}
+      # 실시간 받아쓰기 방식: rolling(기본, 1초마다 다시 받아쓰기) | utterance(쉼이 오면 그 구간만 한 번)
+      #   | hybrid(utterance + 말하는 도중 Zipformer 임시 글자)
+      - STREAM_MODE=${STREAM_MODE:-rolling}
+      # utterance 방식에서 발화가 이보다 길면 짧은 쉼에서 먼저 잘라 확정 (초)
+      - STREAM_SEG_MAX_SEC=${STREAM_SEG_MAX_SEC:-4.0}
       # 정밀 처리 뒤 한글로 적힌 영어 용어를 용어집 표기로 고치기 (1이면 켬)
       - GLOSSARY_FIX=${GLOSSARY_FIX:-0}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}

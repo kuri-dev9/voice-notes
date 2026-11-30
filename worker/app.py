@@ -271,6 +271,52 @@ def regroup(req: RegroupRequest):
     return {"lines": lines, "speakers": len({ln["speaker"] for ln in lines})}
 
 
+# ---------- 회색 임시 글자용 Zipformer (CPU) ----------
+# 실시간 utterance 방식에서 말하는 도중에도 글자를 보여 주려고 쓴다 (STREAM_MODE=hybrid).
+# 한국어 전용이라 영어 용어를 한글로 적지만(웹 서버가 용어집으로 고친다) CPU 하나로 실시간보다 훨씬 빠르다.
+# 스트리밍 모델이라 세션마다 상태(stream)를 들고 있는다. 이 워커에서 유일하게 상태가 있는 부분이다.
+ZIP_DIR = Path(os.environ.get("WORKER_ZIPFORMER_DIR",
+                              Path(__file__).resolve().parent.parent / "bench" / "downloads" / "zipformer-kangkyu"))
+ZIP_VARIANT = os.environ.get("WORKER_ZIPFORMER_VARIANT", "chunk-32")
+_zip = None
+_zip_streams: dict[str, object] = {}
+_zip_lock = threading.Lock()
+
+
+def _zip_recognizer():
+    global _zip
+    if _zip is None:
+        import sherpa_onnx
+        f = lambda n: str(sorted(ZIP_DIR.glob(f"{n}*{ZIP_VARIANT}*.onnx"))[0])
+        _zip = sherpa_onnx.OnlineRecognizer.from_transducer(
+            tokens=str(ZIP_DIR / "tokens.txt"), encoder=f("encoder"), decoder=f("decoder"), joiner=f("joiner"),
+            num_threads=2, sample_rate=dz.SR, feature_dim=80, decoding_method="greedy_search")
+    return _zip
+
+
+@app.post("/partial")
+def partial(sid: str = Form(...), audio: UploadFile = File(...), reset: bool = Form(False)):
+    """세션 sid의 Zipformer 스트림에 오디오를 이어 넣고 지금까지의 임시 글자를 돌려준다. reset이면 새로 시작한다."""
+    samples = load_audio(audio.file.read(), ".wav")
+    with _zip_lock:
+        rec = _zip_recognizer()
+        if reset or sid not in _zip_streams:
+            _zip_streams[sid] = rec.create_stream()
+        s = _zip_streams[sid]
+        if len(samples):
+            s.accept_waveform(dz.SR, samples)
+        while rec.is_ready(s):
+            rec.decode_stream(s)
+        return {"text": rec.get_result(s).strip()}
+
+
+@app.delete("/partial/{sid}")
+def partial_end(sid: str):
+    with _zip_lock:
+        _zip_streams.pop(sid, None)
+    return {"ok": True}
+
+
 @app.post("/embed")
 def embed(audio: UploadFile = File(...), priority: str = Form("live")):
     """발화 하나의 화자 임베딩(정규화된 192차원). 실시간 화자 라벨링용."""

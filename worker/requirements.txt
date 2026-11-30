@@ -9,3 +9,5 @@ speechbrain==1.1.2
 torch==2.15.0
 torchaudio==2.11.1
 scikit-learn==1.9.1
+# 실시간 hybrid 방식의 회색 임시 글자 (Zipformer, CPU)
+sherpa-onnx==2.0.3

@@ -18,6 +18,8 @@ from pathlib import Path
 import httpx
 import numpy as np
 
+from server import glossary_fix
+
 SR = 16000
 GLOSSARY_RETRY_SEC = 60  # 용어집 힌트가 거부되면 이만큼 지난 뒤 다시 써 본다
 # 새 오디오가 이만큼 쌓이면 다시 전사. 전사할 때마다 최근 버퍼 전체를 다시 받아쓰므로 GPU 사용량이 이 값에 거의 반비례한다.
@@ -42,6 +44,18 @@ RECLUSTER_SEC = 5.0
 # 다시 묶을 때 기준(코사인 거리). 발화 하나를 통째로 임베딩하므로 2초 창을 쓰는 정밀 처리(0.62)보다 엄격하게 둔다.
 # 0.62로는 합성 7인 대화가 3명으로 합쳐졌다 (bench/scripts/spk_tune.py로 조정)
 SPK_THRESHOLD = float(os.environ.get("STREAM_SPK_THRESHOLD", "0.5"))
+# 받아쓰기 방식. rolling: TICK_SEC마다 최근 버퍼를 다시 받아쓰고 두 번 같게 나온 부분을 확정 (기본)
+# utterance: 말하는 동안에는 받아쓰지 않고, 쉼이 오면 그 구간만 한 번 받아써서 바로 확정한다. GPU를 훨씬 덜 쓰는 대신
+#            말하는 도중에는 글자가 안 뜨므로, SEG_MAX_SEC가 넘은 발화는 짧은 쉼(SEG_CUT_GAP)에서 먼저 잘라 확정한다.
+# hybrid: utterance와 같이 확정하고, 말하는 도중에는 워커의 Zipformer(CPU)로 회색 임시 글자를 보여 준다.
+MODE = os.environ.get("STREAM_MODE", "rolling")
+SEG_END_GAP = 0.5     # utterance: 이만큼 쉬면 발화 끝으로 보고 받아쓴다
+SEG_CUT_GAP = 0.2     # utterance: 발화가 SEG_MAX_SEC를 넘으면 이만큼만 쉬어도 잘라서 먼저 받아쓴다
+SEG_MAX_SEC = float(os.environ.get("STREAM_SEG_MAX_SEC", "4.0"))
+SEG_HARD_SEC = 15.0   # utterance: 쉼 없이 이만큼 이어지면 그냥 자른다
+VAD_FRAME = 1600      # 100ms
+VAD_RATIO = float(os.environ.get("STREAM_VAD_RATIO", "1.6"))  # utterance: 잡음 바닥의 이 배수보다 크면 말소리
+SEG_MIN_SEC = 0.8     # utterance: 이보다 짧은 조각은 쉼이 와도 바로 받아쓰지 않고 다음 말과 이어 붙인다 (단 1.5초 넘게 쉬면 받아씀)
 
 
 def norm_word(w: str) -> str:
@@ -108,7 +122,7 @@ class OnlineSpeakers:
 
 class StreamSession:
     def __init__(self, rec_id: str, pcm_path: Path, worker_url: str, num_speakers: int = 0,
-                 spk_sim: float = 0.0, glossary: str = ""):
+                 spk_sim: float = 0.0, glossary: str = "", terms: list[dict] | None = None):
         self.glossary = glossary
         self.glossary_off_until = 0.0  # 용어집 힌트가 대화와 맞지 않아 잠시 끈 경우, 다시 써 볼 시각(초)
         self.id = rec_id
@@ -138,6 +152,16 @@ class StreamSession:
         self.reclustered_n = 0
         self.last_speaker: int | None = None
         self.stats = {"ticks": 0, "stt_sec": 0.0, "embeds": 0, "errors": 0, "reclusters": 0, "relabels": 0}
+        # utterance 방식: 소리 크기로 말소리/쉼을 나눈다. 잡음 바닥은 최근 100ms RMS들의 하위 10%로 계속 추정한다
+        self.mode = MODE
+        self.vad_rms: list[float] = []      # 최근 30초의 100ms RMS
+        self.vad_pos = 0                    # 다음에 볼 샘플 위치 (절대 샘플 수)
+        self.seg_start: float | None = None  # 아직 받아쓰지 않은 말소리 구간의 시작(초)
+        self.last_voice = 0.0               # 마지막으로 말소리가 있던 100ms 프레임의 끝(초)
+        self.last_cut = 0.0                 # 마지막으로 받아쓴 구간의 끝(초). 다음 구간은 이보다 앞으로 넓히지 않는다
+        self.zip_pos = 0                    # hybrid: Zipformer에 보낸 데까지 (절대 샘플 수)
+        self.zip_reset = True               # hybrid: 다음에 보낼 때 Zipformer 스트림을 새로 시작한다
+        self.fix_cands = glossary_fix.candidates(terms or [])  # 임시 글자의 한글 용어를 용어집 표기로 고칠 후보
         self.last_error: str | None = None
 
     # ---------- 오디오 입력 ----------
@@ -299,9 +323,110 @@ class StreamSession:
             if e - s >= PEEK_SEC:
                 self.open_speaker = self.speakers.peek(await self._embed(self.read_range(s, e)))
 
+    # ---------- utterance 방식 ----------
+    def _vad(self) -> None:
+        """새로 들어온 100ms 프레임마다 말소리인지 보고 seg_start/last_voice를 갱신한다."""
+        while self.total - self.vad_pos >= VAD_FRAME:
+            off = self.vad_pos - int(round(self.buf_start * SR))
+            frame = self.audio[off:off + VAD_FRAME] if off >= 0 else np.zeros(0, dtype=np.float32)
+            self.vad_pos += VAD_FRAME
+            if len(frame) < VAD_FRAME:
+                continue
+            rms = float(np.sqrt(np.mean(frame ** 2)))
+            self.vad_rms = (self.vad_rms + [rms])[-300:]  # 마지막 값이 vad_pos 바로 앞 100ms
+            floor = float(np.percentile(self.vad_rms, 10)) if len(self.vad_rms) >= 10 else SILENCE_RMS
+            if rms > max(SILENCE_RMS, floor * VAD_RATIO):
+                t = self.vad_pos / SR
+                if self.seg_start is None:
+                    # 말 첫소리와 사이에 낀 작은 소리를 놓치지 않게, 직전 구간이 2초 안에 끝났으면 거기서부터 잇고
+                    # 아니면 0.4초 앞부터 잡는다
+                    s0 = t - VAD_FRAME / SR
+                    self.seg_start = self.last_cut if s0 - self.last_cut < 2.0 else s0 - 0.4
+                self.last_voice = t
+
+    async def _transcribe_segment(self, start: float, end: float) -> bool:
+        """[start, end] 구간을 한 번 받아써서 모두 확정한다."""
+        a = max(0.0, start)
+        res = await self._transcribe(self.read_range(a, end + 0.15))
+        self.stats["ticks"] += 1
+        self.stats["stt_sec"] += res.get("elapsed", 0)
+        words = []
+        for seg in res["segments"]:
+            if seg.get("no_speech_prob", 0) > 0.6 and seg.get("avg_logprob", 0) < -1.0:
+                continue
+            for w in seg["words"]:
+                if norm_word(w["word"]):
+                    words.append({"start": w["start"] + a, "end": w["end"] + a, "word": w["word"]})
+        await self._commit(words)
+        return bool(words)
+
+    async def _partial(self) -> bool:
+        """hybrid: 새 오디오를 Zipformer에 이어 넣고 임시 글자를 갱신한다. 바뀌었으면 True."""
+        start = max(self.zip_pos, int(round(self.buf_start * SR)))
+        if self.total - start < int(0.2 * SR) and not self.zip_reset:
+            return False
+        off = start - int(round(self.buf_start * SR))
+        try:
+            r = await self.http.post(
+                f"{self.worker_url}/partial",
+                files={"audio": ("p.wav", wav_bytes(self.audio[off:]), "audio/wav")},
+                data={"sid": self.id, "reset": str(self.zip_reset).lower()})
+            r.raise_for_status()
+        except httpx.HTTPError as e:
+            print(f"[voice-notes] {self.id} 임시 글자 실패: {e}")
+            return False
+        self.zip_pos, self.zip_reset = self.total, False
+        text = glossary_fix.fix(r.json()["text"], self.fix_cands)[0] if self.fix_cands else r.json()["text"]
+        if text == self.tentative:
+            return False
+        self.tentative = text
+        return True
+
+    async def _tick_utterance(self, force: bool) -> bool:
+        self._vad()
+        partial = self.mode == "hybrid" and not force and (self.seg_start is not None or self.zip_reset) \
+            and await self._partial()
+        # 받아쓰기는 디스크 PCM에서 읽으므로 메모리 버퍼는 VAD에 필요한 만큼만 남긴다
+        keep = len(self.audio) - 2 * SR
+        if keep > 0:
+            self.audio = self.audio[keep:]
+            self.buf_start += keep / SR
+        changed, quiet_end = False, 0.0
+        if self.seg_start is not None:
+            gap = self.now - self.last_voice
+            length = self.last_voice - self.seg_start
+            cut = (force or (gap >= SEG_END_GAP and length >= SEG_MIN_SEC) or gap >= 1.5
+                   or (length >= SEG_MAX_SEC and gap >= SEG_CUT_GAP) or self.now - self.seg_start >= SEG_HARD_SEC)
+            if not cut and length >= SEG_MAX_SEC + 1.0:
+                # 쉼 없이 길게 이어지면 최근 1.5초 안에서 가장 조용한 100ms에서 자른다
+                recent = self.vad_rms[-15:]
+                q = len(recent) - int(np.argmin(recent))  # 끝에서 몇 프레임 앞인지
+                cut, quiet_end = True, self.vad_pos / SR - (q - 0.5) * VAD_FRAME / SR
+            if cut:
+                end = self.last_voice if gap >= SEG_CUT_GAP else self.now
+                if quiet_end > self.seg_start:
+                    end = quiet_end
+                seg_start, self.seg_start = self.seg_start, None
+                self.last_cut = end + 0.15  # _transcribe_segment가 끝을 0.15초 넓혀 읽는다
+                changed = await self._transcribe_segment(seg_start, end)
+                if self.mode == "hybrid":
+                    # 확정된 구간의 임시 글자는 지우고, 다음 말부터 새로 받는다
+                    self.tentative, self.zip_reset, self.zip_pos = "", True, int(end * SR)
+                    changed = True
+                if gap >= SEG_END_GAP and self.open_utt:
+                    await self._close_utterance()  # 발화가 끝났으면 바로 화자를 정한다
+                    changed = True
+        elif self.open_utt and self.now - self.open_utt[-1]["end"] > SEG_END_GAP + 0.3:
+            await self._close_utterance()
+            changed = True
+        return changed or partial
+
     # ---------- 한 번의 갱신 ----------
     async def tick(self, force: bool = False) -> bool:
         """새 오디오를 반영한다. 화면에 보낼 변화가 있으면 True."""
+        if self.mode in ("utterance", "hybrid"):
+            async with self.lock:
+                return await self._tick_utterance(force)
         async with self.lock:
             new = self.total - self.last_tick_total
             # 발화가 끝났는지(쉼이 이어지는지)는 전사 없이도 판단할 수 있다
@@ -375,6 +500,11 @@ class StreamSession:
             self.tentative = ""
             self.prev_hyp = []
         self.pcm.close()
+        if self.mode == "hybrid":
+            try:
+                await self.http.delete(f"{self.worker_url}/partial/{self.id}")
+            except httpx.HTTPError:
+                pass
         await self.http.aclose()
 
     def update_message(self) -> dict | None:
