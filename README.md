@@ -44,7 +44,10 @@ PC와 폰 브라우저 양쪽에서 쓸 수 있도록 반응형으로 만들어�
 - **다시 처리**: 끝난 녹음을 지금 용어집·설정으로 처음부터 다시 받아씁니다. 직전 결과 1개를 보관해 되돌릴 수 있고,
   실시간 받아쓰기 중인 녹음이 있으면 끝날 때까지 기다렸다가 시작합니다.
 - **탭**: "녹음·요약"과 "번역(준비 중)". 번역은 아직 자리만 있습니다.
-- **요약**: Anthropic API 키가 설정되어 있으면 핵심 요약/결정 사항/액션 아이템 형태로 자동 요약합니다.
+- **요약**: 정밀 처리가 끝나면 이 Mac의 Ollama(`gemma4:12b`)로 핵심 요약/주요 논의/결정 사항/액션 아이템 형태로
+  자동 요약합니다(`server/summary.py`). 같은 GPU를 써서 실시간 녹음 중이면 끝날 때까지 미룹니다. 요약 칸에 출처와 걸린 시간을
+  보여 주고, "요약 다시 만들기"로 받아쓴 내용은 그대로 둔 채 요약만 새로 만듭니다. Ollama가 꺼져 있으면 이유를 보여 주고
+  받아쓰기 결과는 정상으로 끝납니다. `SUMMARY_BACKEND=auto`로 두고 `ANTHROPIC_API_KEY`를 넣으면 Claude로 요약합니다.
 - **반응형 UI**: 좁은 화면(폰)은 카드형 레이아웃, 넓은 화면(PC)은 사이드바 + 2단 레이아웃.
 - **재시도**: 처리 중 실패하거나(컨테이너 재시작 등) 끊긴 작업은 자동으로 몇 번 재시도하고,
   그래도 실패하면 "다시 시도" 버튼으로 수동 재처리할 수 있습니다.
@@ -61,7 +64,7 @@ PC와 폰 브라우저 양쪽에서 쓸 수 있도록 반응형으로 만들어�
    │    rolling(기본): 2초마다 미확정 구간 재전사 → 두 번 연속 같은 앞부분만 확정(LocalAgreement)
    │    utterance/hybrid(시제품): 쉼이 오면 그 구간만 한 번 받아써 확정 (hybrid는 말하는 도중 Zipformer 임시 글자)
    │    발화가 끝나면 화자 임베딩 → 온라인 군집화로 [화자 N], 5초마다 전체 발화를 다시 묶어 번호 보정
-   └─ 녹음 종료 후: 전체 정밀 처리, 저장, 재시도, 요약(Anthropic API, 선택)
+   └─ 녹음 종료 후: 전체 정밀 처리, 저장, 재시도, 요약(로컬 Ollama)
    │  HTTP (host.docker.internal:8096)
    ▼
 [macOS 직접 실행] 추론 워커 (worker/)    ── 상태 없음: 오디오를 받아 결과만 돌려줌
@@ -87,7 +90,7 @@ Docker 컨테이너는 Mac GPU에 접근할 수 없어서 추론만 워커로 �
 - Docker Desktop
 - Python 3.11 이상 (`python3`), `ffmpeg` (`brew install ffmpeg`) — 워커가 사용
 - `cloudflared` (폰 접속용 HTTPS 터널에 필요. `brew install cloudflared`)
-- (선택) Anthropic API 키 — 요약을 쓰려면 필요
+- Ollama와 `gemma4:12b` 모델 — 요약에 씀 (`ollama pull gemma4:12b`, 없으면 요약만 빠짐)
 
 ## 설치 / 시작하기
 
@@ -98,7 +101,7 @@ cp .env.example .env
 ```
 
 `.env`를 열어서 필요한 값을 채웁니다 (자세한 설명은 아래 "환경 변수" 참고).
-요약 없이 전사만 쓰고 싶다면 `ANTHROPIC_API_KEY`는 비워둬도 됩니다.
+요약 없이 전사만 쓰고 싶다면 `SUMMARY_BACKEND=off`로 둡니다.
 
 ```bash
 ./vn.sh up
@@ -133,7 +136,11 @@ cp .env.example .env
 | 변수 | 설명 | 기본값 |
 |---|---|---|
 | `VOICE_NOTES_PORT` | 호스트에서 쓸 포트 | `8095` |
-| `ANTHROPIC_API_KEY` | 요약에 쓸 Anthropic API 키 (비우면 요약 생략) | (없음) |
+| `SUMMARY_BACKEND` | 요약 방식: `ollama` / `auto`(키 있으면 Claude, 없으면 Ollama) / `anthropic` / `off` | `ollama` |
+| `OLLAMA_URL` | 요약에 쓸 Ollama 주소 (컨테이너에서 본 주소) | `http://host.docker.internal:11434` |
+| `OLLAMA_MODEL` | 요약 모델 | `gemma4:12b` |
+| `OLLAMA_KEEP_ALIVE` | 요약 뒤 모델을 메모리에 남겨 두는 시간 | `2m` |
+| `ANTHROPIC_API_KEY` | `SUMMARY_BACKEND=auto/anthropic`일 때 쓸 Anthropic API 키 | (없음) |
 | `ANTHROPIC_MODEL` | 요약에 쓸 모델명 | `claude-sonnet-5` |
 | `WORKER_PORT` | 추론 워커 포트 (127.0.0.1 전용) | `8096` |
 | `WORKER_WHISPER_MODEL` | 전사 모델 (mlx-community 변환본) | `mlx-community/whisper-large-v3-turbo` |
@@ -235,6 +242,7 @@ voice-notes/
 | `GET /health` | 헬스 체크 |
 | `GET /api/recordings` | 녹음 목록 |
 | `GET /api/recordings/{id}` | 녹음 상세 (전사/요약 포함) |
+| `POST /api/recordings/{id}/summary` | 요약 다시 만들기 (받아쓴 내용은 그대로) |
 | `POST /api/recordings` | 녹음 업로드 → 처리 시작 (즉시 응답, 백그라운드 처리). 선택: `num_speakers` |
 | `POST /api/recordings/partial` | 실시간 미리보기용 끝부분 전사 (`tail_seconds`) |
 | `POST /api/recordings/{id}/retry` | 실패한 녹음 재처리 |

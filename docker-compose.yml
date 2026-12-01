@@ -25,6 +25,12 @@ services:
       - STREAM_VAD_SKIP=${STREAM_VAD_SKIP:-1}
       # 정밀 처리 뒤 한글로 적힌 영어 용어를 용어집 표기로 고치기 (1이면 켬)
       - GLOSSARY_FIX=${GLOSSARY_FIX:-0}
+      # 요약: ollama(이 Mac의 Ollama, 기본) | auto(ANTHROPIC_API_KEY가 있으면 Claude, 없으면 Ollama) | anthropic | off
+      - SUMMARY_BACKEND=${SUMMARY_BACKEND:-ollama}
+      - OLLAMA_URL=${OLLAMA_URL:-http://host.docker.internal:11434}
+      - OLLAMA_MODEL=${OLLAMA_MODEL:-gemma4:12b}
+      # 요약이 끝나고 이만큼 뒤에 Ollama가 모델(약 8GB)을 메모리에서 내린다
+      - OLLAMA_KEEP_ALIVE=${OLLAMA_KEEP_ALIVE:-2m}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - ANTHROPIC_MODEL=${ANTHROPIC_MODEL:-claude-sonnet-5}
     extra_hosts:

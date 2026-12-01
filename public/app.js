@@ -921,12 +921,16 @@ function renderResult(data) {
   const mutedNote = stops.length ? `<div class="muted-note">녹음이 멈춘 구간: ${stops.join(" · ")}</div>` : "";
   if (mutedNote) transcriptEl.insertAdjacentHTML("afterbegin", mutedNote);
   const openBtn = label => data.transcript ? `<button class="btn btn-ghost open-transcript">${label}</button>` : "";
+  const sumInfo = data.summary_info;
+  const sumSrc = sumInfo ? `<div class="summary-src">${escapeHtml(sumInfo.label || "")}${sumInfo.sec ? ` · ${Math.round(sumInfo.sec)}초` : ""}</div>` : "";
   if (data.status === "summarizing") {
-    summaryEl.innerHTML = `<div class="empty-hint">요약 처리 중...</div>` + openBtn("대화 내용 보기");
+    const why = data.summary_wait ? "실시간 녹음이 끝나면 요약해요 (같은 GPU를 써서 기다려요)" : "요약하는 중";
+    summaryEl.innerHTML = `<div class="progress indet"><i></i></div><div class="progress-text">${why}...</div>` + openBtn("대화 내용 보기");
   } else if (data.status === "done") {
-    summaryEl.innerHTML = (data.summary
-      ? `<pre class="summary-body">${escapeHtml(data.summary)}</pre>`
-      : `<div class="empty-hint">요약이 없어요 (ANTHROPIC_API_KEY를 넣으면 자동으로 요약해요).</div>` + openBtn("대화 내용 보기"))
+    const err = data.summary_error ? `<p class="error-text">요약을 만들지 못했어요: ${escapeHtml(data.summary_error)}</p>` : "";
+    summaryEl.innerHTML = err + (data.summary
+      ? sumSrc + `<pre class="summary-body">${escapeHtml(data.summary)}</pre>`
+      : (err ? "" : `<div class="empty-hint">요약이 없어요.</div>`) + openBtn("대화 내용 보기"))
       + glossaryAddedHtml(data);
     loadGlossary();
   } else if (data.status === "error") {
@@ -948,15 +952,29 @@ function renderResult(data) {
   if ((data.status === "done" || data.status === "error") && data.id) {
     // 지금 용어집·거르기로 처음부터 다시 받아쓰기. 덮어쓰기 전 결과는 하나 보관해 되돌릴 수 있다
     summaryEl.insertAdjacentHTML("beforeend", `<div class="reproc-row">
+      ${data.status === "done" && data.transcript ? `<button class="btn btn-ghost resum-btn">요약 다시 만들기</button>` : ""}
       <button class="btn btn-ghost reproc-btn">다시 처리</button>
       ${data.prev ? `<button class="btn btn-ghost restore-btn">이전 결과로 되돌리기</button>` : ""}</div>`);
     summaryEl.querySelector(".reproc-btn").addEventListener("click", () => reprocessRecording(data.id));
+    const sb = summaryEl.querySelector(".resum-btn");
+    if (sb) sb.addEventListener("click", () => remakeSummary(data.id));
     const rb = summaryEl.querySelector(".restore-btn");
     if (rb) rb.addEventListener("click", () => restoreRecording(data.id));
   }
   if (mutedNote) summaryEl.insertAdjacentHTML("afterbegin", mutedNote);
   const ob = summaryEl.querySelector(".open-transcript");
   if (ob) ob.addEventListener("click", () => setResultView("transcript"));
+}
+
+async function remakeSummary(id) {
+  try {
+    await safeFetchJson(`/api/recordings/${id}/summary`, { method: "POST" }, 0);
+    setStatus("요약하는 중...");
+    loadHistory();
+    pollRecording(id);
+  } catch (e) {
+    setStatus("요약 다시 만들기 실패: " + e.message);
+  }
 }
 
 async function reprocessRecording(id) {

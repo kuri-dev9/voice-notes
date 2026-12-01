@@ -12,7 +12,7 @@ from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Request
 from fastapi.staticfiles import StaticFiles
 
 from server.glossary import Glossary, ai_update
-from server import glossary_fix
+from server import glossary_fix, summary
 from server.stream import StreamSession, pcm_to_wav
 
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/app/data"))
@@ -36,24 +36,6 @@ ANTHROPIC_MODEL = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-5")
 # 정밀 처리 결과에서 한글로 적힌 영어 용어("틸트", "볼트")를 용어집 표기로 고친다 (server/glossary_fix.py). 기본 꺼짐
 GLOSSARY_FIX = os.environ.get("GLOSSARY_FIX", "0").lower() in ("1", "true", "on")
 
-SUMMARY_PROMPT = """다음은 회의/대화를 녹음해서 텍스트로 변환한 내용이야. 아래 형식으로 한국어로 정리해줘.
-
-## 핵심 요약
-(2~3문장)
-
-## 주요 논의 내용
-- (불릿으로 정리)
-
-## 결정 사항
-- (있으면 불릿, 없으면 "없음")
-
-## 액션 아이템
-- (담당자/기한이 언급됐으면 포함, 없으면 "없음")
-
----
-전사 내용:
-{transcript}
-"""
 
 app = FastAPI(title="voice-notes")
 
@@ -87,7 +69,13 @@ def mark_interrupted():
     items = read_meta()
     changed = False
     for item in items:
-        if item.get("status") in ("transcribing", "summarizing", "queued"):
+        if item.get("status") == "summarizing":
+            # 받아쓰기는 끝났고 요약만 중단됨: 결과는 그대로 두고 요약만 다시 만들 수 있게 한다
+            item["status"] = "done"
+            item["summary_error"] = "서버 재시작으로 요약이 중단됐어요. '요약 다시 만들기'를 눌러 주세요."
+            item.pop("summary_wait", None)
+            changed = True
+        elif item.get("status") in ("transcribing", "queued"):
             item["status"] = "error"
             item["error"] = "서버 재시작으로 처리가 중단됐어요. 다시 시도해주세요."
             changed = True
@@ -145,21 +133,6 @@ def upsert_meta(entry: dict) -> None:
     items.append(entry)
     items.sort(key=lambda i: i["created_at"], reverse=True)
     write_meta(items)
-
-
-def summarize(transcript: str) -> str | None:
-    api_key = os.environ.get("ANTHROPIC_API_KEY")
-    if not api_key:
-        return None
-    from anthropic import Anthropic
-
-    client = Anthropic(api_key=api_key)
-    message = client.messages.create(
-        model=ANTHROPIC_MODEL,
-        max_tokens=1500,
-        messages=[{"role": "user", "content": SUMMARY_PROMPT.format(transcript=transcript)}],
-    )
-    return "".join(block.text for block in message.content if block.type == "text").strip()
 
 
 @app.get("/health")
@@ -259,6 +232,7 @@ def process_recording(rec_id: str, audio_path: Path, attempt: int = 1) -> None:
         upsert_meta(entry)
 
         write_summary(rec_id, transcript)
+        entry = dict(get_meta(rec_id) or entry)  # write_summary가 남긴 summary_info·summary_error를 덮어쓰지 않게 다시 읽는다
 
         entry["status"] = "done"
         entry["processed_at"] = datetime.now().isoformat()
@@ -276,19 +250,54 @@ def process_recording(rec_id: str, audio_path: Path, attempt: int = 1) -> None:
 
 
 def write_summary(rec_id: str, transcript: str) -> None:
-    summary = summarize(transcript) if transcript else None
-    if summary:
-        (SUMMARIES_DIR / f"{rec_id}.txt").write_text(summary, encoding="utf-8")
+    """요약을 만들어 저장하고 meta에 출처(summary_info)나 실패 이유(summary_error)를 남긴다. 실패해도 예외를 내지 않는다
+    (요약이 안 돼도 받아쓰기 결과는 정상으로 끝나야 한다)"""
+    if summary.backend() == "ollama":
+        # 로컬 요약은 Whisper와 같은 GPU를 쓴다: 실시간 받아쓰기가 밀리지 않게 실시간 녹음이 끝날 때까지 미룬다
+        waited = 0
+        while live_recording_active():
+            if not waited:
+                upsert_meta({**(get_meta(rec_id) or {}), "summary_wait": True})
+            time.sleep(5)
+            waited += 5
+    try:
+        res = summary.summarize(transcript) if transcript else None
+    except Exception as e:  # 연결 실패·시간 초과·빈 응답
+        print(f"[voice-notes] {rec_id} 요약 실패: {e}")
+        upsert_meta({**(get_meta(rec_id) or {}), "summary_error": str(e)[:300], "summary_wait": None})
+        return
+    entry = {**(get_meta(rec_id) or {}), "summary_error": None, "summary_wait": None}
+    if res:
+        text, info = res
+        (SUMMARIES_DIR / f"{rec_id}.txt").write_text(text, encoding="utf-8")
+        entry["summary_info"] = {**info, "label": summary.label(info), "at": datetime.now().isoformat(timespec="seconds")}
+    upsert_meta(entry)
 
 
 def resummarize(rec_id: str, transcript: str) -> None:
-    try:
-        write_summary(rec_id, transcript)
-    except Exception as e:
-        print(f"[voice-notes] {rec_id} 화자 수 변경 후 요약 실패: {e}")
+    write_summary(rec_id, transcript)
     entry = get_meta(rec_id)
     if entry and entry.get("status") == "summarizing":
         upsert_meta({**entry, "status": "done"})
+
+
+@app.post("/api/recordings/{rec_id}/summary")
+def remake_summary(rec_id: str, background_tasks: BackgroundTasks):
+    """요약 다시 만들기 (받아쓴 내용은 그대로)"""
+    entry = get_meta(rec_id)
+    if entry is None:
+        raise HTTPException(404, "not found")
+    if entry.get("status") != "done":
+        raise HTTPException(409, "처리가 끝난 녹음만 요약을 다시 만들 수 있어요")
+    if summary.backend() is None:
+        raise HTTPException(409, "요약이 꺼져 있어요 (SUMMARY_BACKEND=off)")
+    txt = TRANSCRIPTS_DIR / f"{rec_id}.txt"
+    transcript = txt.read_text(encoding="utf-8") if txt.exists() else ""
+    if not transcript.strip():
+        raise HTTPException(409, "받아쓴 내용이 없어 요약할 수 없어요")
+    upsert_meta({**entry, "status": "summarizing"})
+    background_tasks.add_task(resummarize, rec_id, transcript)
+    return {"id": rec_id, "status": "summarizing"}
 
 
 def process_failed(rec_id: str, audio_path: Path, attempt: int, entry: dict, e: Exception) -> None:
@@ -359,7 +368,7 @@ def transcribe_partial(
 
 # ---------- 다시 처리 / 되돌리기 ----------
 # 끝난 녹음을 지금 용어집·거르기·VAD 건너뛰기로 처음부터 다시 받아쓴다. 덮어쓰기 전 결과를 직전 1개 보관한다.
-RESULT_FIELDS = ("speakers", "voices", "timing", "processed_at", "glossary_update")
+RESULT_FIELDS = ("speakers", "voices", "timing", "processed_at", "glossary_update", "summary_info", "summary_error")
 
 
 def _result_files(rec_id: str, suffix: str = "") -> list[tuple[Path, Path]]:
@@ -459,8 +468,8 @@ def set_speakers(rec_id: str, background_tasks: BackgroundTasks, num_speakers: i
     transcript = format_transcript(fix_terms(result))
     (TRANSCRIPTS_DIR / f"{rec_id}.txt").write_text(transcript, encoding="utf-8")
     json_path.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
-    # 화자 번호가 바뀌었으니 요약도 다시 만든다 (API 키가 있을 때만. 없으면 요약이 원래 없다)
-    resum = bool(os.environ.get("ANTHROPIC_API_KEY")) and bool(transcript)
+    # 화자 번호가 바뀌었으니 요약도 다시 만든다 (요약을 끈 설정이면 그대로)
+    resum = summary.backend() is not None and bool(transcript)
     entry = {**entry, "speakers": result["speakers"], "num_speakers": num_speakers or None,
              "status": "summarizing" if resum else "done"}
     upsert_meta(entry)
