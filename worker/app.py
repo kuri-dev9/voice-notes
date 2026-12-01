@@ -142,7 +142,8 @@ def _clean(segments: list[dict]) -> list[dict]:
 LIVE_NO_FALLBACK = os.environ.get("WORKER_LIVE_NO_FALLBACK", "1") != "0"
 
 
-def _transcribe(audio: np.ndarray, language: str, initial_prompt: str, words: bool, live: bool = False) -> dict:
+def _transcribe(audio: np.ndarray, language: str, initial_prompt: str, words: bool, live: bool = False,
+                on_chunk=None) -> dict:
     opts = dict(
         path_or_hf_repo=MODEL,
         language=language,
@@ -158,6 +159,8 @@ def _transcribe(audio: np.ndarray, language: str, initial_prompt: str, words: bo
         r = mlx_whisper.transcribe(audio, **opts)
         r["segments"] = _clean(r["segments"])
         r["text"] = "".join(s["text"] for s in r["segments"])
+        if on_chunk:
+            on_chunk(len(audio) / dz.SR)
         return r
     # condition_on_previous_text=False면 Whisper는 initial_prompt를 첫 30초 창에만 쓴다.
     # 용어집 같은 힌트가 녹음 전체에 적용되도록 조용한 지점에서 직접 잘라 조각마다 힌트를 넣는다.
@@ -181,13 +184,87 @@ def _transcribe(audio: np.ndarray, language: str, initial_prompt: str, words: bo
                 w["end"] += off
             segments.append(s)
         texts.append(r["text"].strip())
+        if on_chunk:
+            on_chunk(end / dz.SR)
     return {"text": " ".join(t for t in texts if t), "segments": segments, "prompt_rejected": rejected}
 
 
+# 정밀 처리: 말소리가 있는 구간만 받아쓴다. 조용한 사무실 녹음(9분 27초 중 말소리 41초)은 말 없는 조각마다 Whisper가
+# temperature fallback을 여러 번 돌아 정밀 처리에 244초 걸렸다. Silero 기준을 낮게(0.3) 잡고 앞뒤 1초를 붙여
+# 작은 말소리도 놓치지 않게 했다 (약한 잡음 세트에서 잃는 조각 0~1개, bench/results/vadskip/regions.py)
+PRECISE_VAD = os.environ.get("WORKER_PRECISE_VAD", "1") != "0"
+PRECISE_VAD_THRESHOLD = float(os.environ.get("WORKER_PRECISE_VAD_THRESHOLD", "0.3"))  # 낮출수록 작은 말소리도 받아씀 (대신 느려짐)
+PRECISE_VAD_PAD = 1.0     # 말소리 구간 앞뒤로 붙이는 여유 (초)
+PRECISE_VAD_GAP = 2.0     # 이보다 가까운 말소리 구간은 하나로 합친다 (초)
+PRECISE_VAD_ALL = 0.95    # 말소리 구간이 녹음의 이만큼 이상이면 나누지 않고 전체를 받아쓴다
+
+
+# 정밀 처리 진행 (job → 받아쓴 초 / 받아쓸 초). 웹 서버가 GET /progress/{job}으로 읽어 진행 막대를 그린다
+PROGRESS: dict[str, dict] = {}
+
+
+def _progress(job: str, done: float, total: float, stage: str = "stt") -> None:
+    if job:
+        PROGRESS[job] = {"done": round(min(done, total), 1), "total": round(total, 1), "stage": stage,
+                         "at": time.time()}
+
+
+def _speech_regions(audio: np.ndarray) -> list[tuple[int, int]] | None:
+    """받아쓸 구간(샘플). None이면 전체를 받아쓴다."""
+    spans = hallucination.speech_spans(audio, threshold=PRECISE_VAD_THRESHOLD)
+    if spans is None:
+        return None
+    dur = len(audio) / dz.SR
+    regions: list[list[float]] = []
+    for a, b in spans:
+        a, b = max(0.0, a - PRECISE_VAD_PAD), min(dur, b + PRECISE_VAD_PAD)
+        if regions and a - regions[-1][1] < PRECISE_VAD_GAP:
+            regions[-1][1] = max(regions[-1][1], b)
+        else:
+            regions.append([a, b])
+    if sum(b - a for a, b in regions) >= PRECISE_VAD_ALL * dur:
+        return None
+    return [(int(a * dz.SR), int(b * dz.SR)) for a, b in regions]
+
+
+def _transcribe_speech(audio: np.ndarray, language: str, initial_prompt: str, words: bool, job: str = "") -> dict:
+    """말소리 구간마다 _transcribe를 돌리고 시간을 원래 녹음 기준으로 되돌려 합친다."""
+    regions = _speech_regions(audio) if PRECISE_VAD else None
+    if regions is None:
+        total = len(audio) / dz.SR
+        _progress(job, 0.0, total)
+        r = _transcribe(audio, language, initial_prompt, words, on_chunk=lambda t: _progress(job, t, total))
+        r["vad_regions"] = None
+        return r
+    segments, texts, rejected = [], [], 0
+    total, base = sum(e - s for s, e in regions) / dz.SR, 0.0
+    _progress(job, 0.0, total)
+    for start, end in regions:
+        r = _transcribe(audio[start:end], language, initial_prompt, words,
+                        on_chunk=lambda t, b=base: _progress(job, b + t, total))
+        base += (end - start) / dz.SR
+        off = start / dz.SR
+        for seg in r["segments"]:
+            seg["start"] += off
+            seg["end"] += off
+            for w in seg.get("words", []):
+                w["start"] += off
+                w["end"] += off
+            segments.append(seg)
+        texts.append(r["text"].strip())
+        rejected += r.get("prompt_rejected", 0)
+    return {"text": " ".join(t for t in texts if t), "segments": segments, "prompt_rejected": rejected,
+            "vad_regions": [[round(a / dz.SR, 2), round(b / dz.SR, 2)] for a, b in regions]}
+
+
 def _run(audio: np.ndarray, language: str, initial_prompt: str, word_timestamps: bool,
-         diarize: bool, num_speakers: int, spk_threshold: float, live: bool = False, vad_gain: float = 0.0) -> dict:
+         diarize: bool, num_speakers: int, spk_threshold: float, live: bool = False, vad_gain: float = 0.0,
+         job: str = "") -> dict:
     t0 = time.perf_counter()
-    result = _transcribe(audio, language, initial_prompt, word_timestamps or diarize, live)
+    if live:
+        result = _transcribe(audio, language, initial_prompt, word_timestamps or diarize, live)
+    else:
+        result = _transcribe_speech(audio, language, initial_prompt, word_timestamps or diarize, job)
     stt_sec = time.perf_counter() - t0
     # 무음에서 지어낸 조각("다음 영상에서 만나요" 등)을 버린다. 화자 구분 전에 버려야 그 조각이 새 화자가 되지 않는다
     result["segments"], dropped = hallucination.filter_segments(audio, result["segments"], vad_gain)
@@ -211,8 +288,11 @@ def _run(audio: np.ndarray, language: str, initial_prompt: str, word_timestamps:
     ]
     out = {"text": result["text"].strip(), "segments": segments, "timing": {"stt": round(stt_sec, 3)},
            "prompt_rejected": result.get("prompt_rejected", 0),  # 힌트가 맞지 않아 힌트 없이 다시 받아쓴 조각 수
-           "hallucinations": dropped}  # 지어낸 것으로 보고 버린 조각 (되짚어 볼 수 있게 남긴다)
+           "hallucinations": dropped,
+           "vad_regions": result.get("vad_regions")}  # 정밀 처리에서 받아쓴 말소리 구간 (None이면 전체)  # 지어낸 것으로 보고 버린 조각 (되짚어 볼 수 있게 남긴다)
     if diarize:
+        if job and job in PROGRESS:
+            PROGRESS[job]["stage"] = "diarize"
         t1 = time.perf_counter()
         # voices/words는 녹음 후 화자 수를 바꿀 때(/regroup) 다시 받아쓰지 않고 화자만 다시 묶는 데 쓴다
         out.update(dz.diarize_full(audio, segments, num_speakers, spk_threshold or None))
@@ -238,6 +318,7 @@ def transcribe(
     spk_threshold: float = Form(0.0),   # 화자 군집 기준값 (0이면 기본값). 튜닝용
     priority: str = Form("batch"),      # live(실시간 스트리밍) | batch(녹음 후 처리)
     vad_gain: float = Form(0.0),        # 실시간: 녹음 전체 음량으로 정한 VAD 소리 키우기 배수 (0이면 이 오디오에서 잰다)
+    job: str = Form(""),                # 정밀 처리 진행을 GET /progress/{job}으로 알려 줄 이름 (보통 녹음 id)
 ):
     if not ready:
         raise HTTPException(503, "모델 로딩 중")
@@ -246,8 +327,13 @@ def transcribe(
         samples = samples[-int(tail_seconds * dz.SR):]
 
     started = time.perf_counter()
-    out = gpu.submit(_run, samples, language, initial_prompt, word_timestamps, diarize, num_speakers,
-                     spk_threshold, priority == "live", vad_gain, priority=priority).result()
+    if job:
+        PROGRESS[job] = {"done": 0.0, "total": round(len(samples) / dz.SR, 1), "stage": "queued", "at": time.time()}
+    try:
+        out = gpu.submit(_run, samples, language, initial_prompt, word_timestamps, diarize, num_speakers,
+                         spk_threshold, priority == "live", vad_gain, job, priority=priority).result()
+    finally:
+        PROGRESS.pop(job, None)
     out["duration"] = round(len(samples) / dz.SR, 3)
     out["elapsed"] = round(time.perf_counter() - started, 3)
     return out
@@ -331,12 +417,21 @@ def partial_end(sid: str):
     return {"ok": True}
 
 
+@app.get("/progress/{job}")
+def progress(job: str):
+    """정밀 처리 진행. stage: queued(GPU 차례 기다림) | stt(받아쓰는 중, done/total 초) | diarize(화자 나누는 중)"""
+    p = PROGRESS.get(job)
+    if p is None:
+        raise HTTPException(404, "진행 중인 작업이 없어요")
+    return p
+
+
 @app.post("/vad")
-def vad(audio: UploadFile = File(...), gain: float = Form(0.0)):
+def vad(audio: UploadFile = File(...), gain: float = Form(0.0), threshold: float = Form(0.5)):
     """말소리 구간(초). 실시간이 받아쓰기 전에 새 소리에 말이 있는지 본다 (Silero, CPU라 GPU 큐를 거치지 않음).
     gain은 /transcribe의 vad_gain과 같다 (0이면 이 오디오에서 잰다). 모델을 못 쓰면 spans가 null."""
     samples = load_audio(audio.file.read(), ".wav")
-    spans = hallucination.speech_spans(samples, gain)
+    spans = hallucination.speech_spans(samples, gain, threshold)
     return {"spans": None if spans is None else [[round(a, 3), round(b, 3)] for a, b in spans]}
 
 

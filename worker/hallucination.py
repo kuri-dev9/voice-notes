@@ -27,6 +27,8 @@ LOW_LOGPROB = -1.0    # 말소리 없는 구간에서 이보다 확신이 낮으
 # 말소리가 있어도 버리는 유튜브 끝인사
 OUTRO = ["다음 영상에서 만나요", "시청해 주셔서 감사합니다", "시청해주셔서 감사합니다", "구독과 좋아요",
          "구독 좋아요", "좋아요와 구독", "알림 설정"]
+# 자막 제작자 문구 ("한글자막 by 한효정" 등). 이름이 매번 달라서 패턴으로 본다
+CREDIT = re.compile(r"(한글\s*)?자막\s*(by|제공|제작)|^\s*by\s+\S+\s*$", re.I)
 # 말소리가 없을 때만 버리는 흔한 인사말과 군소리 (진짜로 말할 수도 있다). "네"는 잡음 속 진짜 맞장구까지 버려서 뺐다
 COMMON = ["감사합니다", "고맙습니다", "죄송합니다", "안녕하세요", "수고하셨습니다", "아", "어", "음", "응"]
 _norm = lambda s: re.sub(r"[^\w]|_", "", s.lower())
@@ -64,7 +66,7 @@ def _vad_model() -> bool:
         return _vad_ok
 
 
-def speech_spans(audio: np.ndarray, gain: float = 0.0) -> list[tuple[float, float]] | None:
+def speech_spans(audio: np.ndarray, gain: float = 0.0, threshold: float = 0.5) -> list[tuple[float, float]] | None:
     """말소리 구간(초). 멀리서 들린 작은 소리는 Silero가 놓쳐서 소리 크기를 먼저 맞춘다.
     gain을 주면(실시간: 녹음 전체에서 잰 값) 그대로 쓰고, 0이면 이 오디오에서 잰다."""
     if not _vad_model():
@@ -81,7 +83,7 @@ def speech_spans(audio: np.ndarray, gain: float = 0.0) -> list[tuple[float, floa
     a = (audio * gain).astype(np.float32)
     cfg = sherpa_onnx.VadModelConfig()
     cfg.silero_vad.model = str(VAD_PATH)
-    cfg.silero_vad.threshold = 0.5
+    cfg.silero_vad.threshold = threshold
     cfg.silero_vad.min_silence_duration = 0.25
     cfg.silero_vad.min_speech_duration = 0.1
     cfg.sample_rate = SR
@@ -110,6 +112,8 @@ def judge(seg: dict, spans) -> str | None:
     """버릴 이유를 돌려준다 (남기면 None)."""
     if _only(seg["text"], _OUTRO):
         return "outro"
+    if CREDIT.search(seg["text"]) and len(_norm(seg["text"])) <= 20:
+        return "credit"
     if spans is None or speech_ratio(spans, seg["start"], seg["end"]) >= SPEECH_MIN:
         return None
     if _only(seg["text"], _COMMON):
