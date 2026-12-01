@@ -106,6 +106,7 @@ usage() {
   logs      voice-notes 로그 팔로우
   health    워커/웹 /health 확인 (로컬)
   worker    워커만 관리: worker start|stop|restart|logs
+  tunnel    터널만 확인: 주소가 죽어 있으면 새로 띄우고 접속 URL 출력
   url       현재 터널 HTTPS 주소 출력
 USAGE
 }
@@ -128,8 +129,21 @@ tunnel_running() {
   [ -f "$TUNNEL_PID_FILE" ] && kill -0 "$(cat "$TUNNEL_PID_FILE")" 2>/dev/null
 }
 
+# 프로세스가 살아 있어도, 네트워크가 끊겼다 돌아오면 임시 터널이 Cloudflare 쪽에서 지워져
+# 주소가 죽는다(로그: "Tunnel not found"). 주소로 실제 접속이 되는지까지 본다.
+tunnel_alive() {
+  tunnel_running || return 1
+  local url
+  url=$(grep -o 'https://[a-zA-Z0-9.-]*\.trycloudflare\.com' "$TUNNEL_LOG" 2>/dev/null | head -1)
+  [ -n "$url" ] && curl -s -m 10 -o /dev/null "$url/health"
+}
+
 # 터널이 떠 있으면 그대로 두고(주소 유지), 꺼져 있으면 새로 띄운다.
 ensure_tunnel() {
+  if tunnel_running && ! tunnel_alive; then
+    echo "터널 주소가 죽어 있어요(네트워크가 끊겼다 돌아온 경우). 새로 띄웁니다. 주소가 바뀌어요."
+    stop_tunnel
+  fi
   if tunnel_running; then
     echo "--- 접속 URL (PC/폰 공용, HTTPS, 기존 터널 유지) ---"
     grep -o 'https://[a-zA-Z0-9.-]*\.trycloudflare\.com' "$TUNNEL_LOG" 2>/dev/null | head -1
@@ -196,7 +210,11 @@ case "${1:-}" in
     echo "--- 터널 상태 ---"
     if tunnel_running; then
       url=$(grep -o 'https://[a-zA-Z0-9.-]*\.trycloudflare\.com' "$TUNNEL_LOG" 2>/dev/null | head -1)
-      echo "실행 중 (${url:-주소 확인 중})"
+      if tunnel_alive; then
+        echo "실행 중 (${url:-주소 확인 중})"
+      else
+        echo "주소가 응답하지 않음 (${url:-주소 없음}) -> ./vn.sh tunnel 로 새로 띄우세요"
+      fi
     else
       echo "꺼짐"
     fi
@@ -214,6 +232,9 @@ case "${1:-}" in
       logs) tail -f "$WORKER_LOG" ;;
       *) echo "사용법: ./vn.sh worker start|stop|restart|logs"; exit 1 ;;
     esac
+    ;;
+  tunnel)
+    ensure_tunnel
     ;;
   url)
     grep -o 'https://[a-zA-Z0-9.-]*\.trycloudflare\.com' "$TUNNEL_LOG" 2>/dev/null | head -1
