@@ -331,6 +331,15 @@ def partial_end(sid: str):
     return {"ok": True}
 
 
+@app.post("/vad")
+def vad(audio: UploadFile = File(...), gain: float = Form(0.0)):
+    """말소리 구간(초). 실시간이 받아쓰기 전에 새 소리에 말이 있는지 본다 (Silero, CPU라 GPU 큐를 거치지 않음).
+    gain은 /transcribe의 vad_gain과 같다 (0이면 이 오디오에서 잰다). 모델을 못 쓰면 spans가 null."""
+    samples = load_audio(audio.file.read(), ".wav")
+    spans = hallucination.speech_spans(samples, gain)
+    return {"spans": None if spans is None else [[round(a, 3), round(b, 3)] for a, b in spans]}
+
+
 @app.post("/embed")
 def embed(audio: UploadFile = File(...), priority: str = Form("live")):
     """발화 하나의 화자 임베딩(정규화된 192차원). 실시간 화자 라벨링용."""

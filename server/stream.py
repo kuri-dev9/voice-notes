@@ -59,6 +59,15 @@ SEG_HARD_SEC = 15.0   # utterance: 쉼 없이 이만큼 이어지면 그냥 자�
 VAD_FRAME = 1600      # 100ms
 VAD_RATIO = float(os.environ.get("STREAM_VAD_RATIO", "1.6"))  # utterance: 잡음 바닥의 이 배수보다 크면 말소리
 VAD_NOISE = 0.02      # vad_gain: 워커 WORKER_VAD_NOISE와 같은 값
+# rolling: 받아쓰기 전에 워커 /vad(Silero)로 버퍼에 말소리가 있는지 본다. 조용한 사무실처럼 RMS로는 무음이 아닌데
+# 말이 없는 소리에서 2초마다 Whisper를 돌려 GPU를 녹음 시간의 62% 쓰고 "이 시각 세계였습니다"를 지어냈다.
+VAD_SKIP = os.environ.get("STREAM_VAD_SKIP", "1") != "0"
+VAD_MIN_SPEECH = 0.2  # 이보다 말소리가 짧으면 말이 없는 것으로 본다(초)
+# 같은 문장이 이 시간 안에 REPEAT_MAX번 확정되면 그다음부터는 지어낸 것으로 보고 버리고 힌트에도 넣지 않는다.
+# "네", "네네" 같은 맞장구는 짧아서 REPEAT_MIN_CHARS로 거르지 않는다
+REPEAT_WINDOW = 60.0
+REPEAT_MAX = 2
+REPEAT_MIN_CHARS = 6
 SEG_MIN_SEC = 0.8     # utterance: 이보다 짧은 조각은 쉼이 와도 바로 받아쓰지 않고 다음 말과 이어 붙인다 (단 1.5초 넘게 쉬면 받아씀)
 
 
@@ -155,7 +164,7 @@ class StreamSession:
         self.last_recluster = 0.0
         self.reclustered_n = 0
         self.last_speaker: int | None = None
-        self.stats = {"ticks": 0, "stt_sec": 0.0, "embeds": 0, "errors": 0, "reclusters": 0, "relabels": 0,
+        self.stats = {"ticks": 0, "vad_skips": 0, "repeat_drops": 0, "stt_sec": 0.0, "embeds": 0, "errors": 0, "reclusters": 0, "relabels": 0,
                       "recluster_sec": 0.0, "recluster_max_sec": 0.0}
         # utterance 방식: 소리 크기로 말소리/쉼을 나눈다. 잡음 바닥은 최근 100ms RMS들의 하위 10%로 계속 추정한다
         self.mode = MODE
@@ -171,6 +180,7 @@ class StreamSession:
         # 녹음 전체의 100ms RMS (최근 5분). 워커가 무음에서 지어낸 조각을 가려낼 때 쓰는 VAD 음량 기준(vad_gain)을 만든다.
         # 조각 하나만 보고 소리를 키우면 무음뿐인 조각에서 잡음이 말소리로 커진다
         self.level: list[float] = []
+        self.sent_log: list[tuple[float, str, str]] = []  # 확정된 문장 (끝 시각, 정규화 글자, 원래 글자): 반복 거르기용
         self.level_carry = np.zeros(0, dtype=np.float32)
 
     # ---------- 오디오 입력 ----------
@@ -210,7 +220,10 @@ class StreamSession:
     async def _transcribe(self, samples: np.ndarray) -> dict:
         # 힌트 = 용어집 + 직전에 확정된 말 끝부분. Whisper는 힌트의 뒤쪽 약 220토큰만 쓰므로
         # 용어집이 잘리지 않게 직전 문맥은 짧게 둔다.
-        tail = "".join(w["word"] for w in self.committed[-20:]).strip()[-80:]
+        tail = "".join(w["word"] for w in self.committed[-20:]).strip()
+        for raw in self._repeated():  # 지어낸 반복 문장이 힌트로 다시 들어가 같은 문장을 부르지 않게
+            tail = tail.replace(raw, "")
+        tail = re.sub(r" +", " ", tail).strip()[-80:]
         glossary = self.glossary if self.now >= self.glossary_off_until else ""
         prompt = f"{glossary} {tail}".strip()
         r = await self.http.post(
@@ -236,6 +249,26 @@ class StreamSession:
         r.raise_for_status()
         self.stats["embeds"] += 1
         return np.asarray(r.json()["embedding"], dtype=np.float32)
+
+    def _repeated(self, norm: bool = False) -> set[str]:
+        """최근 REPEAT_WINDOW 안에 REPEAT_MAX번 이상 확정된 문장 (norm이면 정규화 글자, 아니면 원래 글자)."""
+        recent = [x for x in self.sent_log if x[0] > self.now - REPEAT_WINDOW]
+        counts: dict[str, int] = {}
+        for _, n, _ in recent:
+            counts[n] = counts.get(n, 0) + 1
+        return {(x[1] if norm else x[2]) for x in recent if counts[x[1]] >= REPEAT_MAX}
+
+    async def _speech_spans(self, samples: np.ndarray) -> list[tuple[float, float]] | None:
+        """워커 /vad로 말소리 구간(초, samples 기준). 실패하면 None (그때는 그냥 받아쓴다)."""
+        try:
+            r = await self.http.post(f"{self.worker_url}/vad",
+                                     files={"audio": ("buf.wav", wav_bytes(samples), "audio/wav")},
+                                     data={"gain": f"{self.vad_gain():.4f}"}, timeout=5)
+            r.raise_for_status()
+            spans = r.json().get("spans")
+            return None if spans is None else [(a, b) for a, b in spans]
+        except Exception:
+            return None
 
     # ---------- 확정/화자 ----------
     def _drop_overlap(self, words: list[dict]) -> list[dict]:
@@ -478,17 +511,48 @@ class StreamSession:
                     return True
                 return False
 
+            if not force and VAD_SKIP:
+                spans = await self._speech_spans(buf)
+                if spans is not None:
+                    total = sum(e - s for s, e in spans)
+                    since = len(buf) / SR - new / SR - 0.3  # 새로 들어온 소리 (앞 0.3초 포함)
+                    recent = sum(max(0.0, e - max(s, since)) for s, e in spans)
+                    if total < VAD_MIN_SPEECH or (recent < VAD_MIN_SPEECH and not self.prev_hyp):
+                        # 말이 없다: 받아쓰지 않는다. 버퍼 전체에 말이 없으면 임시 글자도 지어낸 것이라 버린다
+                        self.stats["vad_skips"] += 1
+                        changed = False
+                        if total < VAD_MIN_SPEECH:
+                            changed = bool(self.prev_hyp)
+                            self.prev_hyp, self.tentative = [], ""
+                            drop = len(self.audio) - SR
+                            if drop > 0 and not self.open_utt:
+                                self.audio = self.audio[drop:]
+                                self.buf_start += drop / SR
+                        elif len(self.audio) / SR > MAX_BUF_SEC:
+                            drop = len(self.audio) - SR
+                            self.audio = self.audio[drop:]
+                            self.buf_start += drop / SR
+                        if self.open_utt and total < VAD_MIN_SPEECH:
+                            await self._close_utterance()
+                            changed = True
+                        return changed
+
             res = await self._transcribe(buf)
             self.stats["ticks"] += 1
             self.stats["stt_sec"] += res.get("elapsed", 0)
-            words = []
+            words, repeated = [], {n for n in self._repeated(norm=True)}
             for seg in res["segments"]:
                 # Whisper 기준과 같은 무음 판정: 말소리 없을 확률이 높고 확신도 낮으면 환각으로 본다
                 if seg.get("no_speech_prob", 0) > 0.6 and seg.get("avg_logprob", 0) < -1.0:
                     continue
-                for w in seg["words"]:
-                    if norm_word(w["word"]):
-                        words.append({"start": w["start"] + start, "end": w["end"] + start, "word": w["word"]})
+                sn = norm_word(seg["text"])
+                if sn in repeated:  # 최근 REPEAT_WINDOW 안에 이미 REPEAT_MAX번 확정된 문장
+                    self.stats["repeat_drops"] += 1
+                    continue
+                seg_words = [w for w in seg["words"] if norm_word(w["word"])]
+                for i, w in enumerate(seg_words):
+                    words.append({"start": w["start"] + start, "end": w["end"] + start, "word": w["word"],
+                                  "seg_end": i == len(seg_words) - 1, "seg_norm": sn, "seg_text": seg["text"].strip()})
             words = self._drop_overlap(words)
 
             if force:
@@ -501,7 +565,11 @@ class StreamSession:
                 if n == 0 and len(buf) / SR > MAX_BUF_SEC:
                     limit = start + len(buf) / SR - FORCE_KEEP_SEC
                     n = sum(1 for w in words if w["end"] < limit)
-            await self._commit(words[:n])
+            for w in words[:n]:
+                if w.get("seg_end") and len(w["seg_norm"]) >= REPEAT_MIN_CHARS:
+                    self.sent_log.append((w["end"], w["seg_norm"], w["seg_text"]))
+            self.sent_log = [x for x in self.sent_log if x[0] > self.now - REPEAT_WINDOW]
+            await self._commit([{k: w[k] for k in ("start", "end", "word")} for w in words[:n]])
             self.prev_hyp = words[n:]
             self.tentative = "".join(w["word"] for w in self.prev_hyp).strip()
 
