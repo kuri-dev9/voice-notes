@@ -1,6 +1,7 @@
 """휴대폰 녹음 시작·끊김 대비를 Playwright로 확인한다 (실제 안드로이드 대신 흉내).
 
-1. 권한 거부: getUserMedia가 NotAllowedError → 안내 문구
+1. 권한 거부
+3b. 응답이 끝나지 않음 + 권한 창이 닫혀 화면이 다시 보임 → 1.5초 뒤 다시 마이크를 열어 시작: getUserMedia가 NotAllowedError → 안내 문구
 2. 권한 응답 지연: getUserMedia가 13초 뒤에 응답 → 10초에 "다시 눌러 주세요" 안내, 늦은 응답으로 저절로 시작
 3. 권한 응답이 끝나지 않음 + 권한 상태가 granted로 바뀜 → 다시 마이크를 열어 저절로 시작
 4. 화면 꺼짐 흉내: 소리를 정확히 0으로 6초 + visibilityState hidden → 다시 보이면 "녹음이 멈췄어요 (구간)" 안내, 결과에 구간 표시
@@ -144,6 +145,22 @@ with sync_playwright() as p:
     stop(page)
     page.wait_for_timeout(1200)
     res["3_멈춤_권한바뀜"]["기록"] = clog(page)
+    page.context.close()
+
+    # 3b) 응답이 끝나지 않음 + 권한 창이 닫혀 화면이 다시 보임 (카카오톡 인앱 브라우저에서 본 경우)
+    page = new_page(browser, "hang_once")
+    page.locator(btn).click()
+    page.wait_for_timeout(500)
+    page.evaluate("window.__vis = 'hidden'; document.dispatchEvent(new Event('visibilitychange'));"
+                  "window.__vis = 'visible'; document.dispatchEvent(new Event('visibilitychange'))")
+    t0 = time.time()
+    ok = wait(lambda: recording(page), 9)
+    res["3b_멈춤_화면다시보임"] = {"녹음 시작": ok, "걸린 초": round(time.time() - t0, 1)}
+    if ok:
+        page.wait_for_timeout(3000)
+        stop(page)
+    page.wait_for_timeout(1200)
+    res["3b_멈춤_화면다시보임"]["기록"] = clog(page)
     page.context.close()
 
     # 4) 화면 꺼짐 흉내: 6초 동안 소리 0 + hidden, 다시 visible

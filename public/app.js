@@ -213,7 +213,7 @@ const AUDIO_OPTS = {
   audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
 };
 let attemptSeq = 0;
-let waitingPerm = null; // 시간 초과로 기다리는 시도 {attempt, ctx, resume}: 권한이 바뀌면 이어서 시작한다
+let waitingPerm = null; // 권한 응답을 기다리는 시도 {attempt, ctx, resume, started}: 화면이 다시 보이거나 권한이 바뀌면 다시 요청한다
 
 recBtns.forEach(btn => btn.addEventListener("click", async () => {
   clog("click", { rec: rec ? rec.mode : null, disabled: recBtns[0].disabled, mode: recMode() });
@@ -229,44 +229,66 @@ recBtns.forEach(btn => btn.addEventListener("click", async () => {
 
 async function startRecording(resume) {
   const attempt = ++attemptSeq;
-  waitingPerm = null;
   recBtns.forEach(b => b.disabled = true);
   showResumeBox(null);
   setStatus("마이크 준비 중...");
   const useStream = !!(window.AudioWorkletNode && window.WebSocket);
   const ctx = useStream ? createAudioContext() : null;
   clog("ctx", { state: ctx ? ctx.state : null, rate: ctx ? ctx.sampleRate : null });
+  // 권한 응답을 기다리는 시도. 처음 요청, 늦은 응답, 다시 요청(retryGum) 중 먼저 온 마이크로 한 번만 시작한다
+  const w = { attempt, ctx, resume, started: false };
+  waitingPerm = w;
   clog("gum_call");
   const gum = navigator.mediaDevices.getUserMedia(AUDIO_OPTS);
-  let stream;
   try {
-    stream = await withTimeout(gum, GUM_TIMEOUT_MS, "마이크 권한");
+    const stream = await withTimeout(gum, GUM_TIMEOUT_MS, "마이크 권한");
+    startWith(w, stream, "gum_ok");
   } catch (e) {
+    if (w.started) return;
     if (e.timeout) {
       clog("gum_timeout");
       recBtns.forEach(b => b.disabled = false);
       setStatus("마이크 권한을 기다리고 있어요. 권한을 허락했다면 녹음 시작을 다시 눌러 주세요.");
-      waitingPerm = { attempt, ctx, resume };
-      gum.then(s => {
-        clog("gum_late_ok");
-        if (attempt === attemptSeq && !rec) continueStart(attempt, s, ctx, resume);
-        else { s.getTracks().forEach(t => t.stop()); if (ctx) ctx.close().catch(() => {}); }
-      }, err => clog("gum_late_err", { err: errName(err) }));
+      gum.then(s => startWith(w, s, "gum_late_ok"), err => clog("gum_late_err", { err: errName(err) }));
       return;
     }
     clog("gum_err", { err: errName(e) });
+    if (waitingPerm === w) waitingPerm = null;
     if (ctx) ctx.close().catch(() => {});
     recBtns.forEach(b => b.disabled = false);
     setStatus("마이크 접근 권한이 필요해요: " + e.message);
     if (resume) showResumeBox(resume);
-    return;
   }
-  clog("gum_ok");
-  continueStart(attempt, stream, ctx, resume);
 }
 
+function startWith(w, stream, how) {
+  if (w.started || w.attempt !== attemptSeq || rec) {
+    stream.getTracks().forEach(t => t.stop());
+    if (!w.started && w.ctx) w.ctx.close().catch(() => {});
+    return;
+  }
+  w.started = true;
+  if (waitingPerm === w) waitingPerm = null;
+  clog(how);
+  continueStart(w.attempt, stream, w.ctx, w.resume);
+}
+
+// 권한 창을 거친 뒤 첫 getUserMedia가 끝나지 않을 때 마이크를 한 번 더 연다 (권한이 허락된 뒤에는 사용자 동작이 필요 없다).
+// 안드로이드 카카오톡 인앱 브라우저에서 실제로 봤다: 권한 창이 닫히고(화면 다시 보임) 4초가 지나도 응답이 없었다
+function retryGum(w, why) {
+  setTimeout(() => {
+    if (w.started || waitingPerm !== w || rec || w.retried) return;
+    w.retried = true;
+    clog("gum_retry", { why });
+    navigator.mediaDevices.getUserMedia(AUDIO_OPTS).then(s => startWith(w, s, "gum_retry_ok"),
+      err => clog("gum_retry_err", { err: errName(err) }));
+  }, 1500);
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && waitingPerm) retryGum(waitingPerm, "visible");
+});
+
 async function continueStart(attempt, stream, ctx, resume) {
-  if (waitingPerm && waitingPerm.attempt === attempt) waitingPerm = null;
   recBtns.forEach(b => b.disabled = true);
   watchTracks(stream);
   activeViewId = null;
@@ -303,17 +325,7 @@ if (navigator.permissions && navigator.permissions.query) {
     clog("perm", { state: st.state });
     st.onchange = () => {
       clog("perm_change", { state: st.state });
-      const w = waitingPerm;
-      if (st.state !== "granted" || !w || rec) return;
-      setTimeout(() => {
-        if (waitingPerm !== w || rec) return; // 그 사이 늦은 응답으로 이미 시작함
-        clog("gum_retry");
-        navigator.mediaDevices.getUserMedia(AUDIO_OPTS).then(s => {
-          clog("gum_retry_ok");
-          if (waitingPerm === w && !rec) continueStart(w.attempt, s, w.ctx, w.resume);
-          else s.getTracks().forEach(t => t.stop());
-        }, err => clog("gum_retry_err", { err: errName(err) }));
-      }, 1500);
+      if (st.state === "granted" && waitingPerm && !rec) retryGum(waitingPerm, "perm");
     };
   }).catch(e => clog("perm", { state: "unknown", err: errName(e) }));
 }
