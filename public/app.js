@@ -39,8 +39,36 @@ function setRecordingUi(isRecording) {
 // 사이드바/모바일 두 곳의 화자 수 선택을 같은 값으로 맞춘다
 spkSelects.forEach(sel => sel.addEventListener("change", () => {
   spkSelects.forEach(other => other.value = sel.value);
+  // 끝난 녹음을 보고 있을 때 위쪽 칸을 바꾸면 그 녹음은 바뀌지 않는다: 결과 카드의 칸을 쓰라고 알려 준다
+  if (resultSpkEl.style.display !== "none") {
+    setStatus("이 값은 다음 녹음에 써요. 지금 결과는 '전사 결과'의 '화자 수 맞추기'에서 바꿔요.");
+    resultSpkEl.classList.add("flash");
+    resultSpkEl.scrollIntoView({ behavior: "smooth", block: "center" });
+    setTimeout(() => resultSpkEl.classList.remove("flash"), 2500);
+  }
 }));
 const numSpeakers = () => Number(spkSelects[0]?.value || 0);
+
+// 단계마다 시간 제한을 둔다. 안드로이드 Chrome/Edge는 처음 권한 창을 거치면 소리 장치 준비가 끝나지 않고
+// 멈춘 채로 남을 때가 있어서(버튼 반응 없음), 멈추면 화면에 이유를 보여 주고 다른 방식으로 넘어간다.
+const STEP_TIMEOUT_MS = 4000;
+function withTimeout(promise, ms, what) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${what} 시간 초과`)), ms); }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+// 소리 장치(AudioContext)는 버튼을 누른 직후(첫 await 전)에 만들고 깨운다. 권한 창을 거친 뒤에 만들면
+// 브라우저가 사용자 동작으로 보지 않아 resume()이 끝나지 않을 수 있다.
+function createAudioContext() {
+  if (!window.AudioContext) return null;
+  let ctx;
+  try { ctx = new AudioContext({ sampleRate: TARGET_RATE }); } catch (e) { ctx = new AudioContext(); }
+  ctx.resume().catch(() => {});
+  return ctx;
+}
 
 recBtns.forEach(btn => btn.addEventListener("click", async () => {
   if (rec) {
@@ -49,6 +77,11 @@ recBtns.forEach(btn => btn.addEventListener("click", async () => {
     else rec.mediaRecorder.stop();
     return;
   }
+  if (recBtns[0].disabled) return; // 준비 중에 또 누름
+  recBtns.forEach(b => b.disabled = true);
+  setStatus("마이크 준비 중...");
+  const useStream = !!(window.AudioWorkletNode && window.WebSocket);
+  const ctx = useStream ? createAudioContext() : null;
   let stream;
   try {
     // 대면 대화 + 스피커로 재생되는 소리(라디오 등)까지 잡아야 해서, 브라우저의 에코 캔슬링/잡음
@@ -57,16 +90,23 @@ recBtns.forEach(btn => btn.addEventListener("click", async () => {
       audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
     });
   } catch (e) {
+    if (ctx) ctx.close().catch(() => {});
+    recBtns.forEach(b => b.disabled = false);
     setStatus("마이크 접근 권한이 필요해요: " + e.message);
     return;
   }
   activeViewId = null;
-  if (window.AudioWorkletNode && window.WebSocket) {
+  if (useStream && ctx) {
     try {
-      await startStream(stream);
+      await startStream(stream, ctx);
       return;
     } catch (e) {
       console.warn("실시간 모드를 쓸 수 없어 녹음 후 업로드 방식으로 전환:", e);
+      ctx.close().catch(() => {});
+      if (rec) { try { rec.ws && rec.ws.close(); rec.audio.ctx.close(); } catch (_) {} rec = null; }
+      setStatus(`실시간 변환을 시작하지 못했어요 (${e.message}). 녹음 후 변환 방식으로 녹음해요.`);
+      startLegacy(stream, true);
+      return;
     }
   }
   startLegacy(stream);
@@ -123,27 +163,30 @@ function toInt16(f32) {
   return out;
 }
 
-async function openAudio(stream) {
+async function openAudio(stream, ctx) {
   // 가능하면 브라우저가 16kHz로 바로 리샘플링하게 한다 (품질이 더 좋음). 안 되면 기본 샘플레이트 + 직접 변환.
-  let ctx, source;
+  // ctx는 클릭 직후 만든 것 (createAudioContext). 16kHz ctx에 마이크를 못 붙이는 브라우저만 여기서 새로 만든다.
+  let source;
   try {
-    ctx = new AudioContext({ sampleRate: TARGET_RATE });
     source = ctx.createMediaStreamSource(stream);
   } catch (e) {
-    if (ctx) ctx.close();
+    ctx.close().catch(() => {});
     ctx = new AudioContext();
     source = ctx.createMediaStreamSource(stream);
   }
   const url = URL.createObjectURL(new Blob([WORKLET_SRC], { type: "application/javascript" }));
-  await ctx.audioWorklet.addModule(url);
-  URL.revokeObjectURL(url);
+  try {
+    await withTimeout(ctx.audioWorklet.addModule(url), STEP_TIMEOUT_MS, "소리 처리 장치 불러오기");
+  } finally {
+    URL.revokeObjectURL(url);
+  }
   const node = new AudioWorkletNode(ctx, "pcm-capture");
   source.connect(node);
   // 일부 브라우저는 출력에 연결되지 않은 노드를 돌리지 않아서, 무음으로 출력에 붙여둔다
   const mute = ctx.createGain();
   mute.gain.value = 0;
   node.connect(mute).connect(ctx.destination);
-  if (ctx.state === "suspended") await ctx.resume();
+  if (ctx.state !== "running") await withTimeout(ctx.resume(), STEP_TIMEOUT_MS, "소리 장치 켜기");
   return { ctx, node, resample: makeResampler(ctx.sampleRate) };
 }
 
@@ -162,8 +205,8 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible" && rec && rec.mode === "stream") requestWakeLock();
 });
 
-async function startStream(stream) {
-  const audio = await openAudio(stream);
+async function startStream(stream, ctx) {
+  const audio = await openAudio(stream, ctx);
   rec = {
     mode: "stream", stream, audio,
     id: null, ws: null,
@@ -175,6 +218,7 @@ async function startStream(stream) {
   };
   audio.node.port.onmessage = e => onAudioFrame(audio.resample(e.data));
 
+  setStatus("서버에 연결하는 중...");
   await connect({ num_speakers: numSpeakers() }, true);
   setRecordingUi(true);
   setStatus("녹음 중 · 실시간 변환");
@@ -281,7 +325,10 @@ function abortStream() {
   releaseAudio();
   rec = null;
   setRecordingUi(false);
-  // ---------------------------------------------------------------------------
+  if (id) pollRecording(id);
+}
+
+// ---------------------------------------------------------------------------
 // 용어집
 // ---------------------------------------------------------------------------
 
@@ -326,10 +373,7 @@ glForm.addEventListener("submit", async e => {
   glForm.term.value = "";
 });
 
-loadHistory();
 loadGlossary();
-  if (id) pollRecording(id);
-}
 
 async function stopStream() {
   rec.stopping = true;
@@ -392,7 +436,7 @@ function pickMimeType() {
   return candidates.find(t => window.MediaRecorder && MediaRecorder.isTypeSupported(t)) || "";
 }
 
-function startLegacy(stream) {
+function startLegacy(stream, fellBack = false) {
   const mimeType = pickMimeType();
   const mediaRecorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
   rec = { mode: "legacy", stream, mediaRecorder, chunks: [] };
@@ -400,8 +444,9 @@ function startLegacy(stream) {
   mediaRecorder.onstop = onLegacyStop;
   mediaRecorder.start(1000);
   setRecordingUi(true);
-  setStatus("녹음 중... (멈추면 변환해요)");
-  transcriptEl.innerHTML = `<div class="empty-hint">녹음 중이에요. 이 브라우저는 실시간 변환을 지원하지 않아서, 멈추면 한 번에 변환해요.</div>`;
+  setStatus(fellBack ? "녹음 중 · 실시간 변환을 켜지 못해 멈추면 한 번에 변환해요" : "녹음 중... (멈추면 변환해요)");
+  const why = fellBack ? "실시간 변환을 시작하지 못해서" : "이 브라우저는 실시간 변환을 지원하지 않아서";
+  transcriptEl.innerHTML = `<div class="empty-hint">녹음 중이에요. ${why}, 멈추면 한 번에 변환해요.</div>`;
 }
 
 async function onLegacyStop() {

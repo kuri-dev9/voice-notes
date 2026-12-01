@@ -88,6 +88,16 @@
     border: 1px solid var(--border); border-radius: 8px; padding: 7px 8px; font-size: 0.85em;
     background: var(--card); color: var(--text); font-family: inherit;
   }
+  .spk-label-mobile { font-size: 0.72em; color: var(--muted); line-height: 1.2; text-align: right; }
+  /* 끝난 녹음의 화자 수 바꾸기: 폰에서도 눈에 띄고 누르기 쉽게 */
+  .result-spk {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 12px;
+    padding: 8px 10px; border-radius: 10px; background: var(--accent-soft);
+  }
+  .result-spk-label { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 0.9em; color: var(--accent); }
+  .result-spk-select { font-size: 1em; min-height: 40px; min-width: 84px; }
+  .result-spk-hint { font-size: 0.82em; color: var(--muted); }
+  .result-spk.flash { outline: 2px solid var(--accent); }
   .gl-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
   .gl-chip {
     font-size: 0.8em; padding: 3px 4px 3px 9px; border-radius: 999px; background: var(--sidebar);
@@ -142,7 +152,7 @@
 <div class="app">
   <aside class="sidebar">
     <div class="brand">음성 노트</div>
-    <div class="spk-row">화자 수 <select class="spk-select" title="말하는 사람 수를 알면 고르세요. 모르면 자동">
+    <div class="spk-row">녹음할 화자 수 <select class="spk-select" title="다음 녹음에 쓸 사람 수. 모르면 자동 (끝난 녹음은 전사 결과의 '화자 수 맞추기'에서 바꿔요)">
       <option value="0">자동</option>
       <option value="2">2명</option><option value="3">3명</option><option value="4">4명</option>
       <option value="5">5명</option><option value="6">6명</option><option value="7">7명</option>
@@ -173,7 +183,8 @@
           <div class="status-text status-el" style="margin-top:2px;"></div>
         </div>
         <div style="display:flex; gap:8px; align-items:center;">
-          <select class="spk-select" title="말하는 사람 수를 알면 고르세요. 모르면 자동">
+          <label class="spk-label-mobile">녹음할<br>화자 수</label>
+          <select class="spk-select" title="다음 녹음에 쓸 사람 수. 모르면 자동 (끝난 녹음은 전사 결과의 '화자 수 맞추기'에서 바꿔요)">
       <option value="0">자동</option>
       <option value="2">2명</option><option value="3">3명</option><option value="4">4명</option>
       <option value="5">5명</option><option value="6">6명</option><option value="7">7명</option>
@@ -186,8 +197,9 @@
       <div class="content">
         <div class="card">
           <div class="card-title">전사 결과</div>
-          <div class="spk-row result-spk" style="display:none;">화자 수
-            <select class="result-spk-select" title="목소리가 비슷한 것끼리 묶어 이 인원수로 맞춰요. 다시 받아쓰지 않아요"></select>
+          <div class="result-spk" style="display:none;">
+            <label class="result-spk-label">화자 수 맞추기
+              <select class="result-spk-select" title="목소리가 비슷한 것끼리 묶어 이 인원수로 맞춰요. 다시 받아쓰지 않아요"></select></label>
             <span class="result-spk-hint"></span></div>
           <div class="result-transcript"><div class="empty-hint">아직 녹음된 내용이 없어요.</div></div>
         </div>

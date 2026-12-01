@@ -9,3 +9,4 @@ worker/.venv/
 bench/downloads/
 bench/results/
 bench/.venv/
+bench/.pw/
