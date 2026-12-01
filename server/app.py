@@ -1,5 +1,6 @@
 import asyncio
 import json
+import shutil
 import os
 import time
 import uuid
@@ -86,7 +87,7 @@ def mark_interrupted():
     items = read_meta()
     changed = False
     for item in items:
-        if item.get("status") in ("transcribing", "summarizing"):
+        if item.get("status") in ("transcribing", "summarizing", "queued"):
             item["status"] = "error"
             item["error"] = "서버 재시작으로 처리가 중단됐어요. 다시 시도해주세요."
             changed = True
@@ -356,6 +357,70 @@ def transcribe_partial(
         tmp.unlink(missing_ok=True)
 
 
+# ---------- 다시 처리 / 되돌리기 ----------
+# 끝난 녹음을 지금 용어집·거르기·VAD 건너뛰기로 처음부터 다시 받아쓴다. 덮어쓰기 전 결과를 직전 1개 보관한다.
+RESULT_FIELDS = ("speakers", "voices", "timing", "processed_at", "glossary_update")
+
+
+def _result_files(rec_id: str, suffix: str = "") -> list[tuple[Path, Path]]:
+    """(지금 파일, 보관 파일)"""
+    return [(TRANSCRIPTS_DIR / f"{rec_id}.json", TRANSCRIPTS_DIR / f"{rec_id}.prev.json"),
+            (TRANSCRIPTS_DIR / f"{rec_id}.txt", TRANSCRIPTS_DIR / f"{rec_id}.prev.txt"),
+            (SUMMARIES_DIR / f"{rec_id}.txt", SUMMARIES_DIR / f"{rec_id}.prev.txt")]
+
+
+def live_recording_active() -> bool:
+    return any(not s.record_only for s in SESSIONS.values())
+
+
+def reprocess_when_free(rec_id: str, audio_path: Path) -> None:
+    # 실시간 받아쓰기 중이면 GPU를 뺏지 않게 끝날 때까지 기다린다 (워커는 이미 시작한 정밀 처리를 끊지 못함)
+    while live_recording_active():
+        time.sleep(5)
+    process_recording(rec_id, audio_path)
+
+
+@app.post("/api/recordings/{rec_id}/reprocess")
+def reprocess_recording(rec_id: str, background_tasks: BackgroundTasks):
+    entry = get_meta(rec_id)
+    if entry is None:
+        raise HTTPException(404, "not found")
+    if entry.get("status") not in ("done", "error"):
+        raise HTTPException(409, "처리가 끝난 녹음만 다시 처리할 수 있어요")
+    audio_path = find_audio_path(rec_id)
+    if audio_path is None:
+        raise HTTPException(404, "원본 음성 파일을 찾을 수 없어요")
+    for cur, prev in _result_files(rec_id):
+        prev.unlink(missing_ok=True)
+        if cur.exists():
+            shutil.copyfile(cur, prev)
+    entry = {**entry, "prev": {k: entry.get(k) for k in RESULT_FIELDS}, "status": "queued"}
+    entry.pop("error", None)
+    upsert_meta(entry)
+    background_tasks.add_task(reprocess_when_free, rec_id, audio_path)
+    return {"id": rec_id, "status": "queued"}
+
+
+@app.post("/api/recordings/{rec_id}/restore")
+def restore_recording(rec_id: str):
+    """다시 처리하기 전 결과로 되돌린다 (보관본은 쓰고 나면 지운다)."""
+    entry = get_meta(rec_id)
+    if entry is None:
+        raise HTTPException(404, "not found")
+    if not entry.get("prev") or entry.get("status") not in ("done", "error"):
+        raise HTTPException(409, "되돌릴 이전 결과가 없어요")
+    for cur, prev in _result_files(rec_id):
+        if prev.exists():
+            prev.replace(cur)
+        else:
+            cur.unlink(missing_ok=True)
+    entry = {**entry, **entry["prev"], "status": "done"}
+    entry.pop("prev")
+    entry.pop("error", None)
+    upsert_meta(entry)
+    return get_recording(rec_id)
+
+
 @app.post("/api/recordings/{rec_id}/retry")
 def retry_recording(rec_id: str, background_tasks: BackgroundTasks):
     entry = get_meta(rec_id)
@@ -432,16 +497,18 @@ async def finalize_stream(sess: StreamSession) -> None:
     await asyncio.to_thread(pcm_to_wav, sess.pcm_path, wav)
     sess.pcm_path.unlink(missing_ok=True)
 
-    live_text = sess.transcript_text()
-    (TRANSCRIPTS_DIR / f"{sess.id}.live.txt").write_text(live_text, encoding="utf-8")
-    (TRANSCRIPTS_DIR / f"{sess.id}.live.json").write_text(
-        json.dumps({"lines": sess.lines, "stats": sess.stats}, ensure_ascii=False, indent=1), encoding="utf-8")
-    # 정밀 처리가 끝날 때까지는 실시간 결과를 전사본으로 보여준다 (끝나면 덮어씀)
-    (TRANSCRIPTS_DIR / f"{sess.id}.txt").write_text(live_text, encoding="utf-8")
+    if not sess.record_only:
+        live_text = sess.transcript_text()
+        (TRANSCRIPTS_DIR / f"{sess.id}.live.txt").write_text(live_text, encoding="utf-8")
+        (TRANSCRIPTS_DIR / f"{sess.id}.live.json").write_text(
+            json.dumps({"lines": sess.lines, "stats": sess.stats}, ensure_ascii=False, indent=1), encoding="utf-8")
+        # 정밀 처리가 끝날 때까지는 실시간 결과를 전사본으로 보여준다 (끝나면 덮어씀)
+        (TRANSCRIPTS_DIR / f"{sess.id}.txt").write_text(live_text, encoding="utf-8")
 
     entry = dict(get_meta(sess.id) or {"id": sess.id, "created_at": datetime.now().isoformat()})
-    entry.update(status="transcribing", duration=round(sess.now, 3),
-                 live_stats={**sess.stats, "stt_sec": round(sess.stats["stt_sec"], 2),
+    entry.update(status="transcribing", duration=round(sess.now, 3))
+    if not sess.record_only:
+        entry.update(live_stats={**sess.stats, "stt_sec": round(sess.stats["stt_sec"], 2),
                              "recluster_sec": round(sess.stats["recluster_sec"], 2),
                              "recluster_max_sec": round(sess.stats["recluster_max_sec"], 3),
                              "speakers": len({ln["speaker"] for ln in sess.lines})})
@@ -492,7 +559,7 @@ async def ticker(sess: StreamSession) -> None:
 
 
 @app.websocket("/ws/stream")
-async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_sim: float = 0.0):
+async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_sim: float = 0.0, mode: str = ""):
     await ws.accept()
     sess = SESSIONS.get(resume) if resume else None
     if resume and sess is None:
@@ -502,11 +569,14 @@ async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_
     if sess is None:
         rec_id = datetime.now().strftime("%Y%m%d_%H%M%S_") + uuid.uuid4().hex[:6]
         # spk_sim: 실시간 화자 판별 기준값 (0이면 기본값). 튜닝용
+        # mode=record: 저전력(녹음만). 오디오만 저장하고 멈춘 뒤 정밀 처리만 한다
+        record_only = mode == "record"
         sess = StreamSession(rec_id, RECORDINGS_DIR / f"{rec_id}.pcm", WORKER_URL, num_speakers, spk_sim,
-                             glossary=glossary(), terms=GLOSSARY.load()["terms"])
+                             glossary=glossary(), terms=GLOSSARY.load()["terms"], record_only=record_only)
         SESSIONS[rec_id] = sess
         upsert_meta({"id": rec_id, "created_at": datetime.now().isoformat(), "status": "recording",
-                     "live": True, "num_speakers": num_speakers or None})
+                     "live": not record_only, "record_only": record_only or None,
+                     "num_speakers": num_speakers or None})
         asyncio.create_task(ticker(sess))
     sess.ws = ws
     await ws.send_json({"type": "session", "id": sess.id, "received": sess.total})

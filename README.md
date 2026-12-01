@@ -25,7 +25,18 @@ PC와 폰 브라우저 양쪽에서 쓸 수 있도록 반응형으로 만들어�
   바꿉니다. 바꾼 기록은 결과 json(`glossary_fix`, `text_original`)에 남습니다.
 - **무음에서 지어낸 문장 거르기**: 조용할 때 Whisper가 지어내는 "다음 영상에서 만나요", "감사합니다" 같은 줄을
   Silero VAD(CPU)로 말소리가 있는지 확인해 버립니다(실시간·최종본 모두). 유튜브 끝인사는 늘 버리고, 흔한 인사말과
-  확신 없는 글자는 그 구간에 말소리가 없을 때만 버립니다. 버린 조각은 결과 json의 `hallucinations`에 남습니다.
+  확신 없는 글자는 그 구간에 말소리가 없을 때만 버립니다. "한글자막 by …" 같은 자막 제작자 문구도 버립니다.
+  버린 조각은 결과 json의 `hallucinations`에 남습니다.
+- **말 없는 구간 건너뛰기**: 실시간은 2초마다 받아쓰기 전에 말소리가 있는지 먼저 보고, 없으면 GPU 받아쓰기를 건너뜁니다
+  (조용한 사무실 9분 녹음에서 GPU 사용 62% → 29%). 같은 문장이 1분 안에 3번째 나오면 지어낸 것으로 보고 버립니다.
+  정밀 처리도 말소리가 있는 구간(앞뒤 1초 여유)만 받아씁니다.
+- **받아쓰는 중 표시**: 녹음 중 마이크 음량 막대와 "받아쓰는 중 / 조용해요 · 듣는 중" 상태, 확정 전 글자 끝의 커서,
+  녹음 뒤 다듬는 동안 진행 막대(말소리 기준 받아쓴 초)를 보여 줍니다.
+- **저전력 모드(녹음만)**: 녹음 방식에서 "저전력"을 고르면 녹음하는 동안 받아쓰기·화자 판별을 전혀 하지 않고 오디오만
+  서버에 저장합니다. 화면에는 녹음 중 표시, 경과 시간, 음량 막대, 서버에 저장된 위치만 보이고, 멈추면 한 번에 받아씁니다.
+  밖에서 오래 녹음할 때 씁니다(끊겨도 실시간 모드처럼 이어 보냄). 폰은 화면을 켜 둬야 합니다.
+- **다시 처리**: 끝난 녹음을 지금 용어집·설정으로 처음부터 다시 받아씁니다. 직전 결과 1개를 보관해 되돌릴 수 있고,
+  실시간 받아쓰기 중인 녹음이 있으면 끝날 때까지 기다렸다가 시작합니다.
 - **탭**: "녹음·요약"과 "번역(준비 중)". 번역은 아직 자리만 있습니다.
 - **요약**: Anthropic API 키가 설정되어 있으면 핵심 요약/결정 사항/액션 아이템 형태로 자동 요약합니다.
 - **반응형 UI**: 좁은 화면(폰)은 카드형 레이아웃, 넓은 화면(PC)은 사이드바 + 2단 레이아웃.
@@ -130,6 +141,10 @@ cp .env.example .env
 | `GLOSSARY_FIX` | 정밀 처리 뒤 한글로 적힌 영어 용어를 용어집 표기로 고치기 (`1`이면 켬) | `0` |
 | `WORKER_ZIPFORMER_DIR` | hybrid 임시 글자용 Zipformer 모델 위치 | `bench/downloads/zipformer-kangkyu` |
 | `WORKER_HALLUCINATION_FILTER` | 무음에서 지어낸 조각 거르기 (`0`이면 끔) | `1` |
+| `WORKER_PRECISE_VAD` | 정밀 처리에서 말소리 구간만 받아쓰기 (`0`이면 전체) | `1` |
+| `WORKER_PRECISE_VAD_THRESHOLD` | 정밀 처리 말소리 판정 기준 (Silero, 낮을수록 작은 말소리도 받아쓰지만 느려짐) | `0.3` |
+| `WORKER_LIVE_NO_FALLBACK` | 실시간은 temperature fallback 없이 한 번만 받아쓰기 (`0`이면 fallback 켬) | `1` |
+| `STREAM_VAD_SKIP` | 실시간 받아쓰기 전에 말소리를 확인해 없으면 건너뛰기 (`0`이면 끔, compose) | `1` |
 | `WORKER_VAD_NOISE` | 거르기용 VAD가 소리를 키울 때 잡음 바닥 상한 (작을수록 잡음을 말소리로 덜 봄) | `0.02` |
 | `WORKER_HF_HOME` | 워커 모델 캐시 위치 (비우면 `~/.cache/huggingface`) | (없음) |
 
@@ -190,7 +205,7 @@ voice-notes/
 │   ├── glossary_fix.py        # 한글로 적힌 영어 용어 고치기 (GLOSSARY_FIX)
 │   └── requirements.txt
 ├── worker/                    # [macOS 직접 실행] 추론 워커
-│   ├── app.py                 # /transcribe, /regroup, /cluster, /embed, /partial, /health
+│   ├── app.py                 # /transcribe, /regroup, /cluster, /embed, /partial, /vad, /progress/{job}, /health
 │   ├── diarize.py             # 화자 분리 (ECAPA 임베딩 + 군집화, 단어 단위 화자 매칭)
 │   ├── hallucination.py       # 무음에서 지어낸 조각 거르기 (Silero VAD)
 │   └── requirements.txt
@@ -215,8 +230,10 @@ voice-notes/
 | `POST /api/recordings` | 녹음 업로드 → 처리 시작 (즉시 응답, 백그라운드 처리). 선택: `num_speakers` |
 | `POST /api/recordings/partial` | 실시간 미리보기용 끝부분 전사 (`tail_seconds`) |
 | `POST /api/recordings/{id}/retry` | 실패한 녹음 재처리 |
+| `POST /api/recordings/{id}/reprocess` | 끝난 녹음을 처음부터 다시 처리 (직전 결과 보관, 실시간 녹음 중이면 대기) |
+| `POST /api/recordings/{id}/restore` | 다시 처리하기 전 결과로 되돌리기 |
 | `POST /api/recordings/{id}/speakers` | 녹음 후 화자 수 바꾸기 (`num_speakers`, 0이면 자동). 다시 받아쓰지 않음 |
 | `GET /api/recordings/{id}/translation` | (준비 중) 번역 결과. 지금은 501 |
 | `GET /api/glossary`, `POST /api/glossary/terms`, `DELETE /api/glossary/terms/{term}` | 용어집 보기·추가·삭제 |
 | `POST /api/recordings/{id}/glossary` | 이 녹음으로 용어집 AI 갱신 다시 돌리기 (API 키 필요) |
-| `WS /ws/stream` | 실시간 녹음. 브라우저→서버: int16 PCM(16kHz 모노) 바이너리, `{"type":"stop"}` / 서버→브라우저: `session`, `ack`, `update`(확정 줄·임시 텍스트), `final`. 재연결: `?resume=<id>` |
+| `WS /ws/stream` | 실시간 녹음. 브라우저→서버: int16 PCM(16kHz 모노) 바이너리, `{"type":"stop"}` / 서버→브라우저: `session`, `ack`, `update`(확정 줄·임시 텍스트), `final`, `state`(받아쓰는 중/조용함). 재연결: `?resume=<id>`, 저전력: `?mode=record` |

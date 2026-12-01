@@ -40,13 +40,23 @@ function showActivity(on) {
   if (!on) return;
   setLiveState("listening");
   // 초당 약 12번만 그린다 (발열·배터리). 조용한 사무실(RMS 0.002)도 조금 움직이게 dB(log) 눈금: -70dB→0, -20dB→가득
+  const recordOnly = rec && rec.recordOnly;
   meterTimer = setInterval(() => {
     if (!rec || rec.mode !== "stream") return;
     const db = 20 * Math.log10(Math.max(rec.level || 0, 1e-5));
     const pct = Math.max(0, Math.min(1, (db + 70) / 50)) * 100;
     activityEls.forEach(el => el.querySelector(".level-meter i").style.width = pct.toFixed(0) + "%");
     rec.level = (rec.level || 0) * 0.6;  // 다음 프레임이 없으면 천천히 내려간다
-  }, 80);
+    if (recordOnly) {
+      // 저전력: "● 녹음 중 경과 · 서버 저장 위치". 끊기면 다시 연결 중
+      // 연결이 끊긴 걸 브라우저가 늦게 알 때가 있어서, 저장 위치가 3초 넘게 밀려도 끊긴 것으로 보여 준다
+      const lag = (rec.produced - rec.acked) / TARGET_RATE;
+      const saved = rec.ws && lag < 3 ? `서버에 저장됨 · ${fmtTime(rec.acked / TARGET_RATE)}까지`
+        : `다시 연결 중 (녹음은 계속돼요) · 저장 ${fmtTime(rec.acked / TARGET_RATE)}까지`;
+      activityEls.forEach(el => el.querySelector(".live-state").innerHTML =
+        `<span class="rec-dot">●</span> 녹음 중 ${fmtTime(rec.produced / TARGET_RATE)} · ${saved}`);
+    }
+  }, recordOnly ? 200 : 80);
 }
 
 // 정밀 처리 진행 막대. 워커가 알려 준 받아쓴 초/받아쓸 초(말소리 구간만)로 그리고, 모르면 움직이는 막대만 보인다
@@ -121,6 +131,21 @@ spkSelects.forEach(sel => sel.addEventListener("change", () => {
 }));
 const numSpeakers = () => Number(spkSelects[0]?.value || 0);
 
+// 녹음 방식: live(실시간 받아쓰기) | record(저전력, 녹음만 하고 멈춘 뒤 한 번에 받아씀). 마지막에 고른 값을 기억한다
+const modeSelects = document.querySelectorAll(".mode-select");
+const recMode = () => modeSelects[0]?.value === "record" ? "record" : "live";
+modeSelects.forEach(sel => {
+  sel.value = localStorage.getItem("vn.mode") === "record" ? "record" : "live";
+  sel.addEventListener("change", () => {
+    modeSelects.forEach(o => o.value = sel.value);
+    localStorage.setItem("vn.mode", sel.value);
+  });
+});
+const fmtTime = sec => {
+  sec = Math.floor(sec);
+  const h = Math.floor(sec / 3600), m = Math.floor(sec / 60) % 60, s2 = String(sec % 60).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${s2}` : `${m}:${s2}`;
+};
 
 // 단계마다 시간 제한을 둔다. 안드로이드 Chrome/Edge는 처음 권한 창을 거치면 소리 장치 준비가 끝나지 않고
 // 멈춘 채로 남을 때가 있어서(버튼 반응 없음), 멈추면 화면에 이유를 보여 주고 다른 방식으로 넘어간다.
@@ -280,8 +305,9 @@ document.addEventListener("visibilitychange", () => {
 
 async function startStream(stream, ctx) {
   const audio = await openAudio(stream, ctx);
+  const recordOnly = recMode() === "record";
   rec = {
-    mode: "stream", stream, audio,
+    mode: "stream", stream, audio, recordOnly,
     id: null, ws: null,
     queue: [],        // 서버가 아직 받았다고 확인하지 않은 프레임 {start, end, data(Int16Array)}
     produced: 0,      // 지금까지 만든 샘플 수
@@ -292,11 +318,17 @@ async function startStream(stream, ctx) {
   audio.node.port.onmessage = e => onAudioFrame(audio.resample(e.data));
 
   setStatus("서버에 연결하는 중...");
-  await connect({ num_speakers: numSpeakers() }, true);
+  await connect(recordOnly ? { num_speakers: numSpeakers(), mode: "record" } : { num_speakers: numSpeakers() }, true);
   setRecordingUi(true);
   showActivity(true);
-  setStatus("녹음 중 · 실시간 변환");
-  renderLive();
+  if (recordOnly) {
+    setStatus("녹음 중 · 저전력 (받아쓰기는 멈춘 뒤에)");
+    transcriptEl.innerHTML = `<div class="empty-hint">저전력 모드예요. 녹음만 하고, 멈추면 한 번에 받아써요.</div>`;
+    summaryEl.innerHTML = `<div class="empty-hint">녹음이 끝나면 받아쓰고 정리해요.</div>`;
+  } else {
+    setStatus("녹음 중 · 실시간 변환");
+    renderLive();
+  }
   requestWakeLock();
 }
 
@@ -492,7 +524,7 @@ function lineHtml(speaker, html, pending) {
 }
 
 function renderLive() {
-  if (!rec) return;
+  if (!rec || rec.recordOnly) return;
   const atBottom = transcriptEl.getBoundingClientRect().bottom <= window.innerHeight + 80;
   let html = rec.lines.map(l => lineHtml(l.speaker, escapeHtml(l.text), false)).join("");
   const openText = rec.open.text ? escapeHtml(rec.open.text) : "";
@@ -560,6 +592,7 @@ const STATUS_LABEL = {
   recording: "녹음 중",
   transcribing: "텍스트 변환 중...",
   summarizing: "요약 중...",
+  queued: "다시 처리 대기 중",
   done: "완료",
   error: "처리 실패",
 };
@@ -734,14 +767,50 @@ function renderResult(data) {
   } else {
     summaryEl.innerHTML = `<div class="empty-hint">전사가 끝나면 자동으로 요약돼요.</div>`;
   }
+  if (data.status === "queued") {
+    summaryEl.innerHTML = `<div class="empty-hint">다시 처리 차례를 기다리는 중이에요. 실시간 받아쓰기 중인 녹음이 끝나면 시작해요.</div>` +
+      progressHtml({}) + openBtn("대화 내용 보기 (지금 결과)");
+  }
+  if ((data.status === "done" || data.status === "error") && data.id) {
+    // 지금 용어집·거르기로 처음부터 다시 받아쓰기. 덮어쓰기 전 결과는 하나 보관해 되돌릴 수 있다
+    summaryEl.insertAdjacentHTML("beforeend", `<div class="reproc-row">
+      <button class="btn btn-ghost reproc-btn">다시 처리</button>
+      ${data.prev ? `<button class="btn btn-ghost restore-btn">이전 결과로 되돌리기</button>` : ""}</div>`);
+    summaryEl.querySelector(".reproc-btn").addEventListener("click", () => reprocessRecording(data.id));
+    const rb = summaryEl.querySelector(".restore-btn");
+    if (rb) rb.addEventListener("click", () => restoreRecording(data.id));
+  }
   const ob = summaryEl.querySelector(".open-transcript");
   if (ob) ob.addEventListener("click", () => setResultView("transcript"));
 }
 
+async function reprocessRecording(id) {
+  if (!confirm("지금 용어집과 설정으로 처음부터 다시 받아쓸까요? 지금 결과는 하나 보관해서 되돌릴 수 있어요.")) return;
+  try {
+    await safeFetchJson(`/api/recordings/${id}/reprocess`, { method: "POST" }, 0);
+    setStatus("다시 처리 대기 중");
+    loadHistory();
+    pollRecording(id);
+  } catch (e) {
+    setStatus("다시 처리 요청 실패: " + e.message);
+  }
+}
+
+async function restoreRecording(id) {
+  if (!confirm("다시 처리하기 전 결과로 되돌릴까요?")) return;
+  try {
+    const data = await safeFetchJson(`/api/recordings/${id}/restore`, { method: "POST" }, 0);
+    setStatus("이전 결과로 되돌렸어요");
+    renderResult(data);
+    loadHistory();
+  } catch (e) {
+    setStatus("되돌리기 실패: " + e.message);
+  }
+}
 
 // 처리 중인 기록이 목록에 남아 있으면 끝날 때까지 목록을 스스로 다시 읽는다.
 // 결과 화면 폴링(pollRecording)은 다른 기록을 보러 가면 멈춰서, 그것만 믿으면 목록이 "텍스트 변환 중"에 머물렀다.
-const PENDING = new Set(["transcribing", "summarizing"]);  // recording은 비정상 종료로 남을 수 있어 넣지 않는다
+const PENDING = new Set(["transcribing", "summarizing", "queued"]);  // recording은 비정상 종료로 남을 수 있어 넣지 않는다
 let historyTimer = null;
 
 async function loadHistory() {

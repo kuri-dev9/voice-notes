@@ -137,8 +137,10 @@ class OnlineSpeakers:
 
 class StreamSession:
     def __init__(self, rec_id: str, pcm_path: Path, worker_url: str, num_speakers: int = 0,
-                 spk_sim: float = 0.0, glossary: str = "", terms: list[dict] | None = None):
+                 spk_sim: float = 0.0, glossary: str = "", terms: list[dict] | None = None, record_only: bool = False):
         self.glossary = glossary
+        # 저전력 모드: 오디오만 저장하고 받아쓰기·화자 판별은 전혀 하지 않는다 (멈춘 뒤 정밀 처리만)
+        self.record_only = record_only
         self.glossary_off_until = 0.0  # 용어집 힌트가 대화와 맞지 않아 잠시 끈 경우, 다시 써 볼 시각(초)
         self.id = rec_id
         self.pcm_path = pcm_path
@@ -486,6 +488,8 @@ class StreamSession:
     # ---------- 한 번의 갱신 ----------
     async def tick(self, force: bool = False) -> bool:
         """새 오디오를 반영한다. 화면에 보낼 변화가 있으면 True."""
+        if self.record_only:
+            return False
         if self.mode in ("utterance", "hybrid"):
             async with self.lock:
                 return await self._tick_utterance(force)
@@ -592,6 +596,10 @@ class StreamSession:
 
     async def finish(self) -> None:
         """남은 오디오를 모두 확정하고 마지막 발화의 화자를 정한다."""
+        if self.record_only:
+            self.pcm.close()
+            await self.http.aclose()
+            return
         self.last_tick_total = -10 ** 9
         await self.tick(force=True)
         async with self.lock:
