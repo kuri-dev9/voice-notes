@@ -99,8 +99,9 @@ usage() {
   up        워커 기동 -> 이미지 빌드 -> 컨테이너 기동 -> cloudflared 터널 시작 (전체 스택)
             --local 을 붙이면 터널 없이 로컬(http://localhost:포트)에서만 띄운다
   down      터널 종료 + 컨테이너 정지 + 워커 종료 (데이터 볼륨은 유지)
-  restart   설정(.env) 변경 반영 후 재기동 (컨테이너 재생성)
-  rebuild   소스 변경 반영 후 재빌드 + 재기동
+  restart   설정(.env) 변경 반영 후 재기동 (컨테이너 재생성) + 터널 확인 + 접속 URL 출력
+  rebuild   소스 변경 반영 후 재빌드 + 재기동 + 터널 확인 + 접속 URL 출력
+            둘 다 --local 을 붙이면 터널은 건드리지 않는다. 터널이 이미 떠 있으면 주소를 그대로 유지한다
   status    워커 + 컨테이너 + 터널 상태
   logs      voice-notes 로그 팔로우
   health    워커/웹 /health 확인 (로컬)
@@ -121,6 +122,29 @@ start_tunnel() {
   fi
   echo "--- 접속 URL (PC/폰 공용, HTTPS) ---"
   echo "$url"
+}
+
+tunnel_running() {
+  [ -f "$TUNNEL_PID_FILE" ] && kill -0 "$(cat "$TUNNEL_PID_FILE")" 2>/dev/null
+}
+
+# 터널이 떠 있으면 그대로 두고(주소 유지), 꺼져 있으면 새로 띄운다.
+ensure_tunnel() {
+  if tunnel_running; then
+    echo "--- 접속 URL (PC/폰 공용, HTTPS, 기존 터널 유지) ---"
+    grep -o 'https://[a-zA-Z0-9.-]*\.trycloudflare\.com' "$TUNNEL_LOG" 2>/dev/null | head -1
+  else
+    echo "cloudflared 터널 시작..."
+    start_tunnel
+  fi
+}
+
+# restart/rebuild 뒤 접속 주소를 보여 준다. --local이면 터널은 건드리지 않는다.
+after_restart() {
+  echo "로컬 접속: http://localhost:${PORT}"
+  if [ "${1:-}" != "--local" ]; then
+    ensure_tunnel
+  fi
 }
 
 stop_tunnel() {
@@ -153,10 +177,12 @@ case "${1:-}" in
     ;;
   restart)
     docker compose up -d --force-recreate voice-notes
+    after_restart "${2:-}"
     ;;
   rebuild)
     docker compose build voice-notes
     docker compose up -d --force-recreate voice-notes
+    after_restart "${2:-}"
     ;;
   status)
     echo "--- 워커 상태 ---"
@@ -168,7 +194,7 @@ case "${1:-}" in
     echo "--- 컨테이너 상태 ---"
     docker compose ps
     echo "--- 터널 상태 ---"
-    if [ -f "$TUNNEL_PID_FILE" ] && kill -0 "$(cat "$TUNNEL_PID_FILE")" 2>/dev/null; then
+    if tunnel_running; then
       url=$(grep -o 'https://[a-zA-Z0-9.-]*\.trycloudflare\.com' "$TUNNEL_LOG" 2>/dev/null | head -1)
       echo "실행 중 (${url:-주소 확인 중})"
     else
