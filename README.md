@@ -35,6 +35,12 @@ PC와 폰 브라우저 양쪽에서 쓸 수 있도록 반응형으로 만들어�
 - **저전력 모드(녹음만)**: 녹음 방식에서 "저전력"을 고르면 녹음하는 동안 받아쓰기·화자 판별을 전혀 하지 않고 오디오만
   서버에 저장합니다. 화면에는 녹음 중 표시, 경과 시간, 음량 막대, 서버에 저장된 위치만 보이고, 멈추면 한 번에 받아씁니다.
   밖에서 오래 녹음할 때 씁니다(끊겨도 실시간 모드처럼 이어 보냄). 폰은 화면을 켜 둬야 합니다.
+- **끊김 대비**: 안드로이드 브라우저는 화면이 꺼지면 마이크 소리를 0으로 막고, 오래 꺼 두면 탭을 정리한다(웹으로는 피할 수 없음).
+  소리가 정확히 0으로 들어온 구간은 화면이 다시 켜질 때 알려 주고 결과에도 표시한다. 페이지가 처음부터 다시 열리면
+  서버가 기다리는 동안(실시간 2분, 저전력 10분) "이어서 녹음"으로 같은 녹음에 이어 붙이거나 "여기서 마무리"할 수 있다.
+  마이크 권한 응답이 10초 넘게 없으면 다시 누를 수 있게 안내하고, 늦게라도 허락되면 저절로 시작한다.
+- **휴대폰 진단 기록**: 녹음 시작 단계·화면 꺼짐·마이크 상태를 `data/client_log.jsonl`에 남긴다(UA 외 개인정보 없음).
+  `tail -f data/client_log.jsonl`로 휴대폰에서 어디서 멈추는지 볼 수 있다.
 - **다시 처리**: 끝난 녹음을 지금 용어집·설정으로 처음부터 다시 받아씁니다. 직전 결과 1개를 보관해 되돌릴 수 있고,
   실시간 받아쓰기 중인 녹음이 있으면 끝날 때까지 기다렸다가 시작합니다.
 - **탭**: "녹음·요약"과 "번역(준비 중)". 번역은 아직 자리만 있습니다.
@@ -145,6 +151,8 @@ cp .env.example .env
 | `WORKER_PRECISE_VAD_THRESHOLD` | 정밀 처리 말소리 판정 기준 (Silero, 낮을수록 작은 말소리도 받아쓰지만 느려짐) | `0.3` |
 | `WORKER_LIVE_NO_FALLBACK` | 실시간은 temperature fallback 없이 한 번만 받아쓰기 (`0`이면 fallback 켬) | `1` |
 | `STREAM_VAD_SKIP` | 실시간 받아쓰기 전에 말소리를 확인해 없으면 건너뛰기 (`0`이면 끔, compose) | `1` |
+| `STREAM_RESUME_SEC` | 실시간 녹음이 끊긴 뒤 이어 붙이기를 기다리는 시간(초) | `120` |
+| `STREAM_RECORD_RESUME_SEC` | 저전력 녹음이 끊긴 뒤 기다리는 시간(초) | `600` |
 | `WORKER_VAD_NOISE` | 거르기용 VAD가 소리를 키울 때 잡음 바닥 상한 (작을수록 잡음을 말소리로 덜 봄) | `0.02` |
 | `WORKER_HF_HOME` | 워커 모델 캐시 위치 (비우면 `~/.cache/huggingface`) | (없음) |
 
@@ -236,4 +244,6 @@ voice-notes/
 | `GET /api/recordings/{id}/translation` | (준비 중) 번역 결과. 지금은 501 |
 | `GET /api/glossary`, `POST /api/glossary/terms`, `DELETE /api/glossary/terms/{term}` | 용어집 보기·추가·삭제 |
 | `POST /api/recordings/{id}/glossary` | 이 녹음으로 용어집 AI 갱신 다시 돌리기 (API 키 필요) |
-| `WS /ws/stream` | 실시간 녹음. 브라우저→서버: int16 PCM(16kHz 모노) 바이너리, `{"type":"stop"}` / 서버→브라우저: `session`, `ack`, `update`(확정 줄·임시 텍스트), `final`, `state`(받아쓰는 중/조용함). 재연결: `?resume=<id>`, 저전력: `?mode=record` |
+| `GET /api/stream/{id}` | 실시간·저전력 녹음이 끊긴 뒤 서버가 아직 기다리는지 (이어서 녹음용) |
+| `POST /api/client-log` | 브라우저 진단 기록 `{page, events:[{ev, t, ...}]}` → `data/client_log.jsonl` |
+| `WS /ws/stream` | 실시간 녹음. 브라우저→서버: int16 PCM(16kHz 모노) 바이너리, `{"type":"stop"}` / 서버→브라우저: `session`, `ack`, `update`(확정 줄·임시 텍스트), `final`, `state`(받아쓰는 중/조용함). 재연결: `?resume=<id>` (페이지를 다시 불러왔으면 `&reload=1`), 저전력: `?mode=record` |
