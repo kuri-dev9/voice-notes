@@ -114,13 +114,55 @@ def fix_terms(result: dict) -> dict:
     return result
 
 
-def format_transcript(result: dict) -> str:
-    # 화자가 2명 이상으로 구분됐을 때만 [화자 N] 라벨을 붙인다.
+def speaker_label(n: int, names: dict | None) -> str:
+    return (names or {}).get(str(n)) or f"화자 {n}"
+
+
+def format_transcript(result: dict, names: dict | None = None) -> str:
+    # 화자가 2명 이상으로 구분됐거나 이름을 붙였을 때만 [화자 N]/[이름] 라벨을 붙인다.
+    # 이름이 들어간 이 글이 요약에도 그대로 들어가서, 요약이 이름으로 적힌다
     lines = result.get("lines") or []
-    if result.get("speakers", 0) >= 2:
-        return "\n".join(f"[화자 {ln['speaker']}] {ln['text']}" for ln in lines)
+    if lines and (result.get("speakers", 0) >= 2 or names):
+        return "\n".join(f"[{speaker_label(ln['speaker'], names)}] {ln['text']}" for ln in lines)
     return result.get("text", "").strip()
 
+
+def name_anchors(entry: dict, lines: list[dict]) -> dict:
+    """이름별 기준 구간 {이름: [[시작, 끝], ...]}. 이름을 붙이거나 줄 화자를 바꿀 때의 그 화자 줄 시각을 기억해 두고,
+    화자 번호가 바뀔 때마다 이 구간으로 다시 찾는다 (2명으로 합쳤다 다시 나눠도 이름이 돌아오게)."""
+    anchors = dict(entry.get("speaker_anchors") or {})
+    for n, name in (entry.get("speaker_names") or {}).items():
+        if name not in anchors:  # 기준 구간이 없는 이름(이전 방식)은 지금 줄로 만든다
+            anchors[name] = [[ln["start"], ln["end"]] for ln in lines if str(ln["speaker"]) == n]
+    return anchors
+
+
+def refresh_anchors(names: dict, anchors: dict, lines: list[dict]) -> dict:
+    """지금 화면에 붙어 있는 이름은 지금 줄 시각으로 기준 구간을 새로 잡는다 (붙지 못한 이름의 기준은 그대로 둔다)"""
+    out = dict(anchors)
+    for n, name in names.items():
+        out[name] = [[ln["start"], ln["end"]] for ln in lines if str(ln["speaker"]) == n]
+    return {k: v for k, v in out.items() if v}
+
+
+def remap_names(anchors: dict, new_lines: list[dict]) -> tuple[dict, list[str]]:
+    """화자 번호가 바뀌었을 때(화자 수 맞추기, 다시 처리) 이름을 기준 구간과 시간이 가장 많이 겹치는 새 화자에게 붙인다.
+    기준 구간의 절반 이상이 한 새 화자와 겹칠 때만 붙이고, 아니면 이번에는 붙이지 않는다
+    (엉뚱한 사람에게 이름이 붙는 것보다 낫다. 기준 구간은 남겨 둬서 다시 나누면 돌아온다). (새 이름표, 못 붙인 이름)"""
+    def spans(n):
+        return [(ln["start"], ln["end"]) for ln in new_lines if ln["speaker"] == n]
+    scores = []
+    for name, mine in anchors.items():
+        total = sum(b - a for a, b in mine) or 1e-9
+        for new in {ln["speaker"] for ln in new_lines}:
+            ov = sum(max(0.0, min(b, d) - max(a, c)) for a, b in mine for c, d in spans(new))
+            scores.append((ov / total, name, new))
+    out, used = {}, set()
+    for sc, name, new in sorted(scores, reverse=True):
+        if sc >= 0.5 and name not in used and str(new) not in out:
+            out[str(new)] = name
+            used.add(name)
+    return out, [n for n in anchors if n not in used]
 
 def read_meta() -> list[dict]:
     if not META_FILE.exists():
@@ -237,6 +279,9 @@ def get_recording(rec_id: str):
         try:
             res = json.loads(json_path.read_text(encoding="utf-8"))
             entry["glossary_fix"] = res.get("glossary_fix")
+            # 줄 단위 화면(이름 붙이기·줄 화자 바꾸기)용. 글자와 시각만 보낸다
+            entry["lines"] = [{"speaker": ln["speaker"], "start": ln["start"], "end": ln["end"], "text": ln["text"],
+                               **({"edited": True} if ln.get("edited") else {})} for ln in res.get("lines") or []]
         except ValueError:
             pass
     if entry.get("status") == "transcribing":
@@ -262,7 +307,15 @@ def process_recording(rec_id: str, audio_path: Path, attempt: int = 1) -> None:
         started = time.perf_counter()
         result = call_worker(audio_path, language="ko", diarize=True, initial_prompt=glossary(),
                              num_speakers=entry.get("num_speakers") or 0, job=rec_id)
-        transcript = format_transcript(fix_terms(result))
+        fix_terms(result)
+        names = entry.get("speaker_names") or {}
+        old_json = TRANSCRIPTS_DIR / f"{rec_id}.json"
+        if (names or entry.get("speaker_anchors")) and old_json.exists():
+            # 다시 처리: 화자 번호가 새로 매겨지므로 이름을 기준 구간과 시간이 겹치는 새 화자에게 붙인다
+            anchors = name_anchors(entry, json.loads(old_json.read_text(encoding="utf-8")).get("lines") or [])
+            names, dropped = remap_names(anchors, result.get("lines") or [])
+            entry.update(speaker_names=names or None, names_dropped=dropped or None, speaker_anchors=anchors or None)
+        transcript = format_transcript(result, names)
 
         (TRANSCRIPTS_DIR / f"{rec_id}.txt").write_text(transcript, encoding="utf-8")
         # 구간별 시간/단어/화자까지 담은 원본 결과. 나중에 다시 포맷하거나 검증할 때 쓴다.
@@ -503,7 +556,7 @@ def transcribe_partial(
 
 # ---------- 다시 처리 / 되돌리기 ----------
 # 끝난 녹음을 지금 용어집·거르기·VAD 건너뛰기로 처음부터 다시 받아쓴다. 덮어쓰기 전 결과를 직전 1개 보관한다.
-RESULT_FIELDS = ("speakers", "voices", "timing", "processed_at", "glossary_update", "summary_info", "summary_error")
+RESULT_FIELDS = ("speakers", "voices", "timing", "processed_at", "glossary_update", "summary_info", "summary_error", "speaker_names", "speaker_anchors")
 
 
 def _result_files(rec_id: str, suffix: str = "") -> list[tuple[Path, Path]]:
@@ -604,19 +657,114 @@ def set_speakers(rec_id: str, background_tasks: BackgroundTasks, num_speakers: i
     except requests.ConnectionError as e:
         raise HTTPException(503, "추론 워커에 연결할 수 없어요. ./vn.sh worker start 로 워커를 켜주세요.") from e
     res.raise_for_status()
-    result.update(res.json())  # lines를 words로 다시 만들었으므로 용어 고치기도 다시 한다
+    old_lines = result.get("lines") or []
+    result.update(res.json())  # lines를 words로 다시 만들었으므로 용어 고치기도 다시 한다 (줄마다 바꾼 화자도 초기화)
+    anchors = name_anchors(entry, old_lines)
+    names, dropped = remap_names(anchors, result["lines"])
 
-    transcript = format_transcript(fix_terms(result))
+    transcript = format_transcript(fix_terms(result), names)
     (TRANSCRIPTS_DIR / f"{rec_id}.txt").write_text(transcript, encoding="utf-8")
     json_path.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
     # 화자 번호가 바뀌었으니 요약도 다시 만든다 (요약을 끈 설정이면 그대로)
     resum = summary.backend() is not None and bool(transcript)
     entry = {**entry, "speakers": result["speakers"], "num_speakers": num_speakers or None,
+             "speaker_names": names or None, "names_dropped": dropped or None, "speaker_anchors": anchors or None,
              "status": "summarizing" if resum else "done"}
     upsert_meta(entry)
     if resum:
         background_tasks.add_task(resummarize, rec_id, transcript)
     return get_recording(rec_id)
+
+
+def _load_result(rec_id: str) -> tuple[dict, dict, Path]:
+    entry = get_meta(rec_id)
+    if entry is None:
+        raise HTTPException(404, "not found")
+    if entry.get("status") != "done":
+        raise HTTPException(409, "처리가 끝난 녹음만 바꿀 수 있어요")
+    json_path = TRANSCRIPTS_DIR / f"{rec_id}.json"
+    if not json_path.exists():
+        raise HTTPException(409, "줄 정보가 없는 예전 기록이에요. 다시 처리하면 바꿀 수 있어요")
+    return entry, json.loads(json_path.read_text(encoding="utf-8")), json_path
+
+
+@app.post("/api/recordings/{rec_id}/speaker-name")
+def set_speaker_name(rec_id: str, speaker: int = Form(...), name: str = Form("")):
+    """화자 번호에 이름을 붙인다 (빈 이름이면 지움). 녹음별로 meta.speaker_names에 저장하고 전사 글에도 반영한다"""
+    entry, result, _ = _load_result(rec_id)
+    name = " ".join(name.split())[:30]
+    if any(c in name for c in "[]\n"):
+        raise HTTPException(400, "이름에 [ ] 는 쓸 수 없어요")
+    lines = result.get("lines") or []
+    names = dict(entry.get("speaker_names") or {})
+    anchors = name_anchors(entry, lines)
+    if name and any(v == name and k != str(speaker) for k, v in names.items()):
+        raise HTTPException(409, f"'{name}'은(는) 이미 다른 화자 이름이에요. 같은 사람이면 줄의 화자를 바꿔 합쳐 주세요")
+    old = names.pop(str(speaker), None)
+    anchors.pop(old, None)  # 이름을 바꾸거나 지우면 예전 이름의 기준 구간도 버린다
+    if name:
+        names[str(speaker)] = name
+    anchors = refresh_anchors(names, anchors, lines)
+    (TRANSCRIPTS_DIR / f"{rec_id}.txt").write_text(format_transcript(result, names), encoding="utf-8")
+    upsert_meta({**entry, "speaker_names": names or None, "speaker_anchors": anchors or None,
+                 "names_dropped": [n for n in anchors if n not in names.values()] or None})
+    return get_recording(rec_id)
+
+
+@app.post("/api/recordings/{rec_id}/lines/{idx}/speaker")
+def set_line_speaker(rec_id: str, idx: int, speaker: int = Form(...)):
+    """줄 하나의 화자를 바꾼다 (speaker 0이면 새 화자). 화자 수 맞추기나 다시 처리를 하면 줄별 변경은 초기화된다"""
+    entry, result, json_path = _load_result(rec_id)
+    lines = result.get("lines") or []
+    if not 0 <= idx < len(lines):
+        raise HTTPException(404, "그런 줄이 없어요")
+    nums = {ln["speaker"] for ln in lines}
+    if speaker <= 0:
+        speaker = max(nums) + 1
+    lines[idx]["speaker"] = speaker
+    lines[idx]["edited"] = True
+    result["speakers"] = len({ln["speaker"] for ln in lines})
+    names = {k: v for k, v in (entry.get("speaker_names") or {}).items() if int(k) in {ln["speaker"] for ln in lines}}
+    anchors = refresh_anchors(names, name_anchors(entry, lines), lines)  # 옮긴 줄이 이름의 기준 구간에도 반영된다
+    json_path.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+    (TRANSCRIPTS_DIR / f"{rec_id}.txt").write_text(format_transcript(result, names), encoding="utf-8")
+    upsert_meta({**entry, "speakers": result["speakers"], "speaker_names": names or None, "speaker_anchors": anchors or None})
+    return get_recording(rec_id)
+
+
+def _fmt_ts(sec: float) -> str:
+    sec = int(sec or 0)
+    return f"{sec // 3600}:{sec % 3600 // 60:02d}:{sec % 60:02d}" if sec >= 3600 else f"{sec // 60}:{sec % 60:02d}"
+
+
+@app.get("/api/recordings/{rec_id}/export")
+def export_recording(rec_id: str, fmt: str = "md"):
+    """내보내기. md: 제목(날짜)·요약·대화(이름, 시각) / txt: 대화만. 휴대폰에서도 내려받게 첨부 파일로 보낸다"""
+    from urllib.parse import quote
+    from fastapi.responses import Response
+    data = get_recording(rec_id)
+    names = data.get("speaker_names") or {}
+    json_path = TRANSCRIPTS_DIR / f"{rec_id}.json"
+    lines = (json.loads(json_path.read_text(encoding="utf-8")).get("lines") or []) if json_path.exists() else []
+    when = data["created_at"][:16].replace("T", " ")
+    if lines:
+        convo = [(f"[{_fmt_ts(ln['start'])}] ", speaker_label(ln["speaker"], names), ln["text"]) for ln in lines]
+    else:
+        convo = [("", "", data.get("transcript") or "")]
+    if fmt == "txt":
+        body = "\n".join(f"{ts}{who}: {text}" if who else text for ts, who, text in convo) + "\n"
+        media = "text/plain; charset=utf-8"
+    else:
+        summ = (data.get("summary") or "요약이 없어요.").strip()
+        summ = "\n".join("#" + l if l.startswith("#") else l for l in summ.splitlines())  # 요약의 ## → ###
+        title = f"# 녹음 {when}" + (f" · {data['filename']}" if data.get("filename") else "")
+        convo_md = "\n\n".join(f"**{who}** `{ts.strip()[1:-1]}`  \n{text}" if who else text for ts, who, text in convo)
+        body = f"{title}\n\n## 요약\n\n{summ}\n\n## 대화\n\n{convo_md}\n"
+        media = "text/markdown; charset=utf-8"
+        fmt = "md"
+    fname = f"음성노트_{data['created_at'][:16].replace('-', '').replace('T', '_').replace(':', '')}.{fmt}"
+    return Response(body, media_type=media, headers={
+        "Content-Disposition": f"attachment; filename=\"voice-note.{fmt}\"; filename*=UTF-8''{quote(fname)}"})
 
 
 @app.get("/api/recordings/{rec_id}/translation")

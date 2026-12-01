@@ -952,6 +952,54 @@ function glossaryFixHtml(data) {
   return `<details class="gl-fixed"><summary>이번 녹음에서 고친 용어 ${fx.length}곳</summary><ul>${rows}</ul></details>`;
 }
 
+// 끝난 녹음의 대화 줄: 이름(누르면 이름 붙이기)과 아바타(누르면 이 줄의 화자 바꾸기)
+const fmtClock = sec => fmtTime(sec || 0);
+function renderLines(data) {
+  const names = data.speaker_names || {};
+  const label = n => names[n] || `화자 ${n}`;
+  const nums = [...new Set(data.lines.map(l => l.speaker))].sort((a, b) => a - b);
+  const fixes = data.glossary_fix || [];
+  const dropped = (data.names_dropped || []).length
+    ? `<div class="muted-note">지금 나눈 화자에는 붙이지 못한 이름: ${data.names_dropped.map(escapeHtml).join(", ")}. 그 사람의 말이 여러 화자로 나뉘었거나 다른 사람과 합쳐졌어요. 화자 수를 바꾸면 다시 붙을 수 있고, 직접 붙여도 돼요.</div>` : "";
+  return dropped + `<div class="lines-hint">이름을 누르면 이름을 붙이고, 동그라미를 누르면 그 줄의 화자를 바꿔요.</div>` +
+    data.lines.map((l, i) => {
+      const color = speakerColorByNum(l.speaker);
+      const opts = nums.map(n => `<option value="${n}"${n === l.speaker ? " selected" : ""}>${escapeHtml(label(n))}</option>`).join("") +
+        `<option value="0">+ 새 화자</option>`;
+      return `<div class="transcript-line" data-i="${i}">
+        <label class="avatar avatar-btn" style="background:${color}" title="이 줄의 화자 바꾸기">${escapeHtml(names[l.speaker] ? names[l.speaker][0] : String(l.speaker))}
+          <select class="line-spk" data-i="${i}" aria-label="이 줄의 화자">${opts}</select></label>
+        <div><div class="name"><button class="name-btn" data-spk="${l.speaker}" style="color:${color}" title="이름 붙이기">${escapeHtml(label(l.speaker))}</button>
+          <span class="line-time">${fmtClock(l.start)}${l.edited ? " · 바꿈" : ""}</span></div>
+          <div class="text">${markFixed(escapeHtml(l.text), fixes.filter(f => f.line === i))}</div></div>
+      </div>`;
+    }).join("");
+}
+
+function bindLines(data) {
+  transcriptEl.querySelectorAll(".name-btn").forEach(b => b.addEventListener("click", async () => {
+    const n = b.dataset.spk;
+    const cur = (data.speaker_names || {})[n] || "";
+    const name = prompt(`화자 ${n}의 이름 (비우면 지워요). 이 녹음의 화자 ${n} 줄 모두에 붙어요.`, cur);
+    if (name === null || name.trim() === cur) return;
+    const form = new FormData();
+    form.append("speaker", n);
+    form.append("name", name.trim());
+    try {
+      renderResult(await safeFetchJson(`/api/recordings/${data.id}/speaker-name`, { method: "POST", body: form }, 0));
+      setStatus("이름을 붙였어요. 요약에도 넣으려면 '요약 다시 만들기'를 눌러 주세요.");
+    } catch (e) { setStatus("이름 붙이기 실패: " + e.message); }
+  }));
+  transcriptEl.querySelectorAll(".line-spk").forEach(sel => sel.addEventListener("change", async () => {
+    const form = new FormData();
+    form.append("speaker", sel.value);
+    try {
+      renderResult(await safeFetchJson(`/api/recordings/${data.id}/lines/${sel.dataset.i}/speaker`, { method: "POST", body: form }, 0));
+      setStatus("이 줄의 화자를 바꿨어요. 요약에도 반영하려면 '요약 다시 만들기'를 눌러 주세요.");
+    } catch (e) { setStatus("화자 바꾸기 실패: " + e.message); }
+  }));
+}
+
 function glossaryAddedHtml(data) {
   const g = data.glossary_update;
   if (!g || g.status !== "ok" || !(g.added || []).length) return "";
@@ -973,7 +1021,8 @@ function renderSpeakerPicker(data) {
   resultSpkSelect.disabled = false;
   resultSpkSelect.dataset.id = data.id;
   resultSpkEl.querySelector(".result-spk-hint").textContent =
-    `지금 ${data.speakers || 1}명 · 찾은 목소리 ${data.voices}개`;
+    `지금 ${data.speakers || 1}명 · 찾은 목소리 ${data.voices}개` +
+    ((data.lines || []).some(l => l.edited) ? " · 바꾸면 줄마다 바꾼 화자는 처음으로 돌아가요 (이름은 겹치는 화자로 옮겨요)" : "");
   resultSpkEl.style.display = "";
 }
 
@@ -1003,7 +1052,8 @@ function renderResult(data) {
   renderSpeakerPicker(data);
   const refining = data.live && (data.status === "transcribing" || data.status === "summarizing");
   if (data.transcript) {
-    transcriptEl.innerHTML = renderTranscript(data.transcript, data.status === "done" ? data.glossary_fix : null) +
+    transcriptEl.innerHTML = (data.status === "done" && (data.lines || []).length ? renderLines(data)
+      : renderTranscript(data.transcript, data.status === "done" ? data.glossary_fix : null)) +
       (refining && data.status === "transcribing"
         ? `<div class="refine-hint">실시간 결과예요. 전체를 다시 들으며 더 정확하게 다듬는 중이에요.</div>${progressHtml(data)}` : "");
   } else if (data.status === "recording") {
@@ -1056,6 +1106,8 @@ function renderResult(data) {
     summaryEl.insertAdjacentHTML("beforeend", `<div class="reproc-row">
       ${data.status === "done" && data.transcript ? `<button class="btn btn-ghost resum-btn">요약 다시 만들기</button>` : ""}
       <button class="btn btn-ghost reproc-btn">다시 처리</button>
+      ${data.status === "done" && data.transcript ? `<a class="btn btn-ghost" href="/api/recordings/${data.id}/export?fmt=md" download>내보내기 .md</a>
+      <a class="btn btn-ghost" href="/api/recordings/${data.id}/export?fmt=txt" download>.txt</a>` : ""}
       ${data.prev ? `<button class="btn btn-ghost restore-btn">이전 결과로 되돌리기</button>` : ""}</div>`);
     summaryEl.querySelector(".reproc-btn").addEventListener("click", () => reprocessRecording(data.id));
     const sb = summaryEl.querySelector(".resum-btn");
@@ -1064,6 +1116,7 @@ function renderResult(data) {
     if (rb) rb.addEventListener("click", () => restoreRecording(data.id));
   }
   if (mutedNote) summaryEl.insertAdjacentHTML("afterbegin", mutedNote);
+  if (data.status === "done" && (data.lines || []).length) bindLines(data);
   const ob = summaryEl.querySelector(".open-transcript");
   if (ob) ob.addEventListener("click", () => setResultView("transcript"));
 }
