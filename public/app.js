@@ -648,17 +648,58 @@ const glForm = document.querySelector(".gl-form");
 
 const GL_STATUS = { ok: "갱신", skipped: "건너뜀", error: "실패" };
 
+let glOpen = null;  // 표기를 펼쳐 본 용어
+
+function renderMapping(g) {
+  const box = document.querySelector(".gl-map");
+  const t = g.terms.find(x => x.term === glOpen);
+  box.hidden = !t;
+  if (!t) return;
+  const auto = t.auto_forms || [];
+  const chip = (f, del) => `<span class="gl-form-chip${del ? "" : " auto"}">${escapeHtml(f)}${del ? `<button data-form="${escapeHtml(f)}" title="이 표기 지우기">×</button>` : ""}</span>`;
+  box.innerHTML = `
+    <div class="gl-map-head">${escapeHtml([...auto, ...t.misheard_as].join(", ") || "(표기 없음)")} → <b>${escapeHtml(t.term)}</b></div>
+    <div class="gl-map-row"><span class="gl-map-label">자동 표기</span>${auto.map(f => chip(f, false)).join("") || `<span class="gl-map-none">없음 (약어·발음 표에 없는 용어)</span>`}</div>
+    <div class="gl-map-row"><span class="gl-map-label">저장된 표기</span>${t.misheard_as.map(f => chip(f, true)).join("") || `<span class="gl-map-none">없음</span>`}</div>
+    <form class="gl-map-form"><input name="form" placeholder="이렇게 잘못 받아써요 (예: 핸도버)" autocomplete="off" maxlength="40"><button class="btn btn-ghost" type="submit">표기 추가</button></form>
+    <div class="gl-map-note">${g.fix_enabled ? "정밀 처리 뒤 이 표기들을 용어로 바꿔요. 이미 끝난 녹음은 '다시 처리'를 눌러야 바뀌어요." : "용어 고치기가 꺼져 있어요 (GLOSSARY_FIX=0)."} 한글이 들어간 표기만 바꾸는 데 써요.</div>`;
+  const path = `/api/glossary/terms/${encodeURIComponent(t.term)}/misheard`;
+  box.querySelectorAll("button[data-form]").forEach(b => b.addEventListener("click", async () => {
+    renderGlossary(await safeFetchJson(`${path}/${encodeURIComponent(b.dataset.form)}`, { method: "DELETE" }, 0));
+  }));
+  box.querySelector(".gl-map-form").addEventListener("submit", async e => {
+    e.preventDefault();
+    const v = e.target.form.value.trim();
+    if (!v) return;
+    const form = new FormData();
+    form.append("text", v);
+    try {
+      renderGlossary(await safeFetchJson(path, { method: "POST", body: form }, 0));
+    } catch (err) {
+      setStatus("표기 추가 실패: " + err.message);
+    }
+  });
+}
+
 function renderGlossary(g) {
   const inPrompt = new Set(g.prompt.split(", ").filter(Boolean));
   glCountEl.textContent = `· 힌트 ${inPrompt.size}개 / 전체 ${g.terms.length}개`;
   glChipsEl.innerHTML = g.terms.map(t => {
     const cls = ["gl-chip", t.source === "manual" ? "manual" : t.source === "ai" ? "ai" : "", inPrompt.has(t.term) ? "" : "out"].join(" ");
     const tip = [`${t.count}회 등장`, t.misheard_as.length ? `잘못 받아쓴 표기: ${t.misheard_as.join(", ")}` : ""].filter(Boolean).join(" · ");
-    return `<span class="${cls}" title="${escapeHtml(tip)}">${escapeHtml(t.term)}<button data-term="${escapeHtml(t.term)}" title="삭제">×</button></span>`;
+    const n = (t.auto_forms || []).length + t.misheard_as.length;
+    return `<span class="${cls}${t.term === glOpen ? " open" : ""}" title="${escapeHtml(tip)}"><span class="gl-term" data-open="${escapeHtml(t.term)}">${escapeHtml(t.term)}${n ? `<small> ${n}</small>` : ""}</span><button data-term="${escapeHtml(t.term)}" title="삭제">×</button></span>`;
   }).join("") || `<div class="empty-hint">아직 용어가 없어요.</div>`;
   glChipsEl.querySelectorAll("button[data-term]").forEach(b => b.addEventListener("click", async () => {
+    if (!confirm(`용어집에서 "${b.dataset.term}"을(를) 지울까요?`)) return;
     renderGlossary(await safeFetchJson(`/api/glossary/terms/${encodeURIComponent(b.dataset.term)}`, { method: "DELETE" }));
   }));
+  // 칩을 누르면 이 용어로 바꾸는 표기를 보여 준다: 자동 표기(알파벳 이름·발음 표)와 저장된 표기(misheard_as, 직접 추가·지우기)
+  glChipsEl.querySelectorAll("[data-open]").forEach(el => el.addEventListener("click", () => {
+    glOpen = glOpen === el.dataset.open ? null : el.dataset.open;
+    renderGlossary(g);
+  }));
+  renderMapping(g);
   const hist = g.history.slice(0, 5).map(h => {
     const what = h.status === "ok"
       ? [h.added.length ? `추가 ${h.added.join(", ")}` : "", h.confirmed.length ? `확인 ${h.confirmed.length}개` : ""].filter(Boolean).join(" · ") || "변화 없음"
@@ -868,22 +909,47 @@ function speakerColor(name) {
   return SPEAKER_COLORS[idx];
 }
 
-function renderTranscript(text) {
+// 용어 고치기가 바꾼 단어를 글 안에서 살짝 표시한다. fixes: [{line, from, to}] (line은 결과 줄 번호, 없으면 전체 글)
+function markFixed(html, fixes) {
+  if (!fixes.length) return html;
+  // 긴 용어부터 한 번에 찾는다 ("VoLTE" 안의 "LTE"를 따로 감싸지 않게)
+  const from = new Map();
+  fixes.forEach(f => from.has(escapeHtml(f.to)) || from.set(escapeHtml(f.to), f.from));
+  const re = new RegExp([...from.keys()].sort((a, b) => b.length - a.length)
+    .map(t => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g");
+  return html.replace(re, m => `<mark class="fixed" title="원래 받아쓴 표기: ${escapeHtml(from.get(m)).replace(/"/g, "&quot;")}">${m}</mark>`);
+}
+
+function renderTranscript(text, fixes) {
   const lines = text.split("\n").filter(l => l.trim());
+  const fixesOf = i => (fixes || []).filter(f => f.line === i);
   const speakerLine = /^\[(.+?)\]\s*(.*)$/;
   const matched = lines.map(l => l.match(speakerLine));
   if (lines.length && matched.every(Boolean)) {
-    return matched.map(m => {
+    return matched.map((m, i) => {
       const [, speaker, body] = m;
       const color = speakerColor(speaker);
       const initial = speaker.replace(/[^0-9]/g, "") || speaker[0];
       return `<div class="transcript-line">
         <div class="avatar" style="background:${color}">${escapeHtml(initial)}</div>
-        <div><div class="name" style="color:${color}">${escapeHtml(speaker)}</div><div class="text">${escapeHtml(body)}</div></div>
+        <div><div class="name" style="color:${color}">${escapeHtml(speaker)}</div><div class="text">${markFixed(escapeHtml(body), fixesOf(i))}</div></div>
       </div>`;
     }).join("");
   }
-  return `<div class="transcript-line"><div class="text">${escapeHtml(text)}</div></div>`;
+  return `<div class="transcript-line"><div class="text">${markFixed(escapeHtml(text), fixes || [])}</div></div>`;
+}
+
+// "이번 녹음에서 고친 용어 N곳": 펼치면 원래 표기 → 바꾼 표기 (같은 것은 묶어서 횟수)
+function glossaryFixHtml(data) {
+  const fx = data.glossary_fix || [];
+  if (!fx.length) return "";
+  const groups = new Map();
+  fx.forEach(f => { const k = `${f.from}\u0000${f.to}`; groups.set(k, (groups.get(k) || 0) + 1); });
+  const rows = [...groups].sort((a, b) => b[1] - a[1]).map(([k, n]) => {
+    const [from, to] = k.split("\u0000");
+    return `<li>${escapeHtml(from)} → <b>${escapeHtml(to)}</b>${n > 1 ? ` <span class="muted">${n}번</span>` : ""}</li>`;
+  }).join("");
+  return `<details class="gl-fixed"><summary>이번 녹음에서 고친 용어 ${fx.length}곳</summary><ul>${rows}</ul></details>`;
 }
 
 function glossaryAddedHtml(data) {
@@ -937,7 +1003,7 @@ function renderResult(data) {
   renderSpeakerPicker(data);
   const refining = data.live && (data.status === "transcribing" || data.status === "summarizing");
   if (data.transcript) {
-    transcriptEl.innerHTML = renderTranscript(data.transcript) +
+    transcriptEl.innerHTML = renderTranscript(data.transcript, data.status === "done" ? data.glossary_fix : null) +
       (refining && data.status === "transcribing"
         ? `<div class="refine-hint">실시간 결과예요. 전체를 다시 들으며 더 정확하게 다듬는 중이에요.</div>${progressHtml(data)}` : "");
   } else if (data.status === "recording") {
@@ -962,7 +1028,7 @@ function renderResult(data) {
     summaryEl.innerHTML = err + (data.summary
       ? sumSrc + `<pre class="summary-body">${escapeHtml(data.summary)}</pre>`
       : (err ? "" : `<div class="empty-hint">요약이 없어요.</div>`) + openBtn("대화 내용 보기"))
-      + glossaryAddedHtml(data);
+      + glossaryFixHtml(data) + glossaryAddedHtml(data);
     loadGlossary();
   } else if (data.status === "error") {
     summaryEl.innerHTML = `

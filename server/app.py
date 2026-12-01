@@ -42,7 +42,7 @@ for d in (RECORDINGS_DIR, TRANSCRIPTS_DIR, SUMMARIES_DIR, ORIGINALS_DIR, UPLOADS
 WORKER_URL = os.environ.get("WORKER_URL", "http://host.docker.internal:8096").rstrip("/")
 ANTHROPIC_MODEL = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-5")
 # 정밀 처리 결과에서 한글로 적힌 영어 용어("틸트", "볼트")를 용어집 표기로 고친다 (server/glossary_fix.py). 기본 꺼짐
-GLOSSARY_FIX = os.environ.get("GLOSSARY_FIX", "0").lower() in ("1", "true", "on")
+GLOSSARY_FIX = os.environ.get("GLOSSARY_FIX", "1").lower() in ("1", "true", "on")
 
 
 app = FastAPI(title="voice-notes")
@@ -162,7 +162,9 @@ def get_glossary():
     from server.glossary import ranked, score
     return {
         "prompt": GLOSSARY.prompt(),
-        "terms": [{**t, "score": round(score(t), 2)} for t in ranked(data["terms"])],
+        # auto_forms: 정밀 처리 뒤 용어 고치기(glossary_fix)가 자동으로 만들어 쓰는 한글 표기. misheard_as는 저장된 표기
+        "terms": [{**t, "score": round(score(t), 2), "auto_forms": glossary_fix.auto_forms(t["term"])} for t in ranked(data["terms"])],
+        "fix_enabled": GLOSSARY_FIX,
         "history": data["history"][-10:][::-1],
         "ai_enabled": bool(os.environ.get("ANTHROPIC_API_KEY")),
     }
@@ -174,6 +176,27 @@ def add_glossary_term(term: str = Form(...)):
         GLOSSARY.add_manual(term)
     except ValueError as e:
         raise HTTPException(400, str(e))
+    return get_glossary()
+
+
+@app.post("/api/glossary/terms/{term}/misheard")
+def add_misheard(term: str, text: str = Form(...)):
+    """이 표기를 term으로 바꾸게 한다. 이미 끝난 녹음에는 "다시 처리"로 적용된다"""
+    try:
+        GLOSSARY.add_misheard(term, text)
+    except KeyError:
+        raise HTTPException(404, "용어집에 없는 용어예요")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return get_glossary()
+
+
+@app.delete("/api/glossary/terms/{term}/misheard/{text}")
+def remove_misheard(term: str, text: str):
+    try:
+        GLOSSARY.remove_misheard(term, text)
+    except KeyError:
+        raise HTTPException(404, "용어집에 없는 용어예요")
     return get_glossary()
 
 
@@ -208,6 +231,14 @@ def get_recording(rec_id: str):
     entry = dict(entry)
     entry["transcript"] = txt_path.read_text(encoding="utf-8") if txt_path.exists() else None
     entry["summary"] = summary_path.read_text(encoding="utf-8") if summary_path.exists() else None
+    # 이번 녹음에서 용어 고치기가 바꾼 곳 (원래 표기 → 용어집 표기). 결과 화면에 "고친 용어 N곳"으로 보여 준다
+    json_path = TRANSCRIPTS_DIR / f"{rec_id}.json"
+    if entry.get("status") == "done" and json_path.exists():
+        try:
+            res = json.loads(json_path.read_text(encoding="utf-8"))
+            entry["glossary_fix"] = res.get("glossary_fix")
+        except ValueError:
+            pass
     if entry.get("status") == "transcribing":
         # 정밀 처리 진행 막대용 (워커가 받아쓴 초 / 받아쓸 초). 워커가 모르면 없음
         try:

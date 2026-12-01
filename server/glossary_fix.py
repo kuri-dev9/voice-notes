@@ -65,6 +65,11 @@ def _spell(term: str) -> list[str]:
     return outs
 
 
+def auto_forms(term: str) -> list[str]:
+    """용어집에 적힌 것과 별개로 자동으로 만드는 한글 발음 후보 (알파벳 이름, WORDS 표). 화면 표시용"""
+    return _spell(term)
+
+
 def candidates(terms: list[dict]) -> list[tuple[str, str, str, int]]:
     """(용어, 한글 후보, 후보 자모, 허용 편집 거리). 3음절 이하 후보는 정확히 같을 때만 바꾼다.
     자모 1개 차이를 허용했더니 "많이 모(여)", "마이미"를 MIMO(마이모)로 바꿨다."""

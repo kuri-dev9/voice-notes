@@ -110,6 +110,31 @@ class Glossary:
             self.save(data)
             return data
 
+    def add_misheard(self, term: str, form: str) -> dict:
+        """이 표기를 term으로 바꾸게 한다 (사용자가 직접 추가한 잘못 받아쓴 표기)"""
+        form = form.strip()
+        if not form or len(form) > 40:
+            raise ValueError("표기는 1~40자로 적어 주세요")
+        with _lock:
+            data = self.load()
+            t = _find(data["terms"], term)
+            if t is None:
+                raise KeyError(term)
+            if form != t["term"] and form not in t["misheard_as"]:
+                t["misheard_as"].append(form)
+            self.save(data)
+            return data
+
+    def remove_misheard(self, term: str, form: str) -> dict:
+        with _lock:
+            data = self.load()
+            t = _find(data["terms"], term)
+            if t is None:
+                raise KeyError(term)
+            t["misheard_as"] = [m for m in t["misheard_as"] if m != form]
+            self.save(data)
+            return data
+
     def remove(self, term: str) -> dict:
         with _lock:
             data = self.load()

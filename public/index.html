@@ -153,6 +153,26 @@
   .gl-chip.ai { background: #ecfdf5; border-color: #a7f3d0; color: #047857; }
   .gl-chip.out { opacity: 0.45; }
   .gl-chip button { border: none; background: none; cursor: pointer; color: inherit; opacity: 0.6; padding: 0 3px; font-size: 1em; }
+  .gl-chip .gl-term { cursor: pointer; }
+  .gl-chip .gl-term small { opacity: 0.6; }
+  .gl-chip.open { outline: 2px solid var(--accent); }
+  .gl-map { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; font-size: 0.85em; }
+  .gl-map[hidden] { display: none; }
+  .gl-map-head { margin-bottom: 8px; word-break: break-all; }
+  .gl-map-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-bottom: 6px; }
+  .gl-map-label { color: var(--muted); font-size: 0.9em; min-width: 5.5em; }
+  .gl-map-none { color: var(--muted); }
+  .gl-form-chip { padding: 2px 4px 2px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
+  .gl-form-chip.auto { background: var(--sidebar); color: var(--muted); padding-right: 8px; }
+  .gl-form-chip button { border: none; background: none; cursor: pointer; color: inherit; padding: 0 3px; }
+  .gl-map-form { display: flex; gap: 6px; margin: 8px 0 4px; }
+  .gl-map-form input { flex: 1; min-width: 0; border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font-family: inherit; }
+  .gl-map-note { color: var(--muted); font-size: 0.9em; }
+  mark.fixed { background: #fef3c7; color: inherit; border-radius: 3px; padding: 0 1px; }
+  .gl-fixed { margin-top: 12px; font-size: 0.85em; }
+  .gl-fixed summary { cursor: pointer; color: var(--accent); }
+  .gl-fixed ul { margin: 6px 0 0; padding-left: 18px; }
+  .gl-fixed .muted { color: var(--muted); }
   .gl-form { display: flex; gap: 6px; margin-bottom: 8px; }
   .gl-form input { flex: 1; min-width: 0; border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; font-family: inherit; font-size: 0.85em; }
   .gl-meta { color: var(--muted); font-size: 0.78em; line-height: 1.6; }
@@ -278,6 +298,7 @@
           여기 있는 용어를 힌트로 줘서 다음 녹음부터 영어 약어·전문 용어를 더 정확히 받아써요.
           <span style="color:var(--accent)">■</span> 직접 추가 <span style="color:#047857">■</span> AI가 찾음 · 흐린 것은 길이 한도로 이번 힌트에서 빠진 용어</div>
         <div class="gl-chips"></div>
+        <div class="gl-map" hidden></div>
         <form class="gl-form"><input name="term" placeholder="용어 직접 추가 (예: VoLTE)" autocomplete="off"><button class="btn btn-ghost" type="submit">추가</button></form>
         <div class="gl-meta gl-history"></div>
       </div>

@@ -21,8 +21,10 @@ PC와 폰 브라우저 양쪽에서 쓸 수 있도록 반응형으로 만들어�
 - **용어집**: 영어 약어·업무 용어(VoLTE, eNB 등)를 받아쓰기 힌트로 줍니다. 화면에서 직접 추가·삭제하고,
   API 키가 있으면 녹음이 끝날 때마다 AI가 전사본에서 용어를 골라 갱신합니다. 힌트가 대화 주제와 맞지 않아
   엉뚱한 말이 나오는 조각은 힌트 없이 다시 받아씁니다.
-- **용어 고치기 (선택, `GLOSSARY_FIX=1`)**: 힌트를 줘도 "틸트", "볼트"처럼 한글로 적힌 영어 용어를 용어집 표기로
-  바꿉니다. 바꾼 기록은 결과 json(`glossary_fix`, `text_original`)에 남습니다.
+- **용어 고치기 (기본 켬, `GLOSSARY_FIX`)**: 힌트를 줘도 "틸트", "볼트"처럼 한글로 적힌 영어 용어를 용어집 표기로
+  바꿉니다. 바꾼 기록은 결과 json(`glossary_fix`, `text_original`)에 남고, 결과 화면에 "이번 녹음에서 고친 용어 N곳"
+  (펼치면 원래 표기 → 바꾼 표기)과 글 안의 노란 표시로 보여 줍니다. 용어집 칩을 누르면 그 용어로 바꾸는 표기가 보입니다:
+  자동 표기(약어 알파벳 이름, 발음 표)와 저장된 표기(`misheard_as`, 직접 추가·지우기). 이미 끝난 녹음은 "다시 처리"로 적용됩니다.
 - **무음에서 지어낸 문장 거르기**: 조용할 때 Whisper가 지어내는 "다음 영상에서 만나요", "감사합니다" 같은 줄을
   Silero VAD(CPU)로 말소리가 있는지 확인해 버립니다(실시간·최종본 모두). 유튜브 끝인사는 늘 버리고, 흔한 인사말과
   확신 없는 글자는 그 구간에 말소리가 없을 때만 버립니다. "한글자막 by …" 같은 자막 제작자 문구도 버립니다.
@@ -156,7 +158,7 @@ cp .env.example .env
 | `STREAM_VAD_RATIO` | utterance/hybrid에서 잡음 바닥의 몇 배부터 말소리로 볼지 | `1.6` |
 | `STREAM_SPK_SIM` | 실시간 화자 판별 기준 (코사인 유사도) | `0.55` |
 | `STREAM_SPK_THRESHOLD` | 실시간 화자 다시 묶기 기준 (코사인 거리) | `0.5` |
-| `GLOSSARY_FIX` | 정밀 처리 뒤 한글로 적힌 영어 용어를 용어집 표기로 고치기 (`1`이면 켬) | `0` |
+| `GLOSSARY_FIX` | 정밀 처리 뒤 한글로 적힌 영어 용어를 용어집 표기로 고치기 (`0`이면 끔) | `1` |
 | `WORKER_ZIPFORMER_DIR` | hybrid 임시 글자용 Zipformer 모델 위치 | `bench/downloads/zipformer-kangkyu` |
 | `WORKER_HALLUCINATION_FILTER` | 무음에서 지어낸 조각 거르기 (`0`이면 끔) | `1` |
 | `WORKER_PRECISE_VAD` | 정밀 처리에서 말소리 구간만 받아쓰기 (`0`이면 전체) | `1` |
@@ -248,6 +250,8 @@ voice-notes/
 | `GET /health` | 헬스 체크 |
 | `GET /api/recordings` | 녹음 목록 |
 | `GET /api/recordings/{id}` | 녹음 상세 (전사/요약 포함) |
+| `POST /api/glossary/terms/{term}/misheard` | 이 용어로 바꿀 잘못 받아쓴 표기 추가 (form: text) |
+| `DELETE /api/glossary/terms/{term}/misheard/{text}` | 저장된 표기 지우기 |
 | `POST /api/recordings/{id}/summary` | 요약 다시 만들기 (받아쓴 내용은 그대로) |
 | `POST /api/recordings` | 녹음 업로드 → 처리 시작 (즉시 응답, 백그라운드 처리). 선택: `num_speakers` |
 | `POST /api/recordings/partial` | 실시간 미리보기용 끝부분 전사 (`tail_seconds`) |
