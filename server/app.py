@@ -222,6 +222,14 @@ def get_recording(rec_id: str):
     entry = dict(entry)
     entry["transcript"] = txt_path.read_text(encoding="utf-8") if txt_path.exists() else None
     entry["summary"] = summary_path.read_text(encoding="utf-8") if summary_path.exists() else None
+    if entry.get("status") == "transcribing":
+        # 정밀 처리 진행 막대용 (워커가 받아쓴 초 / 받아쓸 초). 워커가 모르면 없음
+        try:
+            r = requests.get(f"{WORKER_URL}/progress/{rec_id}", timeout=0.5)
+            if r.ok:
+                entry["progress"] = r.json()
+        except requests.RequestException:
+            pass
     return entry
 
 
@@ -236,7 +244,7 @@ def process_recording(rec_id: str, audio_path: Path, attempt: int = 1) -> None:
     try:
         started = time.perf_counter()
         result = call_worker(audio_path, language="ko", diarize=True, initial_prompt=glossary(),
-                             num_speakers=entry.get("num_speakers") or 0)
+                             num_speakers=entry.get("num_speakers") or 0, job=rec_id)
         transcript = format_transcript(fix_terms(result))
 
         (TRANSCRIPTS_DIR / f"{rec_id}.txt").write_text(transcript, encoding="utf-8")
@@ -472,6 +480,10 @@ async def ticker(sess: StreamSession) -> None:
         try:
             if changed:
                 await ws.send_json(sess.update_message())
+            if sess.activity != getattr(sess, "activity_sent", None):
+                # 받아쓰는 중 / 조용함: 화면이 가만히 있지 않고 듣고 있다는 걸 보여 준다
+                sess.activity_sent = sess.activity
+                await ws.send_json({"type": "state", "state": sess.activity})
             if sess.total != acked:
                 acked = sess.total
                 await ws.send_json({"type": "ack", "received": sess.total})

@@ -63,6 +63,8 @@ VAD_NOISE = 0.02      # vad_gain: 워커 WORKER_VAD_NOISE와 같은 값
 # 말이 없는 소리에서 2초마다 Whisper를 돌려 GPU를 녹음 시간의 62% 쓰고 "이 시각 세계였습니다"를 지어냈다.
 VAD_SKIP = os.environ.get("STREAM_VAD_SKIP", "1") != "0"
 VAD_MIN_SPEECH = 0.2  # 이보다 말소리가 짧으면 말이 없는 것으로 본다(초)
+# Silero 기준. 0.5로는 사무실 녹음에서 멀리서 작게 들린 실제 대화(330~360초)까지 건너뛰었다. 정밀 처리와 같은 0.3
+VAD_THRESHOLD = 0.3
 # 같은 문장이 이 시간 안에 REPEAT_MAX번 확정되면 그다음부터는 지어낸 것으로 보고 버리고 힌트에도 넣지 않는다.
 # "네", "네네" 같은 맞장구는 짧아서 REPEAT_MIN_CHARS로 거르지 않는다
 REPEAT_WINDOW = 60.0
@@ -180,6 +182,7 @@ class StreamSession:
         # 녹음 전체의 100ms RMS (최근 5분). 워커가 무음에서 지어낸 조각을 가려낼 때 쓰는 VAD 음량 기준(vad_gain)을 만든다.
         # 조각 하나만 보고 소리를 키우면 무음뿐인 조각에서 잡음이 말소리로 커진다
         self.level: list[float] = []
+        self.activity = "listening"  # 화면 표시용: listening(시작) | transcribing(말이 있어 받아쓰는 중) | silence(조용함)
         self.sent_log: list[tuple[float, str, str]] = []  # 확정된 문장 (끝 시각, 정규화 글자, 원래 글자): 반복 거르기용
         self.level_carry = np.zeros(0, dtype=np.float32)
 
@@ -263,7 +266,7 @@ class StreamSession:
         try:
             r = await self.http.post(f"{self.worker_url}/vad",
                                      files={"audio": ("buf.wav", wav_bytes(samples), "audio/wav")},
-                                     data={"gain": f"{self.vad_gain():.4f}"}, timeout=5)
+                                     data={"gain": f"{self.vad_gain():.4f}", "threshold": str(VAD_THRESHOLD)}, timeout=5)
             r.raise_for_status()
             spans = r.json().get("spans")
             return None if spans is None else [(a, b) for a, b in spans]
@@ -502,6 +505,7 @@ class StreamSession:
 
             if not force and not self.prev_hyp and new and float(np.sqrt(np.mean(buf[-new:] ** 2))) < SILENCE_RMS:
                 # 조용한 구간: 전사하지 않고 버퍼만 1초로 줄인다
+                self.activity = "silence"
                 drop = len(self.audio) - SR
                 if drop > 0 and not self.open_utt:
                     self.audio = self.audio[drop:]
@@ -520,6 +524,7 @@ class StreamSession:
                     if total < VAD_MIN_SPEECH or (recent < VAD_MIN_SPEECH and not self.prev_hyp):
                         # 말이 없다: 받아쓰지 않는다. 버퍼 전체에 말이 없으면 임시 글자도 지어낸 것이라 버린다
                         self.stats["vad_skips"] += 1
+                        self.activity = "silence"
                         changed = False
                         if total < VAD_MIN_SPEECH:
                             changed = bool(self.prev_hyp)
@@ -537,6 +542,7 @@ class StreamSession:
                             changed = True
                         return changed
 
+            self.activity = "transcribing"
             res = await self._transcribe(buf)
             self.stats["ticks"] += 1
             self.stats["stt_sec"] += res.get("elapsed", 0)

@@ -19,6 +19,50 @@ const resultSpkSelect = document.querySelector(".result-spk-select");
 const histListEl = document.querySelector(".hist-list");
 const histListMobileEl = document.querySelector(".hist-list-mobile");
 const resultViewsEl = document.querySelector(".result-views");
+const activityEls = document.querySelectorAll(".live-activity");
+
+// ---------------------------------------------------------------------------
+// 녹음 중 활동 표시: 마이크 음량 막대(클라이언트에서 바로)와 받아쓰기 상태(서버가 tick마다 알려 줌)
+// ---------------------------------------------------------------------------
+const LIVE_STATE = { listening: "듣는 중", transcribing: "받아쓰는 중", silence: "조용해요 · 듣는 중" };
+let meterTimer = null;
+function setLiveState(state) {
+  activityEls.forEach(el => {
+    const t = el.querySelector(".live-state");
+    t.textContent = LIVE_STATE[state] || LIVE_STATE.listening;
+    t.classList.toggle("on", state === "transcribing");
+  });
+}
+function showActivity(on) {
+  activityEls.forEach(el => el.hidden = !on);
+  clearInterval(meterTimer);
+  meterTimer = null;
+  if (!on) return;
+  setLiveState("listening");
+  // 초당 약 12번만 그린다 (발열·배터리). 조용한 사무실(RMS 0.002)도 조금 움직이게 dB(log) 눈금: -70dB→0, -20dB→가득
+  meterTimer = setInterval(() => {
+    if (!rec || rec.mode !== "stream") return;
+    const db = 20 * Math.log10(Math.max(rec.level || 0, 1e-5));
+    const pct = Math.max(0, Math.min(1, (db + 70) / 50)) * 100;
+    activityEls.forEach(el => el.querySelector(".level-meter i").style.width = pct.toFixed(0) + "%");
+    rec.level = (rec.level || 0) * 0.6;  // 다음 프레임이 없으면 천천히 내려간다
+  }, 80);
+}
+
+// 정밀 처리 진행 막대. 워커가 알려 준 받아쓴 초/받아쓸 초(말소리 구간만)로 그리고, 모르면 움직이는 막대만 보인다
+function progressHtml(data) {
+  const p = data.progress;
+  if (!p || p.stage === "queued") {
+    const why = p ? "GPU 차례를 기다리는 중" : "다듬는 중";
+    return `<div class="progress indet"><i></i></div><div class="progress-text">${why}...</div>`;
+  }
+  if (p.stage === "diarize") {
+    return `<div class="progress"><i style="width:97%"></i></div><div class="progress-text">화자를 나누는 중...</div>`;
+  }
+  const pct = p.total ? Math.min(95, Math.round(p.done / p.total * 95)) : 0;
+  return `<div class="progress"><i style="width:${pct}%"></i></div>` +
+    `<div class="progress-text">다듬는 중 ${pct}% (말소리 ${Math.round(p.total)}초 중 ${Math.round(p.done)}초)</div>`;
+}
 const transcriptCard = document.querySelector(".card-transcript");
 const summaryCard = document.querySelector(".card-summary");
 
@@ -76,6 +120,7 @@ spkSelects.forEach(sel => sel.addEventListener("change", () => {
   }
 }));
 const numSpeakers = () => Number(spkSelects[0]?.value || 0);
+
 
 // 단계마다 시간 제한을 둔다. 안드로이드 Chrome/Edge는 처음 권한 창을 거치면 소리 장치 준비가 끝나지 않고
 // 멈춘 채로 남을 때가 있어서(버튼 반응 없음), 멈추면 화면에 이유를 보여 주고 다른 방식으로 넘어간다.
@@ -249,6 +294,7 @@ async function startStream(stream, ctx) {
   setStatus("서버에 연결하는 중...");
   await connect({ num_speakers: numSpeakers() }, true);
   setRecordingUi(true);
+  showActivity(true);
   setStatus("녹음 중 · 실시간 변환");
   renderLive();
   requestWakeLock();
@@ -256,6 +302,9 @@ async function startStream(stream, ctx) {
 
 function onAudioFrame(f32) {
   if (!rec || rec.mode !== "stream" || rec.stopping || !f32.length) return;
+  let sum = 0;
+  for (let i = 0; i < f32.length; i++) sum += f32[i] * f32[i];
+  rec.level = Math.max(rec.level || 0, Math.sqrt(sum / f32.length));
   const data = toInt16(f32);
   const frame = { start: rec.produced, end: rec.produced + data.length, data };
   rec.produced = frame.end;
@@ -302,6 +351,8 @@ function connect(params, first) {
         rec.open = m.open;
         rec.tentative = m.tentative;
         renderLive();
+      } else if (m.type === "state") {
+        setLiveState(m.state);
       } else if (m.type === "warning") {
         setStatus(m.message);
       } else if (m.type === "final") {
@@ -343,6 +394,7 @@ function scheduleReconnect() {
 }
 
 function releaseAudio() {
+  showActivity(false);
   try { rec.audio.node.port.onmessage = null; rec.audio.ctx.close(); } catch (e) {}
   rec.stream.getTracks().forEach(t => t.stop());
   if (rec.wakeLock) rec.wakeLock.release().catch(() => {});
@@ -654,7 +706,7 @@ function renderResult(data) {
   if (data.transcript) {
     transcriptEl.innerHTML = renderTranscript(data.transcript) +
       (refining && data.status === "transcribing"
-        ? `<div class="refine-hint">실시간 결과예요. 전체를 다시 들으며 더 정확하게 다듬는 중...</div>` : "");
+        ? `<div class="refine-hint">실시간 결과예요. 전체를 다시 들으며 더 정확하게 다듬는 중이에요.</div>${progressHtml(data)}` : "");
   } else if (data.status === "recording") {
     transcriptEl.innerHTML = `<div class="empty-hint">녹음 중인 기록이에요.</div>`;
   } else {
@@ -678,13 +730,14 @@ function renderResult(data) {
     if (retryBtn) retryBtn.addEventListener("click", () => retryRecording(data.id));
   } else if (data.status === "transcribing" && data.id) {
     summaryEl.innerHTML = `<div class="empty-hint">${data.live ? "녹음 전체를 다시 들으며 더 정확하게 다듬는 중이에요." : "텍스트로 바꾸는 중이에요."}
-      끝나면 요약해요.</div>` + openBtn(data.live ? "대화 내용 보기 (실시간 결과)" : "대화 내용 보기");
+      끝나면 요약해요.</div>` + progressHtml(data) + openBtn(data.live ? "대화 내용 보기 (실시간 결과)" : "대화 내용 보기");
   } else {
     summaryEl.innerHTML = `<div class="empty-hint">전사가 끝나면 자동으로 요약돼요.</div>`;
   }
   const ob = summaryEl.querySelector(".open-transcript");
   if (ob) ob.addEventListener("click", () => setResultView("transcript"));
 }
+
 
 // 처리 중인 기록이 목록에 남아 있으면 끝날 때까지 목록을 스스로 다시 읽는다.
 // 결과 화면 폴링(pollRecording)은 다른 기록을 보러 가면 멈춰서, 그것만 믿으면 목록이 "텍스트 변환 중"에 머물렀다.

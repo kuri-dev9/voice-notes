@@ -109,6 +109,21 @@
   .rv-btn.active { background: var(--accent); border-color: var(--accent); color: white; }
   .content > .card[hidden] { display: none; }
   .open-transcript { width: 100%; margin-top: 12px; padding: 14px; font-size: 1em; }
+  /* 녹음 중 활동 표시: 마이크 음량 막대와 받아쓰기 상태 */
+  .live-activity { display: flex; align-items: center; gap: 8px; margin: 8px 0 4px; font-size: 0.8em; color: var(--muted); }
+  .live-activity[hidden] { display: none; }
+  .level-meter { width: 64px; height: 6px; border-radius: 3px; background: var(--border); overflow: hidden; flex: 0 0 auto; }
+  .level-meter i { display: block; height: 100%; width: 0; background: var(--accent); border-radius: 3px; transition: width 80ms linear; }
+  .live-state.on::after { content: ""; display: inline-block; width: 1.2em; text-align: left; animation: dots 1.2s steps(4, end) infinite; }
+  @keyframes dots { 0% { content: ""; } 25% { content: "."; } 50% { content: ".."; } 75% { content: "..."; } }
+  .tentative::after { content: "▍"; color: var(--accent); margin-left: 1px; animation: caret 1s steps(1) infinite; }
+  @keyframes caret { 50% { opacity: 0; } }
+  .progress { height: 6px; border-radius: 3px; background: var(--border); overflow: hidden; margin-top: 8px; }
+  .progress i { display: block; height: 100%; background: var(--accent); border-radius: 3px; transition: width 0.6s ease; }
+  .progress.indet i { width: 30%; animation: indet 1.4s ease-in-out infinite; }
+  @keyframes indet { 0% { margin-left: -30%; } 100% { margin-left: 100%; } }
+  .progress-text { font-size: 0.82em; color: var(--muted); margin-top: 4px; }
+  .record-card-mobile { flex-wrap: wrap; gap: 8px; }
   .gl-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
   .gl-chip {
     font-size: 0.8em; padding: 3px 4px 3px 9px; border-radius: 999px; background: var(--sidebar);
@@ -170,6 +185,7 @@
       <option value="8">8명</option><option value="9">9명</option><option value="10">10명</option>
     </select></div>
     <button class="new-btn rec-btn">녹음 시작</button>
+    <div class="live-activity" hidden><div class="level-meter" aria-hidden="true"><i></i></div><span class="live-state">듣는 중</span></div>
     <div class="status-text status-el" style="margin-bottom: 14px;"></div>
     <div class="hist-list"></div>
   </aside>
@@ -192,6 +208,7 @@
         <div>
           <div style="font-weight:600;">대화를 녹음해보세요</div>
           <div class="status-text status-el" style="margin-top:2px;"></div>
+          <div class="live-activity" hidden><div class="level-meter" aria-hidden="true"><i></i></div><span class="live-state">듣는 중</span></div>
         </div>
         <div style="display:flex; gap:8px; align-items:center;">
           <label class="spk-label-mobile">녹음할<br>화자 수</label>
