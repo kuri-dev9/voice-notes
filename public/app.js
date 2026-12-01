@@ -263,6 +263,8 @@ async function startRecording(resume) {
 
 function startWith(w, stream, how) {
   if (w.started || w.attempt !== attemptSeq || rec) {
+    // 두 요청이 모두 성공한 경우 늦게 온 쪽 마이크는 바로 끈다 (마이크 트랙이 하나만 살아 있게)
+    clog("gum_late_dup_stopped", { how });
     stream.getTracks().forEach(t => t.stop());
     if (!w.started && w.ctx) w.ctx.close().catch(() => {});
     return;
@@ -274,18 +276,34 @@ function startWith(w, stream, how) {
 }
 
 // 권한 창을 거친 뒤 첫 getUserMedia가 끝나지 않을 때 마이크를 한 번 더 연다 (권한이 허락된 뒤에는 사용자 동작이 필요 없다).
-// 안드로이드 카카오톡 인앱 브라우저에서 실제로 봤다: 권한 창이 닫히고(화면 다시 보임) 4초가 지나도 응답이 없었다
+// 안드로이드 카카오톡 인앱 브라우저에서 실제로 봤다: 권한 창이 닫히고(화면 다시 보임) 4초가 지나도 응답이 없었고,
+// 권한 상태 변화(onchange)도 오지 않았다. 페이지를 다시 열고 누르면 1초 만에 마이크를 받았다
+const GUM_RETRY_WAIT_MS = 1000;
+const GUM_RETRY_TIMEOUT_MS = 3000;
 function retryGum(w, why) {
   setTimeout(() => {
     if (w.started || waitingPerm !== w || rec || w.retried) return;
     w.retried = true;
     clog("gum_retry", { why });
+    // 늦게라도 성공하면 startWith가 시작하거나(아직 안 시작했으면) 바로 끈다 (이미 시작했으면)
     navigator.mediaDevices.getUserMedia(AUDIO_OPTS).then(s => startWith(w, s, "gum_retry_ok"),
       err => clog("gum_retry_err", { err: errName(err) }));
-  }, 1500);
+    setTimeout(() => {
+      if (w.started || waitingPerm !== w || rec) return;
+      // 다시 요청도 3초 안에 안 오면 다시 누르게 안내한다 (어느 요청이든 늦게 오면 그대로 시작)
+      clog("gum_retry_timeout");
+      recBtns.forEach(b => b.disabled = false);
+      setStatus("마이크 권한을 기다리고 있어요. 권한을 허락했다면 녹음 시작을 다시 눌러 주세요.");
+    }, GUM_RETRY_TIMEOUT_MS);
+  }, GUM_RETRY_WAIT_MS);
 }
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible" && waitingPerm) retryGum(waitingPerm, "visible");
+  if (!waitingPerm || waitingPerm.started) return;
+  if (document.visibilityState === "visible") {
+    // 권한 창에서 돌아온 직후: 멈춘 것처럼 보이지 않게 알려 주고, 응답이 없으면 다시 요청한다
+    setStatus("마이크 연결 중...");
+    retryGum(waitingPerm, "visible");
+  }
 });
 
 async function continueStart(attempt, stream, ctx, resume) {

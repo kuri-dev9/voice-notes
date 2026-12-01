@@ -34,6 +34,7 @@ HOOKS = """
     const mode = window.__gum;
     if (mode === "deny") throw new DOMException("Permission denied", "NotAllowedError");
     if (mode === "hang_once" && calls === 1) return new Promise(() => {});
+    if (mode === "late_once" && calls === 1) await new Promise(r => setTimeout(r, 4000));  // 다시 요청보다 늦게 성공
     if (typeof mode === "number") await new Promise(r => setTimeout(r, mode));
     // 소리 크기를 바꿀 수 있게(0 = 화면 꺼짐 흉내) 가짜 마이크를 GainNode로 한 번 거친다
     const s = await real(c);
@@ -42,6 +43,7 @@ HOOKS = """
     const dst = ctx.createMediaStreamDestination();
     ctx.createMediaStreamSource(s).connect(g).connect(dst);
     window.__gain = g;
+    (window.__streams = window.__streams || []).push(dst.stream);
     return dst.stream;
   };
   // 권한 상태 흉내: 처음엔 prompt, 시험에서 granted로 바꾼다
@@ -161,6 +163,25 @@ with sync_playwright() as p:
         stop(page)
     page.wait_for_timeout(1200)
     res["3b_멈춤_화면다시보임"]["기록"] = clog(page)
+    page.context.close()
+
+    # 3c) 첫 요청이 4초 늦게 성공 + 화면 다시 보임 → 다시 요청이 먼저 시작, 늦은 쪽 마이크는 바로 꺼져 하나만 살아 있어야 함
+    page = new_page(browser, "late_once")
+    page.locator(btn).click()
+    page.wait_for_timeout(300)
+    page.evaluate("window.__vis = 'hidden'; document.dispatchEvent(new Event('visibilitychange'));"
+                  "window.__vis = 'visible'; document.dispatchEvent(new Event('visibilitychange'))")
+    s_conn = status(page)
+    t0 = time.time()
+    ok = wait(lambda: recording(page), 9)
+    took = round(time.time() - t0, 1)
+    page.wait_for_timeout(5000)  # 첫 요청이 늦게 도착할 때까지
+    live = page.evaluate("window.__streams.flatMap(s => s.getTracks()).filter(t => t.readyState === 'live').length")
+    res["3c_두요청모두성공"] = {"돌아온 직후 상태": s_conn, "녹음 시작": ok, "걸린 초": took,
+                          "요청 수": page.evaluate("window.__streams.length"), "살아 있는 마이크 트랙": live}
+    stop(page)
+    page.wait_for_timeout(1200)
+    res["3c_두요청모두성공"]["기록"] = clog(page)
     page.context.close()
 
     # 4) 화면 꺼짐 흉내: 6초 동안 소리 0 + hidden, 다시 visible
