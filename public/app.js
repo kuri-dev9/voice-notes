@@ -177,6 +177,14 @@ modeSelects.forEach(sel => {
     localStorage.setItem("vn.mode", sel.value);
   });
 });
+// 서버 시각(UTC, 예전 기록은 시간대 없이 저장됨)을 이 기기의 현지 시각 "MM-DD HH:mm"으로 보여 준다
+function localStamp(iso) {
+  if (!iso) return "";
+  const d = new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(iso) ? iso : iso + "Z");
+  if (isNaN(d)) return iso.replace("T", " ").slice(5, 16);
+  const p2 = n => String(n).padStart(2, "0");
+  return `${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`;
+}
 const fmtTime = sec => {
   sec = Math.floor(sec);
   const h = Math.floor(sec / 3600), m = Math.floor(sec / 60) % 60, s2 = String(sec % 60).padStart(2, "0");
@@ -704,7 +712,7 @@ function renderGlossary(g) {
     const what = h.status === "ok"
       ? [h.added.length ? `추가 ${h.added.join(", ")}` : "", h.confirmed.length ? `확인 ${h.confirmed.length}개` : ""].filter(Boolean).join(" · ") || "변화 없음"
       : h.note;
-    return `${h.at.replace("T", " ").slice(5, 16)} ${GL_STATUS[h.status] || h.status}: ${escapeHtml(what)}`;
+    return `${localStamp(h.at)} ${GL_STATUS[h.status] || h.status}: ${escapeHtml(what)}`;
   });
   glHistoryEl.innerHTML = (g.ai_enabled ? "" : "AI 자동 갱신 꺼짐: .env에 ANTHROPIC_API_KEY를 넣으면 켜져요.<br>") + hist.join("<br>");
 }
@@ -1106,8 +1114,8 @@ function renderResult(data) {
     summaryEl.insertAdjacentHTML("beforeend", `<div class="reproc-row">
       ${data.status === "done" && data.transcript ? `<button class="btn btn-ghost resum-btn">요약 다시 만들기</button>` : ""}
       <button class="btn btn-ghost reproc-btn">다시 처리</button>
-      ${data.status === "done" && data.transcript ? `<a class="btn btn-ghost" href="/api/recordings/${data.id}/export?fmt=md" download>내보내기 .md</a>
-      <a class="btn btn-ghost" href="/api/recordings/${data.id}/export?fmt=txt" download>.txt</a>` : ""}
+      ${data.status === "done" && data.transcript ? `<a class="btn btn-ghost" href="/api/recordings/${data.id}/export?fmt=md&tz=${new Date().getTimezoneOffset()}" download>내보내기 .md</a>
+      <a class="btn btn-ghost" href="/api/recordings/${data.id}/export?fmt=txt&tz=${new Date().getTimezoneOffset()}" download>.txt</a>` : ""}
       ${data.prev ? `<button class="btn btn-ghost restore-btn">이전 결과로 되돌리기</button>` : ""}</div>`);
     summaryEl.querySelector(".reproc-btn").addEventListener("click", () => reprocessRecording(data.id));
     const sb = summaryEl.querySelector(".resum-btn");
@@ -1174,7 +1182,7 @@ async function loadHistory() {
   if (items.some(i => PENDING.has(i.status))) historyTimer = setTimeout(loadHistory, 3000);
   const label = i => (STATUS_LABEL[i.status] && i.status !== "done") ? STATUS_LABEL[i.status].replace("...", "") : (i.status === "done" ? "완료" : i.status);
   // 올린 파일은 녹음과 구분되게 파일 이름을 함께 보여 준다
-  const when = i => i.created_at.replace("T", " ").slice(5, 16) +
+  const when = i => localStamp(i.created_at) +
     (i.filename ? ` <span class="file-tag" title="${escapeHtml(i.filename)}">📄 ${escapeHtml(i.filename.length > 22 ? i.filename.slice(0, 20) + "…" : i.filename)}</span>` : "");
   const rowsHtml = items.map(i => `
     <div class="hist-item-src" data-id="${i.id}">

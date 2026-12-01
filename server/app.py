@@ -4,7 +4,7 @@ import shutil
 import os
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import requests
@@ -102,6 +102,17 @@ def mark_interrupted():
     for d in UPLOADS_DIR.iterdir():
         if d.is_dir() and time.time() - d.stat().st_mtime > 86400:
             shutil.rmtree(d, ignore_errors=True)
+
+
+def utc_now(timespec: str = "auto") -> str:
+    """저장하는 시각은 UTC에 시간대를 붙여 둔다 (+00:00). 화면·내보내기는 브라우저 현지 시각으로 바꿔 보여 준다.
+    예전 기록은 시간대 없이 저장됐지만 컨테이너가 UTC라 UTC로 읽으면 된다 (meta는 다시 쓰지 않는다)"""
+    return datetime.now(timezone.utc).isoformat(timespec=timespec)
+
+
+def parse_utc(s: str) -> datetime:
+    dt = datetime.fromisoformat(s)
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
 def glossary() -> str:
@@ -299,7 +310,7 @@ MAX_ATTEMPTS = 3
 
 
 def process_recording(rec_id: str, audio_path: Path, attempt: int = 1) -> None:
-    entry = dict(get_meta(rec_id) or {"id": rec_id, "created_at": datetime.now().isoformat()})
+    entry = dict(get_meta(rec_id) or {"id": rec_id, "created_at": utc_now()})
     entry.update(status="transcribing", attempts=attempt)
     entry.pop("error", None)
     upsert_meta(entry)
@@ -331,7 +342,7 @@ def process_recording(rec_id: str, audio_path: Path, attempt: int = 1) -> None:
         entry = dict(get_meta(rec_id) or entry)  # write_summary가 남긴 summary_info·summary_error를 덮어쓰지 않게 다시 읽는다
 
         entry["status"] = "done"
-        entry["processed_at"] = datetime.now().isoformat()
+        entry["processed_at"] = utc_now()
         upsert_meta(entry)
     except Exception as e:
         process_failed(rec_id, audio_path, attempt, entry, e)
@@ -366,7 +377,7 @@ def write_summary(rec_id: str, transcript: str) -> None:
     if res:
         text, info = res
         (SUMMARIES_DIR / f"{rec_id}.txt").write_text(text, encoding="utf-8")
-        entry["summary_info"] = {**info, "label": summary.label(info), "at": datetime.now().isoformat(timespec="seconds")}
+        entry["summary_info"] = {**info, "label": summary.label(info), "at": utc_now("seconds")}
     upsert_meta(entry)
 
 
@@ -432,7 +443,7 @@ def create_recording(
 
     entry = {
         "id": rec_id,
-        "created_at": datetime.now().isoformat(),
+        "created_at": utc_now(),
         "status": "transcribing",
         "num_speakers": num_speakers or None,
     }
@@ -507,7 +518,7 @@ def finish_upload(uid: str, background_tasks: BackgroundTasks):
     orig = ORIGINALS_DIR / f"{rec_id}{info['ext']}"
     (d / "data").replace(orig)
     shutil.rmtree(d, ignore_errors=True)
-    upsert_meta({"id": rec_id, "created_at": datetime.now().isoformat(), "status": "converting", "source": "upload",
+    upsert_meta({"id": rec_id, "created_at": utc_now(), "status": "converting", "source": "upload",
                  "filename": info["filename"], "file_size": info["size"], "num_speakers": info["num_speakers"] or None})
     background_tasks.add_task(convert_and_process, rec_id, orig)
     return {"id": rec_id, "status": "converting"}
@@ -528,7 +539,7 @@ def convert_and_process(rec_id: str, orig: Path) -> None:
         except ValueError:
             why = res.text[:300]
     if res is None or not res.ok:
-        upsert_meta({**(get_meta(rec_id) or {"id": rec_id, "created_at": datetime.now().isoformat()}),
+        upsert_meta({**(get_meta(rec_id) or {"id": rec_id, "created_at": utc_now()}),
                      "status": "error", "error": f"파일 변환 실패: {why}"})
         return
     upsert_meta({**get_meta(rec_id), "duration": res.json()["duration"]})
@@ -738,7 +749,7 @@ def _fmt_ts(sec: float) -> str:
 
 
 @app.get("/api/recordings/{rec_id}/export")
-def export_recording(rec_id: str, fmt: str = "md"):
+def export_recording(rec_id: str, fmt: str = "md", tz: int = 0):
     """내보내기. md: 제목(날짜)·요약·대화(이름, 시각) / txt: 대화만. 휴대폰에서도 내려받게 첨부 파일로 보낸다"""
     from urllib.parse import quote
     from fastapi.responses import Response
@@ -746,7 +757,9 @@ def export_recording(rec_id: str, fmt: str = "md"):
     names = data.get("speaker_names") or {}
     json_path = TRANSCRIPTS_DIR / f"{rec_id}.json"
     lines = (json.loads(json_path.read_text(encoding="utf-8")).get("lines") or []) if json_path.exists() else []
-    when = data["created_at"][:16].replace("T", " ")
+    # tz: 브라우저 Date.getTimezoneOffset() (분, 한국은 -540). 제목·파일 이름을 받는 사람의 현지 시각으로
+    local = parse_utc(data["created_at"]) - timedelta(minutes=max(-840, min(840, tz)))
+    when = local.strftime("%Y-%m-%d %H:%M")
     if lines:
         convo = [(f"[{_fmt_ts(ln['start'])}] ", speaker_label(ln["speaker"], names), ln["text"]) for ln in lines]
     else:
@@ -762,7 +775,7 @@ def export_recording(rec_id: str, fmt: str = "md"):
         body = f"{title}\n\n## 요약\n\n{summ}\n\n## 대화\n\n{convo_md}\n"
         media = "text/markdown; charset=utf-8"
         fmt = "md"
-    fname = f"음성노트_{data['created_at'][:16].replace('-', '').replace('T', '_').replace(':', '')}.{fmt}"
+    fname = f"음성노트_{local.strftime('%Y%m%d_%H%M')}.{fmt}"
     return Response(body, media_type=media, headers={
         "Content-Disposition": f"attachment; filename=\"voice-note.{fmt}\"; filename*=UTF-8''{quote(fname)}"})
 
@@ -809,7 +822,7 @@ async def finalize_stream(sess: StreamSession) -> None:
         # 정밀 처리가 끝날 때까지는 실시간 결과를 전사본으로 보여준다 (끝나면 덮어씀)
         (TRANSCRIPTS_DIR / f"{sess.id}.txt").write_text(live_text, encoding="utf-8")
 
-    entry = dict(get_meta(sess.id) or {"id": sess.id, "created_at": datetime.now().isoformat()})
+    entry = dict(get_meta(sess.id) or {"id": sess.id, "created_at": utc_now()})
     entry.update(status="transcribing", duration=round(sess.now, 3))
     sess._close_zero()
     # 화면 꺼짐 등으로 녹음이 멈춘 구간: 결과 화면에 알려 준다
@@ -883,7 +896,7 @@ async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_
         sess = StreamSession(rec_id, RECORDINGS_DIR / f"{rec_id}.pcm", WORKER_URL, num_speakers, spk_sim,
                              glossary=glossary(), terms=GLOSSARY.load()["terms"], record_only=record_only)
         SESSIONS[rec_id] = sess
-        upsert_meta({"id": rec_id, "created_at": datetime.now().isoformat(), "status": "recording",
+        upsert_meta({"id": rec_id, "created_at": utc_now(), "status": "recording",
                      "live": not record_only, "record_only": record_only or None,
                      "num_speakers": num_speakers or None})
         asyncio.create_task(ticker(sess))
@@ -947,7 +960,7 @@ async def client_log(request: Request):
     events = body.get("events") if isinstance(body, dict) else None
     if not isinstance(events, list):
         raise HTTPException(400, "events required")
-    now = datetime.now().isoformat(timespec="milliseconds")
+    now = utc_now("milliseconds")
     ua = request.headers.get("user-agent", "")[:200]
     lines = []
     for ev in events[:50]:
