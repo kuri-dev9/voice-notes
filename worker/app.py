@@ -417,6 +417,48 @@ def partial_end(sid: str):
     return {"ok": True}
 
 
+DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+
+
+def _data_path(rel: str) -> Path:
+    """서버가 넘긴 data/ 안 상대 경로 (컨테이너와 같은 폴더를 본다). data/ 밖은 거절"""
+    p = (DATA_DIR / rel).resolve()
+    if not p.is_relative_to(DATA_DIR.resolve()):
+        raise HTTPException(400, "data 폴더 밖 경로")
+    return p
+
+
+@app.post("/convert")
+def convert(src: str = Form(...), dst: str = Form(...)):
+    """올린 녹음·동영상·음원 파일(src)에서 소리만 뽑아 16kHz 모노 wav(dst)로 바꾼다. 컨테이너에는 ffmpeg가 없어 여기서 한다.
+    큰 파일도 메모리에 올리지 않게 data/ 안 경로로 주고받는다"""
+    s, d = _data_path(src), _data_path(dst)
+    if not s.exists():
+        raise HTTPException(404, "올린 파일이 없어요")
+    d.parent.mkdir(parents=True, exist_ok=True)
+    tmp = d.with_suffix(".tmp.wav")
+    r = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(s), "-map", "0:a:0?", "-vn", "-ar", "16000", "-ac", "1",
+                        "-c:a", "pcm_s16le", str(tmp)], capture_output=True)
+    err = r.stderr.decode(errors="ignore")
+    if r.returncode != 0 or not tmp.exists():
+        tmp.unlink(missing_ok=True)
+        if "does not contain any stream" in err or "Output file is empty" in err or "matches no streams" in err:
+            raise HTTPException(422, "이 파일에는 소리 트랙이 없어요")
+        # 화면에는 짧은 이유만 보이고(경로가 드러나지 않게), ffmpeg 오류 전문은 워커 로그에 남긴다
+        print(f"[convert] {s.name} 변환 실패: {err.strip()[-500:]}")
+        raise HTTPException(422, "이 파일을 열 수 없어요 (지원하지 않는 형식이거나 손상된 파일)")
+    try:
+        info = sf.info(str(tmp))
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise HTTPException(422, "이 파일에는 소리 트랙이 없어요")
+    if info.frames < dz.SR // 2:
+        tmp.unlink(missing_ok=True)
+        raise HTTPException(422, "소리 길이가 0.5초보다 짧거나 길이를 알 수 없어요")
+    tmp.replace(d)
+    return {"duration": round(info.frames / info.samplerate, 3)}
+
+
 @app.get("/progress/{job}")
 def progress(job: str):
     """정밀 처리 진행. stage: queued(GPU 차례 기다림) | stt(받아쓰는 중, done/total 초) | diarize(화자 나누는 중)"""

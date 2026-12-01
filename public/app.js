@@ -792,6 +792,7 @@ const STATUS_LABEL = {
   transcribing: "텍스트 변환 중...",
   summarizing: "요약 중...",
   queued: "다시 처리 대기 중",
+  converting: "파일 변환 중...",
   done: "완료",
   error: "처리 실패",
 };
@@ -975,6 +976,11 @@ function renderResult(data) {
   } else {
     summaryEl.innerHTML = `<div class="empty-hint">전사가 끝나면 자동으로 요약돼요.</div>`;
   }
+  if (data.status === "converting") {
+    transcriptEl.innerHTML = `<div class="empty-hint">올린 파일에서 소리를 뽑는 중이에요.</div>`;
+    summaryEl.innerHTML = `<div class="progress indet"><i></i></div><div class="progress-text">파일에서 소리를 뽑는 중... 끝나면 받아쓰고 요약해요.</div>`;
+  }
+  if (data.filename) summaryEl.insertAdjacentHTML("afterbegin", `<div class="summary-src">📄 ${escapeHtml(data.filename)}</div>`);
   if (data.status === "queued") {
     summaryEl.innerHTML = `<div class="empty-hint">다시 처리 차례를 기다리는 중이에요. 실시간 받아쓰기 중인 녹음이 끝나면 시작해요.</div>` +
       progressHtml({}) + openBtn("대화 내용 보기 (지금 결과)");
@@ -1033,7 +1039,7 @@ async function restoreRecording(id) {
 
 // 처리 중인 기록이 목록에 남아 있으면 끝날 때까지 목록을 스스로 다시 읽는다.
 // 결과 화면 폴링(pollRecording)은 다른 기록을 보러 가면 멈춰서, 그것만 믿으면 목록이 "텍스트 변환 중"에 머물렀다.
-const PENDING = new Set(["transcribing", "summarizing", "queued"]);  // recording은 비정상 종료로 남을 수 있어 넣지 않는다
+const PENDING = new Set(["transcribing", "summarizing", "queued", "converting"]);  // recording은 비정상 종료로 남을 수 있어 넣지 않는다
 let historyTimer = null;
 
 async function loadHistory() {
@@ -1048,16 +1054,19 @@ async function loadHistory() {
   }
   if (items.some(i => PENDING.has(i.status))) historyTimer = setTimeout(loadHistory, 3000);
   const label = i => (STATUS_LABEL[i.status] && i.status !== "done") ? STATUS_LABEL[i.status].replace("...", "") : (i.status === "done" ? "완료" : i.status);
+  // 올린 파일은 녹음과 구분되게 파일 이름을 함께 보여 준다
+  const when = i => i.created_at.replace("T", " ").slice(5, 16) +
+    (i.filename ? ` <span class="file-tag" title="${escapeHtml(i.filename)}">📄 ${escapeHtml(i.filename.length > 22 ? i.filename.slice(0, 20) + "…" : i.filename)}</span>` : "");
   const rowsHtml = items.map(i => `
     <div class="hist-item-src" data-id="${i.id}">
-      <span>${i.created_at.replace("T", " ").slice(5, 16)}</span>
+      <span>${when(i)}</span>
       <span class="meta">${label(i)}${i.speakers ? ` · ${i.speakers}명` : ""}</span>
     </div>
   `).join("") || "<div class='empty-hint'>아직 기록이 없어요.</div>";
 
   histListEl.innerHTML = rowsHtml.replaceAll('class="hist-item-src"', 'class="hist-item"');
   histListMobileEl.innerHTML = (items.map(i => `
-    <div class="row" data-id="${i.id}"><span>${i.created_at.replace("T", " ").slice(5, 16)}</span><span class="badge">${label(i)}</span></div>
+    <div class="row" data-id="${i.id}"><span>${when(i)}</span><span class="badge">${label(i)}</span></div>
   `).join("")) || "<div class='empty-hint'>아직 기록이 없어요.</div>";
 
   [...histListEl.querySelectorAll("[data-id]"), ...histListMobileEl.querySelectorAll("[data-id]")].forEach(el => {
@@ -1157,3 +1166,167 @@ function finishOrphan(id) {
 }
 
 checkResume();
+
+// ---------------------------------------------------------------------------
+// 녹음 파일 올리기: 휴대폰 녹음(m4a·3gp·amr), 음원(mp3·wav·flac·ogg·opus), 동영상(mp4·mov·mkv·webm, 소리만 씀).
+// 임시 터널은 요청 하나가 100MB를 넘으면 막아서 8MB 조각으로 나눠 올리고, 끊기면 서버가 받은 데부터 이어 올린다.
+// 서버가 원본을 보관하고 워커가 16kHz wav로 바꿔 녹음과 같은 정밀 처리·요약을 탄다
+// ---------------------------------------------------------------------------
+const UPLOAD_EXTS = [".m4a", ".aac", ".3gp", ".3gpp", ".amr", ".mp3", ".wav", ".flac", ".ogg", ".oga", ".opus", ".webm",
+                     ".mp4", ".m4v", ".mov", ".mkv", ".avi", ".wma", ".caf", ".aiff", ".aif"];
+const uploadInput = document.querySelector(".upload-input");
+const uploadBoxes = document.querySelectorAll(".upload-box");
+let upload = null;  // {file, id, size, received, chunk, cancelled, started}
+
+const fmtSize = n => n >= 1e9 ? (n / 1e9).toFixed(2) + "GB" : n >= 1e6 ? (n / 1e6).toFixed(1) + "MB" : Math.round(n / 1e3) + "KB";
+function drawUpload(text, showRetry) {
+  uploadBoxes.forEach(b => {
+    b.hidden = !upload;
+    if (!upload) return;
+    b.querySelector(".upload-name").textContent = `📄 ${upload.file.name} (${fmtSize(upload.size)})`;
+    b.querySelector(".progress i").style.width = (upload.received / upload.size * 100).toFixed(1) + "%";
+    b.querySelector(".upload-text").textContent = text;
+    b.querySelector(".upload-retry").hidden = !showRetry;
+  });
+}
+
+document.querySelectorAll(".upload-btn").forEach(b => b.addEventListener("click", () => {
+  if (rec) { setStatus("녹음 중에는 파일을 올릴 수 없어요. 녹음을 멈춘 뒤 올려 주세요."); return; }
+  if (upload) return;
+  uploadInput.value = "";
+  uploadInput.click();
+}));
+uploadInput.addEventListener("change", () => { if (uploadInput.files[0]) startUpload(uploadInput.files[0]); });
+uploadBoxes.forEach(b => {
+  b.querySelector(".upload-retry").addEventListener("click", () => upload && sendParts());
+  b.querySelector(".upload-cancel").addEventListener("click", () => {
+    if (!upload) return;
+    upload.cancelled = true;
+    localStorage.removeItem("vn.upload");
+    upload = null;
+    drawUpload("");
+    setStatus("올리기를 취소했어요.");
+  });
+});
+
+// PC: 파일을 창에 끌어다 놓아도 올린다
+const dropOverlay = document.querySelector(".drop-overlay");
+let dragDepth = 0;
+const hasFiles = e => [...(e.dataTransfer?.types || [])].includes("Files");
+window.addEventListener("dragenter", e => { if (hasFiles(e)) { dragDepth++; dropOverlay.hidden = false; } });
+window.addEventListener("dragleave", e => { if (hasFiles(e) && --dragDepth <= 0) { dragDepth = 0; dropOverlay.hidden = true; } });
+window.addEventListener("dragover", e => { if (hasFiles(e)) e.preventDefault(); });
+window.addEventListener("drop", e => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  dragDepth = 0;
+  dropOverlay.hidden = true;
+  const f = e.dataTransfer.files[0];
+  if (!f) return;
+  if (rec) { setStatus("녹음 중에는 파일을 올릴 수 없어요."); return; }
+  if (upload) { setStatus("다른 파일을 올리는 중이에요."); return; }
+  startUpload(f);
+});
+
+async function startUpload(file) {
+  const ext = (file.name.match(/\.[^.]+$/) || [""])[0].toLowerCase();
+  if (!UPLOAD_EXTS.includes(ext) && !/^(audio|video)\//.test(file.type)) {
+    setStatus(`지원하지 않는 형식이에요 (${ext || file.type || "알 수 없음"}). 녹음·음원·동영상 파일을 올려 주세요.`);
+    return;
+  }
+  upload = { file, size: file.size, received: 0, id: null, cancelled: false };
+  drawUpload("올릴 준비 중...");
+  // 같은 파일을 다시 고르면 끊겼던 데부터 이어 올린다 (페이지를 다시 연 경우)
+  try {
+    const saved = JSON.parse(localStorage.getItem("vn.upload") || "null");
+    if (saved && saved.name === file.name && saved.size === file.size && saved.modified === file.lastModified) {
+      const st = await safeFetchJson(`/api/uploads/${saved.id}`, undefined, 0);
+      upload.id = saved.id;
+      upload.received = st.received;
+      upload.chunk = st.chunk_size;
+    }
+  } catch (e) { /* 이어 올릴 수 없으면 처음부터 */ }
+  if (!upload.id) {
+    const form = new FormData();
+    form.append("filename", file.name || "recording" + ext);
+    form.append("size", String(file.size));
+    form.append("num_speakers", String(numSpeakers()));
+    try {
+      const r = await fetch("/api/uploads", { method: "POST", body: form });
+      const d = await r.json();
+      if (!r.ok) throw new Error(typeof d.detail === "string" ? d.detail : "올리기를 시작하지 못했어요");
+      upload.id = d.upload_id;
+      upload.chunk = d.chunk_size;
+    } catch (e) {
+      upload = null;
+      drawUpload("");
+      setStatus("파일 올리기 실패: " + e.message);
+      return;
+    }
+    localStorage.setItem("vn.upload", JSON.stringify({ id: upload.id, name: file.name, size: file.size, modified: file.lastModified }));
+  }
+  clog("upload_start", { ext, mb: Math.round(file.size / 1e6), resumed: upload.received > 0 });
+  sendParts();
+}
+
+async function sendParts() {
+  const u = upload;
+  if (!u || u.sending) return;
+  u.sending = true;
+  const t0 = Date.now(), r0 = u.received;
+  let fails = 0;
+  try {
+    while (u.received < u.size && !u.cancelled) {
+      const end = Math.min(u.size, u.received + u.chunk);
+      let r;
+      try {
+        r = await fetch(`/api/uploads/${u.id}?offset=${u.received}`, {
+          method: "PUT", body: u.file.slice(u.received, end), headers: { "Content-Type": "application/octet-stream" } });
+      } catch (e) { r = null; }
+      if (u.cancelled) return;
+      if (r && r.ok) {
+        u.received = (await r.json()).received;
+        fails = 0;
+      } else if (r && r.status === 409) {
+        // 서버가 받은 크기와 어긋남: 서버 기준으로 맞춰 다시 보낸다
+        const d = await r.json().catch(() => ({}));
+        if (d.detail && typeof d.detail.received === "number") u.received = d.detail.received;
+        continue;
+      } else if (r && r.status === 404) {
+        localStorage.removeItem("vn.upload");
+        throw new Error("서버에 올리던 파일이 없어요. 처음부터 다시 올려 주세요.");
+      } else if (++fails >= 6) {
+        drawUpload(`연결이 불안정해 멈췄어요 (${fmtSize(u.received)} / ${fmtSize(u.size)}). "이어 올리기"를 눌러 주세요.`, true);
+        clog("upload_stalled", { mb: Math.round(u.received / 1e6) });
+        return;
+      } else {
+        drawUpload(`연결이 끊겨 다시 시도하는 중... (${fails}/5)`);
+        await new Promise(res => setTimeout(res, 1000 * 2 ** fails));
+        continue;
+      }
+      const sec = (Date.now() - t0) / 1000;
+      const speed = sec > 0.5 ? (u.received - r0) / sec : 0;
+      const left = speed ? ` · 남은 시간 약 ${fmtTime((u.size - u.received) / speed)}` : "";
+      drawUpload(`올리는 중 ${(u.received / u.size * 100).toFixed(0)}% (${fmtSize(u.received)} / ${fmtSize(u.size)})${left}`);
+    }
+    if (u.cancelled) return;
+    drawUpload("올리기 끝. 받아쓰기를 준비하는 중...");
+    const d = await safeFetchJson(`/api/uploads/${u.id}/finish`, { method: "POST" }, 2);
+    clog("upload_done", { mb: Math.round(u.size / 1e6) });
+    localStorage.removeItem("vn.upload");
+    upload = null;
+    drawUpload("");
+    loadHistory();
+    pollRecording(d.id);
+  } catch (e) {
+    if (String(e.message).includes("처음부터")) {
+      upload = null;
+      drawUpload("");
+      setStatus("파일 올리기 실패: " + e.message);
+    } else {
+      drawUpload("올리기 실패: " + e.message + ' "이어 올리기"를 눌러 주세요.', true);
+    }
+  } finally {
+    u.sending = false;
+  }
+}

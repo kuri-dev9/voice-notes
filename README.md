@@ -35,6 +35,11 @@ PC와 폰 브라우저 양쪽에서 쓸 수 있도록 반응형으로 만들어�
 - **저전력 모드(녹음만)**: 녹음 방식에서 "저전력"을 고르면 녹음하는 동안 받아쓰기·화자 판별을 전혀 하지 않고 오디오만
   서버에 저장합니다. 화면에는 녹음 중 표시, 경과 시간, 음량 막대, 서버에 저장된 위치만 보이고, 멈추면 한 번에 받아씁니다.
   밖에서 오래 녹음할 때 씁니다(끊겨도 실시간 모드처럼 이어 보냄). 폰은 화면을 켜 둬야 합니다.
+- **녹음 파일 올리기**: "파일 올리기"(PC는 창에 끌어다 놓기도 됨)로 휴대폰 녹음(갤럭시·아이폰 음성 메모 m4a, 3gp·amr),
+  음원(mp3·wav·flac·aac·ogg·opus), 동영상(mp4·mov·mkv·webm, 소리만 씀)을 올리면 녹음과 같은 정밀 처리·요약을 합니다.
+  임시 터널은 요청 하나가 100MB를 넘으면 막아서 8MB 조각으로 나눠 올리고, 끊기면 서버가 받은 데부터 이어 올립니다
+  (페이지를 다시 열었으면 같은 파일을 다시 고르면 이어짐). 원본은 `data/originals/`에 두고, 워커가 ffmpeg로 소리만 뽑아
+  `data/recordings/{id}.wav`로 바꿉니다(컨테이너에는 ffmpeg가 없음). 소리 트랙이 없거나 열 수 없는 파일은 이유와 함께 실패로 표시합니다.
 - **끊김 대비**: 안드로이드 브라우저는 화면이 꺼지면 마이크 소리를 0으로 막고, 오래 꺼 두면 탭을 정리합니다(웹으로는 피할 수 없음).
   소리가 정확히 0으로 들어온 구간은 화면이 다시 켜질 때 알려 주고 결과에도 표시합니다. 페이지가 처음부터 다시 열리면
   서버가 기다리는 동안(실시간 2분, 저전력 10분) "이어서 녹음"으로 같은 녹음에 이어 붙이거나 "여기서 마무리"할 수 있습니다.
@@ -158,6 +163,7 @@ cp .env.example .env
 | `WORKER_PRECISE_VAD_THRESHOLD` | 정밀 처리 말소리 판정 기준 (Silero, 낮을수록 작은 말소리도 받아쓰지만 느려짐) | `0.3` |
 | `WORKER_LIVE_NO_FALLBACK` | 실시간은 temperature fallback 없이 한 번만 받아쓰기 (`0`이면 fallback 켬) | `1` |
 | `STREAM_VAD_SKIP` | 실시간 받아쓰기 전에 말소리를 확인해 없으면 건너뛰기 (`0`이면 끔, compose) | `1` |
+| `UPLOAD_MAX_MB` | 파일 올리기 크기 상한(MB) | `2048` |
 | `STREAM_RESUME_SEC` | 실시간 녹음이 끊긴 뒤 이어 붙이기를 기다리는 시간(초) | `120` |
 | `STREAM_RECORD_RESUME_SEC` | 저전력 녹음이 끊긴 뒤 기다리는 시간(초) | `600` |
 | `WORKER_VAD_NOISE` | 거르기용 VAD가 소리를 키울 때 잡음 바닥 상한 (작을수록 잡음을 말소리로 덜 봄) | `0.02` |
@@ -252,6 +258,10 @@ voice-notes/
 | `GET /api/recordings/{id}/translation` | (준비 중) 번역 결과. 지금은 501 |
 | `GET /api/glossary`, `POST /api/glossary/terms`, `DELETE /api/glossary/terms/{term}` | 용어집 보기·추가·삭제 |
 | `POST /api/recordings/{id}/glossary` | 이 녹음으로 용어집 AI 갱신 다시 돌리기 (API 키 필요) |
+| `POST /api/uploads` | 파일 올리기 시작 (form: filename, size, num_speakers) → `upload_id`, `chunk_size` |
+| `PUT /api/uploads/{uid}?offset=N` | 조각 올리기 (본문 = 파일 바이트, offset이 서버가 받은 크기와 다르면 409와 `received`) |
+| `GET /api/uploads/{uid}` | 지금까지 받은 크기 (이어 올리기용) |
+| `POST /api/uploads/{uid}/finish` | 다 올림 → 녹음 항목을 만들고 변환·정밀 처리·요약 시작 |
 | `GET /api/stream/{id}` | 실시간·저전력 녹음이 끊긴 뒤 서버가 아직 기다리는지 (이어서 녹음용) |
 | `POST /api/client-log` | 브라우저 진단 기록 `{page, events:[{ev, t, ...}]}` → `data/client_log.jsonl` |
 | `WS /ws/stream` | 실시간 녹음. 브라우저→서버: int16 PCM(16kHz 모노) 바이너리, `{"type":"stop"}` / 서버→브라우저: `session`, `ack`, `update`(확정 줄·임시 텍스트), `final`, `state`(받아쓰는 중/조용함). 재연결: `?resume=<id>` (페이지를 다시 불러왔으면 `&reload=1`), 저전력: `?mode=record` |

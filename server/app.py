@@ -26,7 +26,15 @@ META_FILE = DATA_DIR / "meta.json"
 # 녹음이 끝날 때마다 AI가 전사본을 읽고 갱신한다 (server/glossary.py). 처음 만들 때 glossary.txt가 있으면 기본값으로 쓴다.
 GLOSSARY = Glossary(DATA_DIR / "glossary.json", seed_txt=DATA_DIR / "glossary.txt")
 
-for d in (RECORDINGS_DIR, TRANSCRIPTS_DIR, SUMMARIES_DIR):
+# 올린 녹음·동영상 파일: 원본은 originals/에 보관하고, 워커가 소리만 뽑아 recordings/{id}.wav로 바꾼다
+ORIGINALS_DIR = DATA_DIR / "originals"
+UPLOADS_DIR = DATA_DIR / "uploads"   # 조각으로 올리는 중인 파일
+UPLOAD_MAX = int(os.environ.get("UPLOAD_MAX_MB", "2048")) * 1024 * 1024
+UPLOAD_CHUNK = 8 * 1024 * 1024       # 임시 터널은 요청 하나가 100MB를 넘으면 막아서 조각으로 나눠 받는다
+UPLOAD_EXTS = {".m4a", ".aac", ".3gp", ".3gpp", ".amr", ".mp3", ".wav", ".flac", ".ogg", ".oga", ".opus", ".webm",
+               ".mp4", ".m4v", ".mov", ".mkv", ".avi", ".wma", ".caf", ".aiff", ".aif"}
+
+for d in (RECORDINGS_DIR, TRANSCRIPTS_DIR, SUMMARIES_DIR, ORIGINALS_DIR, UPLOADS_DIR):
     d.mkdir(parents=True, exist_ok=True)
 
 # 전사/화자 분리는 macOS에서 직접 실행하는 추론 워커(worker/app.py)가 맡는다.
@@ -75,7 +83,7 @@ def mark_interrupted():
             item["summary_error"] = "서버 재시작으로 요약이 중단됐어요. '요약 다시 만들기'를 눌러 주세요."
             item.pop("summary_wait", None)
             changed = True
-        elif item.get("status") in ("transcribing", "queued"):
+        elif item.get("status") in ("transcribing", "queued", "converting"):
             item["status"] = "error"
             item["error"] = "서버 재시작으로 처리가 중단됐어요. 다시 시도해주세요."
             changed = True
@@ -90,6 +98,10 @@ def mark_interrupted():
             changed = True
     if changed:
         write_meta(items)
+    # 하루 넘게 마치지 않은 조각 올리기는 지운다
+    for d in UPLOADS_DIR.iterdir():
+        if d.is_dir() and time.time() - d.stat().st_mtime > 86400:
+            shutil.rmtree(d, ignore_errors=True)
 
 
 def glossary() -> str:
@@ -347,6 +359,98 @@ def create_recording(
     return {"id": rec_id, "status": "transcribing"}
 
 
+# ---------- 녹음 파일 올리기 (조각 업로드) ----------
+# POST /api/uploads → PUT /api/uploads/{uid}?offset=N (8MB씩, 끊기면 GET으로 받은 크기를 보고 이어서) → POST .../finish
+def _upload_dir(uid: str) -> Path:
+    if not uid.isalnum():
+        raise HTTPException(400, "bad id")
+    d = UPLOADS_DIR / uid
+    if not (d / "info.json").exists():
+        raise HTTPException(404, "올리던 파일이 없어요 (하루가 지나 지워졌을 수 있어요). 처음부터 다시 올려 주세요.")
+    return d
+
+
+@app.post("/api/uploads")
+def start_upload(filename: str = Form(...), size: int = Form(...), num_speakers: int = Form(0)):
+    ext = Path(filename).suffix.lower()
+    if ext not in UPLOAD_EXTS:
+        raise HTTPException(415, f"지원하지 않는 형식이에요 ({ext or '확장자 없음'}). 녹음·음원·동영상 파일을 올려 주세요.")
+    if size <= 0 or size > UPLOAD_MAX:
+        raise HTTPException(413, f"파일이 너무 커요 (최대 {UPLOAD_MAX // 1024 // 1024}MB)")
+    uid = uuid.uuid4().hex
+    d = UPLOADS_DIR / uid
+    d.mkdir()
+    (d / "data").touch()
+    (d / "info.json").write_text(json.dumps({"filename": Path(filename).name[:200], "size": size, "ext": ext,
+                                             "num_speakers": num_speakers}, ensure_ascii=False), encoding="utf-8")
+    return {"upload_id": uid, "chunk_size": UPLOAD_CHUNK, "received": 0}
+
+
+@app.get("/api/uploads/{uid}")
+def upload_status(uid: str):
+    d = _upload_dir(uid)
+    return {"upload_id": uid, "received": (d / "data").stat().st_size, "chunk_size": UPLOAD_CHUNK}
+
+
+@app.put("/api/uploads/{uid}")
+async def upload_chunk(uid: str, offset: int, request: Request):
+    d = _upload_dir(uid)
+    info = json.loads((d / "info.json").read_text(encoding="utf-8"))
+    part = d / "data"
+    have = part.stat().st_size
+    if offset != have:
+        # 앞 조각이 빠졌거나 이미 받은 조각: 받은 크기를 알려 주면 브라우저가 거기서부터 다시 보낸다
+        raise HTTPException(409, detail={"received": have})
+    written = 0
+    with part.open("ab") as f:
+        async for chunk in request.stream():
+            written += len(chunk)
+            if written > UPLOAD_CHUNK * 2 or have + written > info["size"]:
+                f.truncate(have)
+                raise HTTPException(413, "조각이 너무 커요")
+            f.write(chunk)
+    return {"received": have + written}
+
+
+@app.post("/api/uploads/{uid}/finish")
+def finish_upload(uid: str, background_tasks: BackgroundTasks):
+    d = _upload_dir(uid)
+    info = json.loads((d / "info.json").read_text(encoding="utf-8"))
+    got = (d / "data").stat().st_size
+    if got != info["size"]:
+        raise HTTPException(409, detail={"received": got, "message": "아직 다 올리지 않았어요"})
+    rec_id = datetime.now().strftime("%Y%m%d_%H%M%S_") + uuid.uuid4().hex[:6]
+    orig = ORIGINALS_DIR / f"{rec_id}{info['ext']}"
+    (d / "data").replace(orig)
+    shutil.rmtree(d, ignore_errors=True)
+    upsert_meta({"id": rec_id, "created_at": datetime.now().isoformat(), "status": "converting", "source": "upload",
+                 "filename": info["filename"], "file_size": info["size"], "num_speakers": info["num_speakers"] or None})
+    background_tasks.add_task(convert_and_process, rec_id, orig)
+    return {"id": rec_id, "status": "converting"}
+
+
+def convert_and_process(rec_id: str, orig: Path) -> None:
+    """워커가 원본에서 소리만 뽑아 16kHz wav로 바꾸고(컨테이너엔 ffmpeg가 없음), 녹음과 같은 정밀 처리를 탄다"""
+    wav = RECORDINGS_DIR / f"{rec_id}.wav"
+    try:
+        res = requests.post(f"{WORKER_URL}/convert", timeout=(5, 3600), data={
+            "src": str(orig.relative_to(DATA_DIR)), "dst": str(wav.relative_to(DATA_DIR))})
+    except requests.ConnectionError:
+        res = None
+        why = "추론 워커에 연결할 수 없어요. ./vn.sh worker start 로 워커를 켜주세요."
+    if res is not None and not res.ok:
+        try:
+            why = res.json().get("detail") or res.text[:300]
+        except ValueError:
+            why = res.text[:300]
+    if res is None or not res.ok:
+        upsert_meta({**(get_meta(rec_id) or {"id": rec_id, "created_at": datetime.now().isoformat()}),
+                     "status": "error", "error": f"파일 변환 실패: {why}"})
+        return
+    upsert_meta({**get_meta(rec_id), "duration": res.json()["duration"]})
+    process_recording(rec_id, wav)
+
+
 @app.post("/api/recordings/partial")
 def transcribe_partial(
     audio: UploadFile = File(...),
@@ -437,7 +541,13 @@ def retry_recording(rec_id: str, background_tasks: BackgroundTasks):
         raise HTTPException(404, "not found")
     audio_path = find_audio_path(rec_id)
     if audio_path is None:
-        raise HTTPException(404, "원본 음성 파일을 찾을 수 없어요")
+        # 올린 파일의 변환이 실패했던 경우: 원본으로 다시 변환부터
+        orig = next(ORIGINALS_DIR.glob(f"{rec_id}.*"), None)
+        if orig is None:
+            raise HTTPException(404, "원본 음성 파일을 찾을 수 없어요")
+        upsert_meta({**entry, "status": "converting", "error": None})
+        background_tasks.add_task(convert_and_process, rec_id, orig)
+        return {"id": rec_id, "status": "converting"}
 
     upsert_meta({**entry, "status": "transcribing"})
     background_tasks.add_task(process_recording, rec_id, audio_path)
