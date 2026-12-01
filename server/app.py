@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 import requests
-from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
 
 from server.glossary import Glossary, ai_update
@@ -479,7 +479,13 @@ def get_translation(rec_id: str):
 # 브라우저 → (WebSocket, 16kHz int16 PCM) → StreamSession → 워커. 연결이 끊겨도 세션은 RESUME_SEC 동안 유지되어
 # 같은 id로 다시 붙으면 서버가 받은 지점부터 이어 받는다. 그 안에 안 돌아오면 받은 데까지로 마무리한다.
 SESSIONS: dict[str, StreamSession] = {}
-RESUME_SEC = 120
+RESUME_SEC = int(os.environ.get("STREAM_RESUME_SEC", "120"))
+# 저전력(녹음만): 밖에서 오래 쓰다 화면이 꺼지거나 탭이 정리될 수 있어 더 오래 기다린다
+RECORD_RESUME_SEC = int(os.environ.get("STREAM_RECORD_RESUME_SEC", "600"))
+
+
+def resume_sec(sess: StreamSession) -> int:
+    return RECORD_RESUME_SEC if sess.record_only else RESUME_SEC
 
 
 async def finalize_stream(sess: StreamSession) -> None:
@@ -507,6 +513,9 @@ async def finalize_stream(sess: StreamSession) -> None:
 
     entry = dict(get_meta(sess.id) or {"id": sess.id, "created_at": datetime.now().isoformat()})
     entry.update(status="transcribing", duration=round(sess.now, 3))
+    sess._close_zero()
+    # 화면 꺼짐 등으로 녹음이 멈춘 구간: 결과 화면에 알려 준다
+    entry.update(muted=sess.muted or None, gaps=sess.gaps or None)
     if not sess.record_only:
         entry.update(live_stats={**sess.stats, "stt_sec": round(sess.stats["stt_sec"], 2),
                              "recluster_sec": round(sess.stats["recluster_sec"], 2),
@@ -516,9 +525,10 @@ async def finalize_stream(sess: StreamSession) -> None:
     asyncio.get_running_loop().run_in_executor(None, process_recording, sess.id, wav)
 
 
-async def expire_if_abandoned(sess: StreamSession) -> None:
-    await asyncio.sleep(RESUME_SEC)
-    if sess.ws is None and sess.id in SESSIONS:
+async def expire_if_abandoned(sess: StreamSession, seq: int) -> None:
+    await asyncio.sleep(resume_sec(sess))
+    # seq: 그 사이 다시 붙었다 또 끊긴 경우, 예전 끊김 기준으로 일찍 마무리하지 않는다
+    if sess.ws is None and sess.id in SESSIONS and sess.disc_seq == seq:
         print(f"[voice-notes] {sess.id} 재연결이 없어 받은 데까지로 마무리합니다")
         await finalize_stream(sess)
 
@@ -559,7 +569,8 @@ async def ticker(sess: StreamSession) -> None:
 
 
 @app.websocket("/ws/stream")
-async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_sim: float = 0.0, mode: str = ""):
+async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_sim: float = 0.0, mode: str = "",
+                    reload: int = 0):
     await ws.accept()
     sess = SESSIONS.get(resume) if resume else None
     if resume and sess is None:
@@ -578,6 +589,10 @@ async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_
                      "live": not record_only, "record_only": record_only or None,
                      "num_speakers": num_speakers or None})
         asyncio.create_task(ticker(sess))
+    elif reload:
+        # 페이지가 다시 불러와져 브라우저에 남은 오디오가 없다: 끊긴 동안은 녹음되지 않은 구간으로 남긴다
+        lost = time.time() - sess.disc_at if sess.ws is None and getattr(sess, "disc_at", None) else 0.0
+        sess.gaps.append({"at": round(sess.now, 1), "lost": round(lost)})
     sess.ws = ws
     await ws.send_json({"type": "session", "id": sess.id, "received": sess.total})
     if resume:
@@ -602,7 +617,51 @@ async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_
     except WebSocketDisconnect:
         if sess.ws is ws:
             sess.ws = None
-            asyncio.create_task(expire_if_abandoned(sess))
+            sess.disc_at = time.time()
+            sess.disc_seq = getattr(sess, "disc_seq", 0) + 1
+            asyncio.create_task(expire_if_abandoned(sess, sess.disc_seq))
+
+
+@app.get("/api/stream/{rec_id}")
+def stream_status(rec_id: str):
+    """페이지를 다시 불러온 뒤 "이어서 녹음"을 보여 줄지: 서버가 아직 이 녹음을 기다리고 있는지"""
+    sess = SESSIONS.get(rec_id)
+    if sess is None or getattr(sess, "finalizing", False):
+        return {"alive": False}
+    left = resume_sec(sess) - (time.time() - sess.disc_at) if sess.ws is None and getattr(sess, "disc_at", None) else None
+    return {"alive": True, "connected": sess.ws is not None, "received": sess.total, "seconds": round(sess.now, 1),
+            "record_only": sess.record_only, "seconds_left": round(left) if left is not None else None}
+
+
+# ---------- 휴대폰 진단 기록 ----------
+# 녹음 시작이 멈추는 단계를 찾으려고, 브라우저가 단계마다 짧게 남긴다 (data/client_log.jsonl).
+# 개인정보 없이 단계 이름·시각·에러 이름·UA만 남기고, 한 줄 길이와 파일 크기를 제한한다
+CLIENT_LOG = DATA_DIR / "client_log.jsonl"
+CLIENT_LOG_MAX = 5 * 1024 * 1024
+
+
+@app.post("/api/client-log")
+async def client_log(request: Request):
+    try:
+        body = json.loads((await request.body())[:8000] or b"{}")
+    except ValueError:
+        raise HTTPException(400, "bad json")
+    events = body.get("events") if isinstance(body, dict) else None
+    if not isinstance(events, list):
+        raise HTTPException(400, "events required")
+    now = datetime.now().isoformat(timespec="milliseconds")
+    ua = request.headers.get("user-agent", "")[:200]
+    lines = []
+    for ev in events[:50]:
+        if isinstance(ev, dict):
+            line = {"at": now, "page": str(body.get("page", ""))[:16], "ua": ua,
+                    **{str(k)[:30]: (v if isinstance(v, (int, float, bool)) or v is None else str(v)[:200]) for k, v in ev.items()}}
+            lines.append(json.dumps(line, ensure_ascii=False))
+    if CLIENT_LOG.exists() and CLIENT_LOG.stat().st_size > CLIENT_LOG_MAX:
+        CLIENT_LOG.replace(CLIENT_LOG.with_suffix(".old.jsonl"))
+    with CLIENT_LOG.open("a", encoding="utf-8") as f:
+        f.write("".join(l + "\n" for l in lines))
+    return {"ok": True}
 
 
 app.mount("/", StaticFiles(directory="/app/public", html=True), name="public")

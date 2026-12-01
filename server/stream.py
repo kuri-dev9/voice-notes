@@ -187,6 +187,12 @@ class StreamSession:
         self.activity = "listening"  # 화면 표시용: listening(시작) | transcribing(말이 있어 받아쓰는 중) | silence(조용함)
         self.sent_log: list[tuple[float, str, str]] = []  # 확정된 문장 (끝 시각, 정규화 글자, 원래 글자): 반복 거르기용
         self.level_carry = np.zeros(0, dtype=np.float32)
+        # 소리가 정확히 0으로 들어온 구간(초). 안드로이드 브라우저는 화면이 꺼지면 마이크를 막고 0을 보낸다.
+        # 진짜 조용한 방도 잡음이 있어 정확히 0이 되지는 않으므로, 1초 넘게 이어지면 "녹음이 멈춘 구간"으로 본다
+        self.zero_from: int | None = None
+        self.muted: list[list[float]] = []
+        # 페이지가 다시 불러와져 이어 붙인 지점: 그 사이 소리는 아예 없다 {at(초), lost(초, 대략)}
+        self.gaps: list[dict] = []
 
     # ---------- 오디오 입력 ----------
     def feed(self, data: bytes) -> None:
@@ -194,6 +200,11 @@ class StreamSession:
             data = data[:-1]
         self.pcm.write(data)
         x = np.frombuffer(data, dtype="<i2").astype(np.float32) / 32768.0
+        if len(x) and not np.any(x):
+            if self.zero_from is None:
+                self.zero_from = self.total
+        elif len(x):
+            self._close_zero()
         self.audio = np.concatenate([self.audio, x])
         self.total += len(x)
         y = np.concatenate([self.level_carry, x])
@@ -201,6 +212,16 @@ class StreamSession:
         if n:
             self.level = (self.level + np.sqrt(np.mean(y[: n * VAD_FRAME].reshape(n, VAD_FRAME) ** 2, axis=1)).tolist())[-3000:]
         self.level_carry = y[n * VAD_FRAME:]
+
+    def _close_zero(self) -> None:
+        if self.zero_from is not None and self.total - self.zero_from >= SR:
+            self.muted.append([round(self.zero_from / SR, 1), round(self.total / SR, 1)])
+        self.zero_from = None
+
+    def muted_spans(self) -> list[list[float]]:
+        """0으로 들어온 구간(지금 이어지는 것 포함)"""
+        cur = [[round(self.zero_from / SR, 1), round(self.now, 1)]] if self.zero_from is not None and self.total - self.zero_from >= SR else []
+        return self.muted + cur
 
     def vad_gain(self) -> float:
         """워커 hallucination.speech_spans와 같은 식: 큰 소리는 0.1로, 잡음 바닥은 VAD_NOISE를 넘지 않게. 0이면 워커가 조각에서 잰다."""

@@ -126,6 +126,12 @@
   .mode-select { border: 1px solid var(--border); border-radius: 8px; padding: 7px 6px; font-size: 0.85em; background: var(--card); color: var(--text); font-family: inherit; }
   .record-card-mobile { flex-wrap: wrap; gap: 8px; }
   .rec-dot { color: var(--danger); font-size: 0.8em; animation: caret 1.2s steps(1) infinite; }
+  /* 페이지가 다시 불러와졌을 때 이어서 녹음 / 화면 꺼짐으로 멈춘 구간 안내 */
+  .resume-box { margin: 8px 0; padding: 10px 12px; border: 1px solid var(--accent); border-radius: 10px; font-size: 0.85em; }
+  .resume-box[hidden] { display: none; }
+  .resume-btns { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+  .resume-btns .btn { font-size: 0.9em; padding: 8px 12px; }
+  .muted-note { font-size: 0.82em; color: var(--danger); background: var(--sidebar); border-radius: 8px; padding: 8px 10px; margin-bottom: 10px; }
   .reproc-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
   .reproc-row .btn { font-size: 0.82em; padding: 8px 12px; }
   .gl-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
@@ -192,6 +198,7 @@
     <button class="new-btn rec-btn">녹음 시작</button>
     <div class="live-activity" hidden><div class="level-meter" aria-hidden="true"><i></i></div><span class="live-state">듣는 중</span></div>
     <div class="status-text status-el" style="margin-bottom: 14px;"></div>
+    <div class="resume-box" hidden><div class="resume-text"></div><div class="resume-btns"><button class="btn btn-primary resume-btn">이어서 녹음</button><button class="btn btn-ghost resume-end-btn">여기서 마무리</button></div></div>
     <div class="hist-list"></div>
   </aside>
 
@@ -213,6 +220,7 @@
         <div>
           <div style="font-weight:600;">대화를 녹음해보세요</div>
           <div class="status-text status-el" style="margin-top:2px;"></div>
+          <div class="resume-box" hidden><div class="resume-text"></div><div class="resume-btns"><button class="btn btn-primary resume-btn">이어서 녹음</button><button class="btn btn-ghost resume-end-btn">여기서 마무리</button></div></div>
           <div class="live-activity" hidden><div class="level-meter" aria-hidden="true"><i></i></div><span class="live-state">듣는 중</span></div>
         </div>
         <div style="display:flex; gap:8px; align-items:center;">

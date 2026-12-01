@@ -4,7 +4,43 @@
 // AudioWorklet/WebSocket을 못 쓰는 환경에서는 예전 방식(녹음 후 업로드)으로 동작한다.
 
 const TARGET_RATE = 16000;
-const RECONNECT_LIMIT_MS = 110000; // 서버는 끊긴 세션을 120초 동안 기다린다
+// 서버는 끊긴 세션을 실시간 120초, 저전력 600초 동안 기다린다 (STREAM_RESUME_SEC / STREAM_RECORD_RESUME_SEC)
+const reconnectLimitMs = recordOnly => recordOnly ? 590000 : 110000;
+
+// ---------------------------------------------------------------------------
+// 휴대폰 진단 기록: 녹음 시작이 어느 단계에서 멈추는지 휴대폰 밖에서 알 수 없어서, 단계마다 서버에 짧게 남긴다
+// (data/client_log.jsonl). 단계 이름·페이지 열린 뒤 시간(ms)·에러 이름만 보낸다
+// ---------------------------------------------------------------------------
+const PAGE_ID = Math.random().toString(36).slice(2, 10);
+let clogQueue = [], clogTimer = null;
+function clog(ev, extra) {
+  clogQueue.push({ ev, t: Math.round(performance.now()), ...extra });
+  if (!clogTimer) clogTimer = setTimeout(flushClog, 1000);
+}
+function flushClog(beacon) {
+  clearTimeout(clogTimer);
+  clogTimer = null;
+  if (!clogQueue.length) return;
+  const body = JSON.stringify({ page: PAGE_ID, events: clogQueue.splice(0, 50) });
+  try {
+    if (beacon && navigator.sendBeacon) navigator.sendBeacon("/api/client-log", new Blob([body], { type: "application/json" }));
+    else fetch("/api/client-log", { method: "POST", body, headers: { "Content-Type": "application/json" }, keepalive: true }).catch(() => {});
+  } catch (e) { /* 진단 기록 실패는 무시 */ }
+  if (clogQueue.length) clogTimer = setTimeout(flushClog, 1000);
+}
+const errName = e => (e && (e.name || "") + (e.message ? ": " + e.message : "")) || String(e);
+clog("load", {
+  nav: (performance.getEntriesByType && performance.getEntriesByType("navigation")[0] || {}).type
+    || ["navigate", "reload", "back_forward"][performance.navigation && performance.navigation.type] || "unknown",
+  vis: document.visibilityState, worklet: !!window.AudioWorkletNode, active: !!localStorage.getItem("vn.active"),
+});
+document.addEventListener("visibilitychange", () => clog("visibility", { vis: document.visibilityState, rec: !!rec }));
+window.addEventListener("pagehide", e => { clog("pagehide", { persisted: e.persisted, rec: !!rec }); flushClog(true); });
+window.addEventListener("pageshow", e => clog("pageshow", { persisted: e.persisted }));
+document.addEventListener("freeze", () => { clog("freeze"); flushClog(true); });
+document.addEventListener("resume", () => clog("resume"));
+window.addEventListener("error", e => clog("js_error", { msg: e.message, line: e.lineno }));
+window.addEventListener("unhandledrejection", e => clog("js_reject", { msg: errName(e.reason) }));
 
 let activeViewId = null;
 let rec = null; // 진행 중인 녹음 상태 (stream 또는 legacy)
@@ -154,7 +190,7 @@ function withTimeout(promise, ms, what) {
   let timer;
   return Promise.race([
     promise,
-    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${what} 시간 초과`)), ms); }),
+    new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error(`${what} 시간 초과`), { timeout: true })), ms); }),
   ]).finally(() => clearTimeout(timer));
 }
 
@@ -168,7 +204,19 @@ function createAudioContext() {
   return ctx;
 }
 
+// 마이크 권한 창은 사용자가 고르는 시간이 필요해서 길게 기다린다. 그래도 응답이 없으면(안드로이드에서 권한을
+// 허락했는데 getUserMedia가 끝나지 않는 경우가 있다) 버튼을 다시 누를 수 있게 하고, 늦게라도 응답이 오면 이어서 시작한다
+const GUM_TIMEOUT_MS = 10000;
+const AUDIO_OPTS = {
+  // 대면 대화 + 스피커로 재생되는 소리(라디오 등)까지 잡아야 해서, 브라우저의 에코 캔슬링/잡음
+  // 억제를 끈다. 켜져 있으면 "내 스피커에서 나는 소리"로 인식해 오히려 지워버린다.
+  audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+};
+let attemptSeq = 0;
+let waitingPerm = null; // 시간 초과로 기다리는 시도 {attempt, ctx, resume}: 권한이 바뀌면 이어서 시작한다
+
 recBtns.forEach(btn => btn.addEventListener("click", async () => {
+  clog("click", { rec: rec ? rec.mode : null, disabled: recBtns[0].disabled, mode: recMode() });
   if (rec) {
     recBtns.forEach(b => b.disabled = true);
     if (rec.mode === "stream") await stopStream();
@@ -176,39 +224,109 @@ recBtns.forEach(btn => btn.addEventListener("click", async () => {
     return;
   }
   if (recBtns[0].disabled) return; // 준비 중에 또 누름
+  startRecording(null);
+}));
+
+async function startRecording(resume) {
+  const attempt = ++attemptSeq;
+  waitingPerm = null;
   recBtns.forEach(b => b.disabled = true);
+  showResumeBox(null);
   setStatus("마이크 준비 중...");
   const useStream = !!(window.AudioWorkletNode && window.WebSocket);
   const ctx = useStream ? createAudioContext() : null;
+  clog("ctx", { state: ctx ? ctx.state : null, rate: ctx ? ctx.sampleRate : null });
+  clog("gum_call");
+  const gum = navigator.mediaDevices.getUserMedia(AUDIO_OPTS);
   let stream;
   try {
-    // 대면 대화 + 스피커로 재생되는 소리(라디오 등)까지 잡아야 해서, 브라우저의 에코 캔슬링/잡음
-    // 억제를 끈다. 켜져 있으면 "내 스피커에서 나는 소리"로 인식해 오히려 지워버린다.
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
-    });
+    stream = await withTimeout(gum, GUM_TIMEOUT_MS, "마이크 권한");
   } catch (e) {
+    if (e.timeout) {
+      clog("gum_timeout");
+      recBtns.forEach(b => b.disabled = false);
+      setStatus("마이크 권한을 기다리고 있어요. 권한을 허락했다면 녹음 시작을 다시 눌러 주세요.");
+      waitingPerm = { attempt, ctx, resume };
+      gum.then(s => {
+        clog("gum_late_ok");
+        if (attempt === attemptSeq && !rec) continueStart(attempt, s, ctx, resume);
+        else { s.getTracks().forEach(t => t.stop()); if (ctx) ctx.close().catch(() => {}); }
+      }, err => clog("gum_late_err", { err: errName(err) }));
+      return;
+    }
+    clog("gum_err", { err: errName(e) });
     if (ctx) ctx.close().catch(() => {});
     recBtns.forEach(b => b.disabled = false);
     setStatus("마이크 접근 권한이 필요해요: " + e.message);
+    if (resume) showResumeBox(resume);
     return;
   }
+  clog("gum_ok");
+  continueStart(attempt, stream, ctx, resume);
+}
+
+async function continueStart(attempt, stream, ctx, resume) {
+  if (waitingPerm && waitingPerm.attempt === attempt) waitingPerm = null;
+  recBtns.forEach(b => b.disabled = true);
+  watchTracks(stream);
   activeViewId = null;
-  if (useStream && ctx) {
+  if (ctx) {
     try {
-      await startStream(stream, ctx);
+      await startStream(stream, ctx, resume);
       return;
     } catch (e) {
+      clog("stream_err", { err: errName(e), ctx: ctx.state });
       console.warn("실시간 모드를 쓸 수 없어 녹음 후 업로드 방식으로 전환:", e);
       ctx.close().catch(() => {});
       if (rec) { try { rec.ws && rec.ws.close(); rec.audio.ctx.close(); } catch (_) {} rec = null; }
+      if (e.sessionGone) {
+        // 이어 붙일 녹음이 이미 마무리됨: 새 녹음을 몰래 시작하지 않는다
+        stream.getTracks().forEach(t => t.stop());
+        localStorage.removeItem("vn.active");
+        recBtns.forEach(b => b.disabled = false);
+        setStatus("이어서 녹음할 녹음이 이미 마무리됐어요. 지난 기록에서 볼 수 있어요.");
+        loadHistory();
+        return;
+      }
       setStatus(`실시간 변환을 시작하지 못했어요 (${e.message}). 녹음 후 변환 방식으로 녹음해요.`);
       startLegacy(stream, true);
       return;
     }
   }
   startLegacy(stream);
-}));
+}
+
+// 권한 상태가 바뀌면 기록하고, 권한 창 응답을 기다리다 시간이 넘은 시도가 있으면 다시 마이크를 열어 이어서 시작한다
+// (권한이 이미 허락된 뒤에는 getUserMedia에 사용자 동작이 필요 없다)
+if (navigator.permissions && navigator.permissions.query) {
+  navigator.permissions.query({ name: "microphone" }).then(st => {
+    clog("perm", { state: st.state });
+    st.onchange = () => {
+      clog("perm_change", { state: st.state });
+      const w = waitingPerm;
+      if (st.state !== "granted" || !w || rec) return;
+      setTimeout(() => {
+        if (waitingPerm !== w || rec) return; // 그 사이 늦은 응답으로 이미 시작함
+        clog("gum_retry");
+        navigator.mediaDevices.getUserMedia(AUDIO_OPTS).then(s => {
+          clog("gum_retry_ok");
+          if (waitingPerm === w && !rec) continueStart(w.attempt, s, w.ctx, w.resume);
+          else s.getTracks().forEach(t => t.stop());
+        }, err => clog("gum_retry_err", { err: errName(err) }));
+      }, 1500);
+    };
+  }).catch(e => clog("perm", { state: "unknown", err: errName(e) }));
+}
+
+// 마이크 트랙 상태: 화면이 꺼지면 안드로이드 브라우저가 mute 시키거나 소리를 0으로 보낸다
+function watchTracks(stream) {
+  stream.getAudioTracks().forEach(t => {
+    clog("track", { state: t.readyState, muted: t.muted });
+    t.onmute = () => clog("track_mute", { vis: document.visibilityState });
+    t.onunmute = () => clog("track_unmute", { vis: document.visibilityState });
+    t.onended = () => clog("track_ended", { vis: document.visibilityState });
+  });
+}
 
 // ---------------------------------------------------------------------------
 // 실시간 스트리밍
@@ -275,6 +393,7 @@ async function openAudio(stream, ctx) {
   const url = URL.createObjectURL(new Blob([WORKLET_SRC], { type: "application/javascript" }));
   try {
     await withTimeout(ctx.audioWorklet.addModule(url), STEP_TIMEOUT_MS, "소리 처리 장치 불러오기");
+    clog("worklet_ok");
   } finally {
     URL.revokeObjectURL(url);
   }
@@ -285,6 +404,7 @@ async function openAudio(stream, ctx) {
   mute.gain.value = 0;
   node.connect(mute).connect(ctx.destination);
   if (ctx.state !== "running") await withTimeout(ctx.resume(), STEP_TIMEOUT_MS, "소리 장치 켜기");
+  clog("ctx_running", { state: ctx.state });
   return { ctx, node, resample: makeResampler(ctx.sampleRate) };
 }
 
@@ -300,28 +420,42 @@ async function requestWakeLock() {
   } catch (e) { /* 지원 안 하면 무시 */ }
 }
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible" && rec && rec.mode === "stream") requestWakeLock();
+  if (document.visibilityState === "visible" && rec && rec.mode === "stream") {
+    requestWakeLock();
+    showMutedNotice();
+  }
 });
 
-async function startStream(stream, ctx) {
+// resume: 페이지가 다시 불러와진 뒤 이어서 녹음할 때 {id, received, record_only} (서버 /api/stream/{id})
+async function startStream(stream, ctx, resume) {
   const audio = await openAudio(stream, ctx);
-  const recordOnly = recMode() === "record";
+  const recordOnly = resume ? !!resume.record_only : recMode() === "record";
+  const startAt = resume ? resume.received : 0;
   rec = {
     mode: "stream", stream, audio, recordOnly,
-    id: null, ws: null,
+    id: resume ? resume.id : null, ws: null,
     queue: [],        // 서버가 아직 받았다고 확인하지 않은 프레임 {start, end, data(Int16Array)}
-    produced: 0,      // 지금까지 만든 샘플 수
-    acked: 0,         // 서버가 받았다고 확인한 샘플 수
+    produced: startAt, // 지금까지 만든 샘플 수 (이어서 녹음하면 서버가 받은 데부터)
+    acked: startAt,    // 서버가 받았다고 확인한 샘플 수
+    zeroFrom: null, muted: [], mutedShown: 0, zeroWarned: false,  // 소리가 정확히 0으로 들어온 구간(샘플)
     lines: [], open: { speaker: null, text: "" }, tentative: "",
     stopping: false, finalMsg: null, disconnectedAt: null, wakeLock: null,
   };
   audio.node.port.onmessage = e => onAudioFrame(audio.resample(e.data));
 
   setStatus("서버에 연결하는 중...");
-  await connect(recordOnly ? { num_speakers: numSpeakers(), mode: "record" } : { num_speakers: numSpeakers() }, true);
+  await connect(resume ? { resume: resume.id, reload: 1 }
+    : recordOnly ? { num_speakers: numSpeakers(), mode: "record" } : { num_speakers: numSpeakers() }, true);
+  // 페이지가 다시 불러와져도 이어 붙일 수 있게 진행 중인 녹음을 기억한다 (멈추거나 마무리되면 지움)
+  localStorage.setItem("vn.active", JSON.stringify({ id: rec.id, record_only: recordOnly }));
+  if (resume) pendingResume = null;
   setRecordingUi(true);
   showActivity(true);
-  if (recordOnly) {
+  if (resume) {
+    setStatus(`${fmtTime(startAt / TARGET_RATE)}에 이어서 녹음 중이에요. 끊긴 동안의 소리는 녹음되지 않았어요.`);
+    if (recordOnly) transcriptEl.innerHTML = `<div class="empty-hint">저전력 모드예요. 녹음만 하고, 멈추면 한 번에 받아써요.</div>`;
+    else renderLive();
+  } else if (recordOnly) {
     setStatus("녹음 중 · 저전력 (받아쓰기는 멈춘 뒤에)");
     transcriptEl.innerHTML = `<div class="empty-hint">저전력 모드예요. 녹음만 하고, 멈추면 한 번에 받아써요.</div>`;
     summaryEl.innerHTML = `<div class="empty-hint">녹음이 끝나면 받아쓰고 정리해요.</div>`;
@@ -337,11 +471,36 @@ function onAudioFrame(f32) {
   let sum = 0;
   for (let i = 0; i < f32.length; i++) sum += f32[i] * f32[i];
   rec.level = Math.max(rec.level || 0, Math.sqrt(sum / f32.length));
+  // 화면이 꺼지면 브라우저가 마이크를 막아 소리가 정확히 0으로 들어온다 (진짜 조용한 방도 잡음이 있어 0은 아님)
+  if (sum === 0) {
+    if (rec.zeroFrom === null) rec.zeroFrom = rec.produced;
+    if (!rec.zeroWarned && document.visibilityState === "visible" && rec.produced - rec.zeroFrom > 3 * TARGET_RATE) {
+      rec.zeroWarned = true;
+      clog("zero_visible");
+      setStatus("마이크 소리가 들어오지 않아요. 다른 앱이 마이크를 쓰고 있지 않은지 확인해 주세요.");
+    }
+  } else if (rec.zeroFrom !== null) {
+    if (rec.produced - rec.zeroFrom >= TARGET_RATE) {
+      rec.muted.push([rec.zeroFrom, rec.produced]);
+      clog("zero_span", { from: Math.round(rec.zeroFrom / TARGET_RATE), to: Math.round(rec.produced / TARGET_RATE) });
+    }
+    rec.zeroFrom = null;
+    rec.zeroWarned = false;
+    showMutedNotice();
+  }
   const data = toInt16(f32);
   const frame = { start: rec.produced, end: rec.produced + data.length, data };
   rec.produced = frame.end;
   rec.queue.push(frame);
   if (rec.ws && rec.ws.readyState === WebSocket.OPEN && rec.id) rec.ws.send(data.buffer);
+}
+
+// 화면이 다시 켜졌을 때(또는 소리가 돌아왔을 때) 그동안 녹음이 멈췄던 구간을 알려 준다
+function showMutedNotice() {
+  if (!rec || document.visibilityState !== "visible" || rec.muted.length <= rec.mutedShown) return;
+  const spans = rec.muted.slice(rec.mutedShown).map(([a, b]) => `${fmtTime(a / TARGET_RATE)}~${fmtTime(b / TARGET_RATE)}`);
+  rec.mutedShown = rec.muted.length;
+  setStatus(`화면이 꺼진 동안 녹음이 멈췄어요 (${spans.join(", ")}). 지금은 다시 녹음 중이에요.`);
 }
 
 function dropAcked(received) {
@@ -369,14 +528,17 @@ function connect(params, first) {
       if (m.type === "session") {
         opened = true;
         clearTimeout(timer);
+        clog("ws_open", { first, resume: !!params.resume, received: m.received });
         rec.ws = ws;
         rec.id = m.id;
         rec.disconnectedAt = null;
+        if (params.reload) rec.produced = rec.acked = Math.max(rec.produced, m.received);
         dropAcked(m.received);
         resendPending();
         if (!first) setStatus("녹음 중 · 다시 연결됨");
         resolve();
       } else if (m.type === "ack") {
+        if (!rec.firstAck) { rec.firstAck = true; clog("first_ack", { received: m.received }); }
         dropAcked(m.received);
       } else if (m.type === "update") {
         rec.lines.splice(m.from, rec.lines.length - m.from, ...m.lines);
@@ -390,12 +552,15 @@ function connect(params, first) {
       } else if (m.type === "final") {
         rec.finalMsg = m;
       } else if (m.type === "error") {
+        if (!opened) gone = true;
         setStatus(m.message);
       }
     };
-    ws.onclose = () => {
+    let gone = false;  // 이어 붙일 세션이 서버에 없음
+    ws.onclose = ev => {
       clearTimeout(timer);
-      if (!opened) { reject(new Error("연결 실패")); return; }
+      clog("ws_close", { code: ev.code, opened, vis: document.visibilityState });
+      if (!opened) { reject(Object.assign(new Error(gone ? "이어서 녹음할 세션이 없음" : "연결 실패"), { sessionGone: gone })); return; }
       if (!rec || rec.ws !== ws) return;
       rec.ws = null;
       if (rec.finalMsg) return;        // 정상 종료
@@ -408,7 +573,7 @@ function scheduleReconnect() {
   if (!rec || rec.mode !== "stream") return;
   if (rec.disconnectedAt === null) rec.disconnectedAt = Date.now();
   const elapsed = Date.now() - rec.disconnectedAt;
-  if (elapsed > RECONNECT_LIMIT_MS) {
+  if (elapsed > reconnectLimitMs(rec.recordOnly)) {
     setStatus("서버와 연결이 끊겼어요. 연결 전까지 녹음된 부분은 저장돼 있어요.");
     abortStream();
     return;
@@ -420,6 +585,7 @@ function scheduleReconnect() {
     try {
       await connect({ resume: rec.id }, false);
     } catch (e) {
+      if (e.sessionGone) { setStatus("서버가 이 녹음을 이미 마무리했어요. 그때까지 녹음된 부분은 저장돼 있어요."); abortStream(); return; }
       scheduleReconnect();
     }
   }, delay);
@@ -434,6 +600,7 @@ function releaseAudio() {
 
 function abortStream() {
   const id = rec.id;
+  localStorage.removeItem("vn.active");
   releaseAudio();
   rec = null;
   setRecordingUi(false);
@@ -489,6 +656,7 @@ loadGlossary();
 
 async function stopStream() {
   rec.stopping = true;
+  clog("stop", { sec: Math.round(rec.produced / TARGET_RATE) });
   releaseAudio();
   setStatus("마무리하는 중...");
   // 연결이 끊겨 있으면 다시 붙을 때까지 기다렸다가(남은 오디오를 먼저 보낸 뒤) 종료를 알린다
@@ -508,6 +676,7 @@ async function stopStream() {
     rec.tentative = "";
     renderLive();
   }
+  if (rec.finalMsg) localStorage.removeItem("vn.active");  // 마무리 못 했으면 다음에 열 때 이어서/마무리할 수 있게 남긴다
   rec = null;
   setRecordingUi(false);
   loadHistory();
@@ -746,6 +915,11 @@ function renderResult(data) {
     transcriptEl.innerHTML = `<div class="empty-hint">${data.status === "transcribing" ? "텍스트 변환 중..." : "아직 녹음된 내용이 없어요."}</div>`;
   }
 
+  // 화면 꺼짐 등으로 소리가 0으로 들어온 구간과, 페이지가 다시 열리는 동안 녹음되지 않은 지점
+  const stops = [...(data.muted || []).map(([a, b]) => `${fmtTime(a)}~${fmtTime(b)} 소리 없음(화면 꺼짐 등)`),
+                 ...(data.gaps || []).map(g => `${fmtTime(g.at)}에서 끊김${g.lost ? ` (약 ${fmtTime(g.lost)} 녹음 안 됨)` : ""}`)];
+  const mutedNote = stops.length ? `<div class="muted-note">녹음이 멈춘 구간: ${stops.join(" · ")}</div>` : "";
+  if (mutedNote) transcriptEl.insertAdjacentHTML("afterbegin", mutedNote);
   const openBtn = label => data.transcript ? `<button class="btn btn-ghost open-transcript">${label}</button>` : "";
   if (data.status === "summarizing") {
     summaryEl.innerHTML = `<div class="empty-hint">요약 처리 중...</div>` + openBtn("대화 내용 보기");
@@ -780,6 +954,7 @@ function renderResult(data) {
     const rb = summaryEl.querySelector(".restore-btn");
     if (rb) rb.addEventListener("click", () => restoreRecording(data.id));
   }
+  if (mutedNote) summaryEl.insertAdjacentHTML("afterbegin", mutedNote);
   const ob = summaryEl.querySelector(".open-transcript");
   if (ob) ob.addEventListener("click", () => setResultView("transcript"));
 }
@@ -864,3 +1039,73 @@ document.querySelectorAll(".tab").forEach(tab => tab.addEventListener("click", (
 }));
 
 loadHistory();
+
+// ---------------------------------------------------------------------------
+// 페이지가 다시 불러와졌을 때 이어서 녹음: 안드로이드는 화면이 꺼진 동안 탭을 정리했다가 처음부터 다시 연다.
+// 서버가 그 녹음을 아직 기다리고 있으면(실시간 2분, 저전력 10분) 같은 녹음에 이어 붙이거나 여기서 마무리한다
+// ---------------------------------------------------------------------------
+const resumeBoxes = document.querySelectorAll(".resume-box");
+let resumeTimer = null;
+let pendingResume = null;
+function showResumeBox(info) {
+  clearInterval(resumeTimer);
+  resumeTimer = null;
+  resumeBoxes.forEach(b => b.hidden = !info);
+  if (!info) return;
+  const deadline = Date.now() + (info.seconds_left ?? 0) * 1000;
+  const draw = () => {
+    const left = Math.max(0, Math.round((deadline - Date.now()) / 1000));
+    const lim = info.seconds_left == null ? "" : ` ${fmtTime(left)} 안에 이어 붙일 수 있어요.`;
+    resumeBoxes.forEach(b => b.querySelector(".resume-text").textContent =
+      `녹음이 중간에 끊겼어요 (${fmtTime(info.seconds)}까지 저장됨${info.record_only ? " · 저전력" : ""}).${lim}`);
+    if (info.seconds_left != null && left <= 0) {
+      showResumeBox(null);
+      pendingResume = null;
+      localStorage.removeItem("vn.active");
+      setTimeout(loadHistory, 3000);
+    }
+  };
+  draw();
+  resumeTimer = setInterval(draw, 1000);
+}
+resumeBoxes.forEach(b => {
+  b.querySelector(".resume-btn").addEventListener("click", () => {
+    clog("resume_click", { ok: !!pendingResume });
+    if (pendingResume && !rec && !recBtns[0].disabled) startRecording(pendingResume);
+  });
+  b.querySelector(".resume-end-btn").addEventListener("click", () => {
+    if (pendingResume) finishOrphan(pendingResume.id);
+  });
+});
+
+async function checkResume() {
+  let saved;
+  try { saved = JSON.parse(localStorage.getItem("vn.active") || "null"); } catch (e) { saved = null; }
+  if (!saved || !saved.id || rec) return;
+  let st;
+  try { st = await safeFetchJson(`/api/stream/${encodeURIComponent(saved.id)}`); } catch (e) { return; }
+  clog("resume_check", { alive: st.alive, connected: st.connected, left: st.seconds_left });
+  if (!st.alive) { localStorage.removeItem("vn.active"); return; }
+  pendingResume = { ...st, id: saved.id };
+  showResumeBox(pendingResume);
+}
+
+// 이어 붙이지 않고 서버가 받은 데까지로 바로 마무리한다 (기다리는 시간이 끝나면 서버가 알아서 마무리하지만, 바로 결과를 보려면)
+function finishOrphan(id) {
+  showResumeBox(null);
+  pendingResume = null;
+  setStatus("마무리하는 중...");
+  const ws = new WebSocket(wsUrl({ resume: id }));
+  ws.onmessage = ev => {
+    const m = JSON.parse(ev.data);
+    if (m.type === "session") ws.send(JSON.stringify({ type: "stop" }));
+    else if (m.type === "final" || m.type === "error") {
+      localStorage.removeItem("vn.active");
+      ws.close();
+      loadHistory();
+      pollRecording(id);
+    }
+  };
+}
+
+checkResume();
