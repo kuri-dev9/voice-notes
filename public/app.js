@@ -18,6 +18,29 @@ const resultSpkEl = document.querySelector(".result-spk");
 const resultSpkSelect = document.querySelector(".result-spk-select");
 const histListEl = document.querySelector(".hist-list");
 const histListMobileEl = document.querySelector(".hist-list-mobile");
+const resultViewsEl = document.querySelector(".result-views");
+const transcriptCard = document.querySelector(".card-transcript");
+const summaryCard = document.querySelector(".card-summary");
+
+// 끝난 녹음은 요약만 먼저 보이고, 화자별 대화 줄과 화자 수 맞추기는 "대화 내용"에서 본다.
+// 녹음 중(실시간 글자)과 녹음 후 업로드 중에는 둘 다 그대로 보인다.
+let resultView = "summary";
+let viewedId = null;
+function applyResultView(recordShown) {
+  resultViewsEl.hidden = !recordShown;
+  transcriptCard.hidden = recordShown && resultView !== "transcript";
+  summaryCard.hidden = recordShown && resultView !== "summary";
+  resultViewsEl.querySelectorAll(".rv-btn").forEach(b => {
+    b.classList.toggle("active", b.dataset.view === resultView);
+    b.setAttribute("aria-selected", String(b.dataset.view === resultView));
+  });
+}
+function setResultView(view) {
+  resultView = view;
+  applyResultView(true);
+  resultViewsEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+resultViewsEl.querySelectorAll(".rv-btn").forEach(b => b.addEventListener("click", () => setResultView(b.dataset.view)));
 
 const SPEAKER_COLORS = ["#2563eb", "#16a34a", "#db2777", "#eab308", "#7c3aed",
                         "#0891b2", "#ea580c", "#4f46e5", "#65a30d", "#be123c"];
@@ -33,7 +56,11 @@ function setRecordingUi(isRecording) {
     btn.disabled = false;
   });
   spkSelects.forEach(s => s.disabled = isRecording);
-  if (isRecording) resultSpkEl.style.display = "none";
+  if (isRecording) {
+    resultSpkEl.style.display = "none";
+    viewedId = null;
+    applyResultView(false);
+  }
 }
 
 // 사이드바/모바일 두 곳의 화자 수 선택을 같은 값으로 맞춘다
@@ -41,7 +68,8 @@ spkSelects.forEach(sel => sel.addEventListener("change", () => {
   spkSelects.forEach(other => other.value = sel.value);
   // 끝난 녹음을 보고 있을 때 위쪽 칸을 바꾸면 그 녹음은 바뀌지 않는다: 결과 카드의 칸을 쓰라고 알려 준다
   if (resultSpkEl.style.display !== "none") {
-    setStatus("이 값은 다음 녹음에 써요. 지금 결과는 '전사 결과'의 '화자 수 맞추기'에서 바꿔요.");
+    setStatus("이 값은 다음 녹음에 써요. 지금 결과는 '대화 내용'의 '화자 수 맞추기'에서 바꿔요.");
+    setResultView("transcript");
     resultSpkEl.classList.add("flash");
     resultSpkEl.scrollIntoView({ behavior: "smooth", block: "center" });
     setTimeout(() => resultSpkEl.classList.remove("flash"), 2500);
@@ -618,6 +646,9 @@ resultSpkSelect.addEventListener("change", async () => {
 });
 
 function renderResult(data) {
+  if (data.id !== viewedId) resultView = "summary"; // 다른 기록을 열면 요약부터
+  viewedId = data.id || null;
+  applyResultView(!!data.id && !rec);
   renderSpeakerPicker(data);
   const refining = data.live && (data.status === "transcribing" || data.status === "summarizing");
   if (data.transcript) {
@@ -630,12 +661,14 @@ function renderResult(data) {
     transcriptEl.innerHTML = `<div class="empty-hint">${data.status === "transcribing" ? "텍스트 변환 중..." : "아직 녹음된 내용이 없어요."}</div>`;
   }
 
+  const openBtn = label => data.transcript ? `<button class="btn btn-ghost open-transcript">${label}</button>` : "";
   if (data.status === "summarizing") {
-    summaryEl.innerHTML = `<div class="empty-hint">요약 처리 중...</div>`;
+    summaryEl.innerHTML = `<div class="empty-hint">요약 처리 중...</div>` + openBtn("대화 내용 보기");
   } else if (data.status === "done") {
     summaryEl.innerHTML = (data.summary
       ? `<pre class="summary-body">${escapeHtml(data.summary)}</pre>`
-      : `<div class="empty-hint">요약 없음 (ANTHROPIC_API_KEY 설정 필요)</div>`) + glossaryAddedHtml(data);
+      : `<div class="empty-hint">요약이 없어요 (ANTHROPIC_API_KEY를 넣으면 자동으로 요약해요).</div>` + openBtn("대화 내용 보기"))
+      + glossaryAddedHtml(data);
     loadGlossary();
   } else if (data.status === "error") {
     summaryEl.innerHTML = `
@@ -643,9 +676,14 @@ function renderResult(data) {
       <button class="retry-btn" id="retryBtn">다시 시도</button>`;
     const retryBtn = document.getElementById("retryBtn");
     if (retryBtn) retryBtn.addEventListener("click", () => retryRecording(data.id));
+  } else if (data.status === "transcribing" && data.id) {
+    summaryEl.innerHTML = `<div class="empty-hint">${data.live ? "녹음 전체를 다시 들으며 더 정확하게 다듬는 중이에요." : "텍스트로 바꾸는 중이에요."}
+      끝나면 요약해요.</div>` + openBtn(data.live ? "대화 내용 보기 (실시간 결과)" : "대화 내용 보기");
   } else {
     summaryEl.innerHTML = `<div class="empty-hint">전사가 끝나면 자동으로 요약돼요.</div>`;
   }
+  const ob = summaryEl.querySelector(".open-transcript");
+  if (ob) ob.addEventListener("click", () => setResultView("transcript"));
 }
 
 // 처리 중인 기록이 목록에 남아 있으면 끝날 때까지 목록을 스스로 다시 읽는다.
@@ -688,7 +726,8 @@ async function loadHistory() {
       if (data.status === "transcribing" || data.status === "summarizing") {
         pollRecording(el.dataset.id);
       }
-      window.scrollTo({ top: 0, behavior: "smooth" });
+      // 스크롤은 창이 아니라 .main 안에서 일어난다 (폰에서 아래쪽 "지난 기록"을 누르면 결과가 위에 있어 안 보였다)
+      document.querySelector(".main").scrollTo({ top: 0, behavior: "smooth" });
     });
   });
 }

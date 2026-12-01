@@ -88,7 +88,9 @@
     border: 1px solid var(--border); border-radius: 8px; padding: 7px 8px; font-size: 0.85em;
     background: var(--card); color: var(--text); font-family: inherit;
   }
-  .spk-label-mobile { font-size: 0.72em; color: var(--muted); line-height: 1.2; text-align: right; }
+  .spk-label-mobile { font-size: 0.72em; color: var(--muted); line-height: 1.2; text-align: right; white-space: nowrap; }
+  .record-card-mobile .rec-btn { white-space: nowrap; padding: 10px 14px; }
+  .record-card-mobile > div:first-child { min-width: 0; }
   /* 끝난 녹음의 화자 수 바꾸기: 폰에서도 눈에 띄고 누르기 쉽게 */
   .result-spk {
     display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 12px;
@@ -98,6 +100,15 @@
   .result-spk-select { font-size: 1em; min-height: 40px; min-width: 84px; }
   .result-spk-hint { font-size: 0.82em; color: var(--muted); }
   .result-spk.flash { outline: 2px solid var(--accent); }
+  .result-views { display: flex; gap: 6px; margin-bottom: 12px; }
+  .result-views[hidden] { display: none; }
+  .rv-btn {
+    flex: 0 0 auto; border: 1px solid var(--border); background: var(--card); color: var(--muted);
+    border-radius: 999px; padding: 8px 18px; font-size: 0.9em; font-weight: 600; cursor: pointer; min-height: 40px;
+  }
+  .rv-btn.active { background: var(--accent); border-color: var(--accent); color: white; }
+  .content > .card[hidden] { display: none; }
+  .open-transcript { width: 100%; margin-top: 12px; padding: 14px; font-size: 1em; }
   .gl-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
   .gl-chip {
     font-size: 0.8em; padding: 3px 4px 3px 9px; border-radius: 999px; background: var(--sidebar);
@@ -152,7 +163,7 @@
 <div class="app">
   <aside class="sidebar">
     <div class="brand">음성 노트</div>
-    <div class="spk-row">녹음할 화자 수 <select class="spk-select" title="다음 녹음에 쓸 사람 수. 모르면 자동 (끝난 녹음은 전사 결과의 '화자 수 맞추기'에서 바꿔요)">
+    <div class="spk-row">녹음할 화자 수 <select class="spk-select" title="다음 녹음에 쓸 사람 수. 모르면 자동 (끝난 녹음은 '대화 내용'의 '화자 수 맞추기'에서 바꿔요)">
       <option value="0">자동</option>
       <option value="2">2명</option><option value="3">3명</option><option value="4">4명</option>
       <option value="5">5명</option><option value="6">6명</option><option value="7">7명</option>
@@ -184,7 +195,7 @@
         </div>
         <div style="display:flex; gap:8px; align-items:center;">
           <label class="spk-label-mobile">녹음할<br>화자 수</label>
-          <select class="spk-select" title="다음 녹음에 쓸 사람 수. 모르면 자동 (끝난 녹음은 전사 결과의 '화자 수 맞추기'에서 바꿔요)">
+          <select class="spk-select" title="다음 녹음에 쓸 사람 수. 모르면 자동 (끝난 녹음은 '대화 내용'의 '화자 수 맞추기'에서 바꿔요)">
       <option value="0">자동</option>
       <option value="2">2명</option><option value="3">3명</option><option value="4">4명</option>
       <option value="5">5명</option><option value="6">6명</option><option value="7">7명</option>
@@ -194,8 +205,13 @@
         </div>
       </div>
 
+      <!-- 끝난 녹음을 볼 때만 보인다: 기본은 요약, 대화 줄은 "대화 내용"으로 들어가서 본다 (녹음 중에는 숨김) -->
+      <div class="result-views" role="tablist" hidden>
+        <button class="rv-btn active" role="tab" data-view="summary" aria-selected="true">요약</button>
+        <button class="rv-btn" role="tab" data-view="transcript" aria-selected="false">대화 내용</button>
+      </div>
       <div class="content">
-        <div class="card">
+        <div class="card card-transcript">
           <div class="card-title">전사 결과</div>
           <div class="result-spk" style="display:none;">
             <label class="result-spk-label">화자 수 맞추기
@@ -203,7 +219,7 @@
             <span class="result-spk-hint"></span></div>
           <div class="result-transcript"><div class="empty-hint">아직 녹음된 내용이 없어요.</div></div>
         </div>
-        <div class="card">
+        <div class="card card-summary">
           <div class="card-title">요약</div>
           <div class="result-summary"><div class="empty-hint">전사가 끝나면 자동으로 요약돼요.</div></div>
         </div>

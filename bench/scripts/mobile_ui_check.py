@@ -65,6 +65,9 @@ with sync_playwright() as p:
     rid = page.evaluate("activeViewId")
     made.append(rid)
     r = wait_done(page, rid)
+    page.wait_for_selector(".result-views:not([hidden])", timeout=30000)
+    results["정상: 끝난 뒤 처음 보이는 것"] = "요약" if page.locator(".card-summary").is_visible() and not page.locator(".card-transcript").is_visible() else "다름"
+    page.locator(".rv-btn[data-view='transcript']").tap()
     page.wait_for_selector(".result-spk", state="visible", timeout=30000)
     spk = page.locator(".result-spk")
     box = spk.bounding_box()
