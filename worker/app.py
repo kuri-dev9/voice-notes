@@ -28,6 +28,7 @@ from pydantic import BaseModel
 
 from worker import diarize as dz
 from worker import hallucination
+from worker import mt
 
 MODEL = os.environ.get("WORKER_WHISPER_MODEL", "mlx-community/whisper-large-v3-turbo")
 MODELS_DIR = Path(__file__).resolve().parent.parent / "data" / "worker" / "models"
@@ -548,6 +549,16 @@ def vad(audio: UploadFile = File(...), gain: float = Form(0.0), threshold: float
     samples = load_audio(audio.file.read(), ".wav")
     spans = hallucination.speech_spans(samples, gain, threshold)
     return {"spans": None if spans is None else [[round(a, 3), round(b, 3)] for a, b in spans]}
+
+
+@app.post("/mt")
+def draft_mt(text: str = Form(...), src: str = Form(...), dst: str = Form(...)):
+    """초벌 번역 (CPU 번역 모델, GPU 큐를 거치지 않음). 모델이 없거나 꺼져 있으면 503"""
+    if not mt.available():
+        raise HTTPException(503, f"초벌 번역 모델이 없어요 ({mt.NAME})")
+    t0 = time.perf_counter()
+    out = mt.translate(text, src, dst)
+    return {"text": out, "model": mt.NAME, "elapsed": round(time.perf_counter() - t0, 3)}
 
 
 @app.post("/lang")

@@ -11,3 +11,6 @@ torchaudio==2.11.1
 scikit-learn==1.9.1
 # 실시간 hybrid 방식의 회색 임시 글자 (Zipformer, CPU)
 sherpa-onnx==2.0.3
+# 실시간 번역 탭의 초벌 번역 (CPU 번역 모델, worker/mt.py)
+ctranslate2==4.9.2
+transformers==5.26.0
