@@ -153,6 +153,11 @@ async def main():
                     if k > any_seen.get(l["start"], 0):
                         any_lag.append(now - l["end"])
                         any_seen[l["start"]] = k
+                if m.get("draft") and m["draft"] != state.get("last_draft"):
+                    # 말하는 중 초벌 번역이 바뀔 때마다 원문과 같이 남긴다 (잘못 들은 조각이 번역돼 뜨는지 보려고)
+                    state["last_draft"] = m["draft"]
+                    state.setdefault("drafts", []).append({"t": round(now, 1), "lang": m.get("lang"), "draft": m["draft"],
+                                                           "src": (m["open"]["text"] + " " + m["tentative"]).strip()})
                 if m.get("draft"):
                     cur = next((t for t in reversed(turns) if t["start"] <= now), None)
                     if cur is not None and id(cur) not in state.setdefault("draft_turns", set()):
@@ -251,6 +256,7 @@ async def main():
             "말끝_번역표시_중앙값": q(tr_lag, 50), "말끝_번역표시_p90": q(tr_lag, 90), "번역_표시_횟수": len(tr_lag),
             "말끝_초벌포함_중앙값": q(any_lag, 50), "말끝_초벌포함_p90": q(any_lag, 90),
             "말시작_초벌_중앙값": q(draft_live, 50), "말시작_초벌_p90": q(draft_live, 90), "초벌_보인_차례": len(draft_live),
+            "초벌_목록": state.get("drafts", []),
             "번역빠진_줄": sum(1 for l in live["lines"] if l["text"].strip() and not (l.get("tr") or "").strip()),
             **lang_report(live["lines"]),
             "server": meta.get("translation"),
