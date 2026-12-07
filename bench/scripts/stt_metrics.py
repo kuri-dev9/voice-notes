@@ -94,5 +94,7 @@ def evaluate(timeline: list[tuple[float, str, str]], turns: list[dict], final_te
     if any("lang" in t for t in turns):
         ok = [script_lang(raw_seg[i]) == t["lang"] for i, t in enumerate(turns) if script_lang(raw_seg[i])]
         out["언어_맞음"] = round(sum(ok) / len(turns), 3)
+    for p, seg in zip(per_turn, raw_seg):
+        p["글"] = seg
     out["차례별"] = per_turn
     return out
