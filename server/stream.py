@@ -9,6 +9,7 @@
   온라인 군집화로 [화자 N]을 붙인다. 녹음 종료 후에는 전체를 다시 정밀 처리해서 교체한다.
 """
 import asyncio
+import difflib
 import io
 import os
 import re
@@ -90,6 +91,17 @@ EOS_CHECK_SEC = 0.5
 # 번역 녹음의 초벌 번역: 말하는 도중의 회색 문장을 이만큼마다 워커 /mt(CPU 번역 모델)로 미리 번역해 흐리게 보여 주고,
 # 발화가 확정되면 그 발화도 바로 초벌 번역해 gemma4 확정 번역이 올 때까지 보여 준다
 DRAFT_SEC = float(os.environ.get("STREAM_DRAFT_SEC", "1.5"))
+# 초벌 번역을 띄우는 조건. 여럿이 같이 보는 화면에서 잘못 들은 조각의 번역이 크게 뜨면 민망하다
+# (영어 엔진이 한국어 말의 첫소리만 듣고 낸 "She kill you"가 "그녀는 널 죽였어"로 떴다)
+DRAFT_MIN_WORDS = 3      # 말하는 중인 글이 이만큼 단어 이상일 때만 (띄어쓰기 단위)
+DRAFT_MIN_CHARS = 6      # 한국어·일본어·중국어는 글자(문자·숫자) 수로
+DRAFT_MIN_CONF = 0.6     # Apple 신뢰도를 알 때 이보다 낮으면 건너뛴다 (한국어 엔진이 영어 말을 받아쓴 확정 조각이 0.5~0.7)
+DRAFT_CHANGE = 0.8       # 같은 발화의 앞 초벌 원문과 이만큼 이상 닮고(글자 비율)
+DRAFT_GROW = 12          # 늘어난 글자가 이보다 적으면(영어 3단어쯤, 한국어는 DRAFT_MIN_CHARS) 새로 번역하지 않는다
+_CJK_LANGS = {"ko", "ja", "zh"}
+# 다시 받아쓰지 않은 짧은 Apple 조각(REFINE_MIN_SEC 미만)이 신뢰도가 이보다 낮으면 지운다. 다른 언어 말 끝을 억지로
+# 받아쓴 것이었다 ("…Thursday instead." 뒤의 "tad"). 진짜 짧은 말은 높았다 ("알겠습니다." 1.0, "One more thing." 0.91)
+FRAG_MIN_CONF = 0.5
 # 번역 녹음의 다시 받아쓰기 간격. Whisper는 버퍼가 짧아도 30초 창을 통째로 돌려 한 번에 1.5초쯤 GPU를 쓴다. 3.5초로 늘려
 # gemma4 몫을 늘려 봤지만 말 끝 → 번역은 줄지 않고(9.2 → 10.0초) 잘린 차례만 늘어서(2 → 5/31) 일반 녹음과 같은 2초로 둔다
 TRANSLATE_TICK_SEC = float(os.environ.get("STREAM_TRANSLATE_TICK_SEC", "2.0"))
@@ -249,6 +261,8 @@ class StreamSession:
         self.lines: list[dict] = []        # 화자가 정해진 줄 {speaker, start, end, text}
         self.dirty_from: int | None = None  # 클라이언트에 다시 보내야 할 첫 줄 번호
         self.tentative = ""
+        self.tentative_lang: str | None = None  # Apple: 말하는 중인 글의 언어 (워커가 고른 것)
+        self.tentative_conf: float | None = None  # Apple: 그 글 가운데 확정 조각의 신뢰도 (모르면 None)
         self.speakers = OnlineSpeakers(num_speakers, spk_sim or SPK_SIM)
         self.num_speakers = num_speakers
         self.utts: list[dict] = []          # 화자를 정한 발화 {start, end, text, emb(없으면 None), speaker}
@@ -601,7 +615,12 @@ class StreamSession:
         if self.translator is None or not norm_word(u["text"]):
             u["tr"] = ""
             return
-        if not self.draft_off:
+        # 확정 발화도 Apple 신뢰도가 낮으면(다른 언어 말을 억지로 받아쓴 것 등) 초벌 없이 확정 번역을 기다린다
+        confs = [(w["conf"], len(norm_word(w["word"]))) for w in words if "conf" in w]
+        n = sum(k for _, k in confs)
+        if n:
+            u["conf"] = round(sum(c * k for c, k in confs) / n, 3)
+        if not self.draft_off and u.get("conf", 1.0) >= DRAFT_MIN_CONF:
             self._draft_utterance(u)
         if self.engine == "apple" and self.refine and u["end"] - u["start"] >= REFINE_MIN_SEC:
             # 말이 끝나자마자 시작해서, 번역(gemma)보다 먼저 GPU를 쓰게 한다. 번역은 이 결과를 기다렸다가 한다
@@ -624,10 +643,11 @@ class StreamSession:
                     await u.pop("stt_task")
                 except Exception as e:  # 다시 받아쓰기가 어떻게 실패하든 Apple 글로 번역은 한다
                     print(f"[voice-notes] {self.id} 발화 다시 받아쓰기 오류: {e}")
-            elif self._dup_of_prev(i):
+            elif self._dup_of_prev(i) or self._weak_fragment(u):
                 # 다시 받아쓰지 않은 짧은 조각이 앞 발화의 다시 받아쓴 글 끝과 같다 (Apple 단어 시각이 늦어 앞 발화의
-                # Whisper 범위에 이미 들어갔다: "causing it?" + "it?"). 지우고 번역하지 않는다
+                # Whisper 범위에 이미 들어갔다: "causing it?" + "it?"), 또는 신뢰도가 낮다. 지우고 번역하지 않는다
                 u["dup_text"], u["text"], u["tr"] = u["text"], "", ""
+                self.tr_stats["dropped"] = self.tr_stats.get("dropped", 0) + 1
                 self._rebuild_lines()
                 self.tr_dirty = True
                 continue
@@ -660,6 +680,10 @@ class StreamSession:
             self.tr_stats["lags"].append(u["tr_lag"])
             self._rebuild_lines()
             self.tr_dirty = True
+
+    def _weak_fragment(self, u: dict) -> bool:
+        return self.engine == "apple" and "apple_text" not in u and u["end"] - u["start"] < REFINE_MIN_SEC \
+            and u.get("conf", 1.0) < FRAG_MIN_CONF
 
     def _dup_of_prev(self, i: int) -> bool:
         u = self.utts[i]
@@ -722,6 +746,9 @@ class StreamSession:
             return
         if self.draft_busy or text == self.draft["src"] or self.now - self.draft_at < DRAFT_SEC:
             return
+        src_lang = self._live_lang()
+        if not self._draft_ok(text, src_lang):
+            return
         self.draft_busy, self.draft_at = True, self.now
 
         async def run(src_lang: str):
@@ -733,7 +760,39 @@ class StreamSession:
                 self.tr_dirty = True
                 self.tr_stats["drafts"] = self.tr_stats.get("drafts", 0) + 1
 
-        asyncio.create_task(run(self.lang_cur))
+        asyncio.create_task(run(src_lang))
+
+    def _live_lang(self) -> str:
+        """말하는 중인 글의 언어: Apple은 워커가 임시 글을 고른 언어, 확정 조각만 있으면 그 조각들의 언어"""
+        if self.engine != "apple":
+            return self.lang_cur
+        if self.tentative and self.tentative_lang in self.langs:
+            return self.tentative_lang
+        count: dict[str, int] = {}
+        for w in self.open_utt:
+            count[w.get("lang", self.lang_cur)] = count.get(w.get("lang", self.lang_cur), 0) + len(norm_word(w["word"]))
+        return max(count, key=count.get) if count else self.lang_cur
+
+    def _draft_ok(self, text: str, lang: str) -> bool:
+        """말하는 중인 글을 초벌 번역해도 될까: 충분히 길고, 신뢰도가 낮지 않고, 같은 발화의 앞 초벌보다 크게 바뀌었을 때만"""
+        if lang in _CJK_LANGS:
+            if len(norm_word(text)) < DRAFT_MIN_CHARS:
+                return False
+        elif sum(1 for x in text.split() if norm_word(x)) < DRAFT_MIN_WORDS:
+            return False
+        if self.engine == "apple":
+            # 확정 조각은 신뢰도가 있고, 임시 결과(도우미의 volatile)에는 없다
+            confs = [w["conf"] for w in self.open_utt if "conf" in w]
+            if confs and sum(confs) / len(confs) < DRAFT_MIN_CONF:
+                return False
+            if self.tentative_conf is not None and self.tentative_conf < DRAFT_MIN_CONF:
+                return False
+        prev = self.draft["src"]
+        grow = len(norm_word(text)) - len(norm_word(prev))
+        if prev and grow < (DRAFT_MIN_CHARS if lang in _CJK_LANGS else DRAFT_GROW) \
+                and difflib.SequenceMatcher(None, prev, text, autojunk=False).ratio() >= DRAFT_CHANGE:
+            return False
+        return True
 
     def _draft_utterance(self, u: dict) -> None:
         """확정된 발화를 바로 초벌 번역한다 (gemma4 확정 번역이 오기 전까지 보여 줄 것)"""
@@ -741,6 +800,7 @@ class StreamSession:
             out = await self._mt(u["text"], u["lang"])
             if out and u.get("tr") is None:
                 u["draft"] = out
+                self.tr_stats["utt_drafts"] = self.tr_stats.get("utt_drafts", 0) + 1
                 u["draft_lag"] = round(self.now - u["end"], 2)
                 self._rebuild_lines()
                 self.tr_dirty = True
@@ -770,7 +830,8 @@ class StreamSession:
         med = lambda xs: round(float(np.median(xs)), 2) if xs else None
         p90 = lambda xs: round(float(np.percentile(xs, 90)), 2) if xs else None
         return {"count": s["count"], "errors": s["errors"], "lang_detects": s["lang_detects"],
-                "drafts": s.get("drafts", 0), "eos_commits": self.stats.get("eos_commits", 0),
+                "drafts": s.get("drafts", 0), "utt_drafts": s.get("utt_drafts", 0), "dropped": s.get("dropped", 0),
+                "eos_commits": self.stats.get("eos_commits", 0),
                 "lang_switches": s.get("lang_switches", 0), "fast_closes": self.stats.get("fast_closes", 0),
                 "engine": self.engine, "engine_note": self.engine_note, "fixes": s.get("fixes", 0),
                 "refine": self.engine == "apple" and self.refine, "refines": self.stats.get("refines", 0),
@@ -1236,6 +1297,8 @@ class StreamSession:
         changed = await self._apple_commit(res["segments"])
         if res["partial"] != self.tentative:
             self.tentative, changed = res["partial"], True
+        self.tentative_lang = res.get("partial_lang") if res["partial"] else None
+        self.tentative_conf = res.get("partial_conf")
         if res["segments"] or res["partial"]:
             self.apple_out_at = self.now
         if res.get("lang") in self.langs:
@@ -1261,7 +1324,8 @@ class StreamSession:
         for seg in segments:
             for w in seg["words"]:
                 if norm_word(w["word"]):
-                    words.append({"start": w["start"], "end": w["end"], "word": w["word"], "lang": seg["lang"]})
+                    words.append({"start": w["start"], "end": w["end"], "word": w["word"], "lang": seg["lang"],
+                                  **({"conf": w["conf"]} if "conf" in w else {})})
         if not words:
             return False
         await self._commit(words)
@@ -1276,7 +1340,7 @@ class StreamSession:
             "lines": self.lines[k:],
             "open": {"speaker": self.open_speaker, "text": "".join(w["word"] for w in self.open_utt).strip()},
             "tentative": self.tentative,
-            **({"lang": self.lang_cur, "draft": self.draft["tr"], "engine": self.engine, "engine_note": self.engine_note}
+            **({"lang": self._live_lang(), "draft": self.draft["tr"], "engine": self.engine, "engine_note": self.engine_note}
                if self.langs else {}),
             "audio_sec": round(self.now, 2),
             "committed_end": round(self.committed_end, 2),
