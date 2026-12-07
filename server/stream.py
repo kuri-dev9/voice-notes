@@ -99,7 +99,8 @@ TR_FINISH_WAIT = 30.0  # 녹음을 멈출 때 남은 번역을 기다리는 최�
 # Apple은 언어마다 받아쓰기를 하나씩 동시에 돌려 신뢰도로 고르고(워커 apple_live), 서버는 소리를 넘기고 말 끝을 알려 준다.
 # 한·영 31차례 시험에서 말 끝 → 확정 1.4초(Whisper rolling 4.0초), 영어 WER 15%(76%), 줄 언어 100%였다 (bench/results/stt)
 APPLE_EOS_GAP = float(os.environ.get("STREAM_APPLE_EOS_GAP", "0.5"))  # 말소리 뒤 이만큼 조용하면 그 앞까지 확정시킨다
-APPLE_STALL_SEC = 8.0  # 말소리가 있는데 Apple이 이만큼 아무것도 안 내면 고장으로 보고 Whisper로 바꾼다
+APPLE_STALL_SEC = 12.0  # 말소리가 있는데 Apple이 이만큼 아무것도 안 내면 고장으로 보고 Whisper로 바꾼다
+APPLE_EOS_PAD = 0.15    # 말 끝에서 이만큼 뒤까지 확정시킨다 (넣은 데까지 다 확정하면 다음 말 첫 단어가 잘렸다)
 
 
 def norm_word(w: str) -> str:
@@ -1092,7 +1093,8 @@ class StreamSession:
         body, self.apple_pending = bytes(self.apple_pending), bytearray()
         try:
             r = await self.http.post(f"{self.worker_url}/live/{self.id}/audio", content=body,
-                                     params={"finalize": int(eos)}, timeout=10)
+                                     params={"finalize": round(self.apple_eos_at + APPLE_EOS_PAD, 3) if eos else 0},
+                                     timeout=10)
         except httpx.HTTPError as e:
             await self._apple_fallback(f"Apple 받아쓰기 연결이 끊겼어요: {e}")
             return False
@@ -1126,10 +1128,12 @@ class StreamSession:
         return changed
 
     async def _apple_commit(self, segments: list[dict]) -> bool:
+        # 같은 소리를 두 번 주지 않는 건 워커가 맡는다. 여기서 확정 끝 시각으로 거르면, 한국어 쪽 단어가 영어 말소리까지
+        # 길게 걸쳐 끝 시각이 뒤로 밀렸을 때 뒤이은 영어 단어가 버려졌다
         words = []
         for seg in segments:
             for w in seg["words"]:
-                if norm_word(w["word"]) and w["end"] > self.committed_end - 0.05:
+                if norm_word(w["word"]):
                     words.append({"start": w["start"], "end": w["end"], "word": w["word"], "lang": seg["lang"]})
         if not words:
             return False

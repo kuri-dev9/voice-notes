@@ -143,10 +143,11 @@ class LiveSession:
             for e in self.engines.values():
                 e.send(b"A", pcm)
 
-    def finalize(self) -> None:
+    def finalize(self, through: float = 0.0) -> None:
+        """through(오디오 초)까지 바로 확정시킨다 (0이면 넣은 데까지)"""
         self.touched = time.monotonic()
         for e in self.engines.values():
-            e.send(b"F")
+            e.send(b"F", struct.pack("<d", through) if through > 0 else b"")
 
     def error(self) -> str | None:
         for e in self.engines.values():

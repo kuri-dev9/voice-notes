@@ -9,7 +9,7 @@
 //
 // stdin: [종류 1바이트][길이 4바이트 little-endian][내용] 묶음이 이어진다
 //   'A' 내용 = 16kHz 모노 s16le PCM
-//   'F' 내용 없음 = 지금까지 넣은 소리까지 바로 확정시킨다 (서버가 말 끝을 알아챘을 때)
+//   'F' 내용 없음 = 지금까지 넣은 소리까지 바로 확정시킨다, 내용이 float64(초)면 그 시각까지 (서버가 말 끝을 알아챘을 때)
 // stdin이 닫히면 남은 글을 확정하고 {"done": true}를 찍고 끝난다.
 // stdout: 한 줄에 JSON 하나
 //   {"final": 확정 여부, "text": 글, "start": 오디오 시작초, "end": 끝초, "conf": 신뢰도(0~1),
@@ -132,7 +132,13 @@ struct AppleSTTStream {
                 case UInt8(ascii: "A"):
                     feed(body)
                 case UInt8(ascii: "F"):
-                    let sec = Double(fedFrames) / 16000.0
+                    // 내용이 8바이트면 그 시각(초, float64)까지만 확정한다. 말 끝을 알아챈 때에는 다음 말의 첫소리가 이미
+                    // 들어와 있을 수 있어서, 넣은 데까지 다 확정하면 그 첫 단어가 잘렸다 ("아마" → "아")
+                    var sec = Double(fedFrames) / 16000.0
+                    if body.count == 8 {
+                        let want = body.withUnsafeBytes { Double(bitPattern: UInt64(littleEndian: $0.loadUnaligned(as: UInt64.self))) }
+                        sec = min(sec, want)
+                    }
                     let through = CMTime(seconds: sec, preferredTimescale: 16000)
                     Task.detached {
                         try? await analyzer.finalize(through: through)

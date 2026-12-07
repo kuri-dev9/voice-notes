@@ -619,15 +619,15 @@ def live_open(sid: str = Form(...), langs: str = Form("ko,en")):
 
 
 @app.post("/live/{sid}/audio")
-async def live_audio(sid: str, request: Request, finalize: int = 0):
+async def live_audio(sid: str, request: Request, finalize: float = 0):
     """새 소리(16kHz 모노 s16le, 비어 있어도 됨)를 넣고 새로 확정된 구간과 임시 글자를 받는다.
-    finalize=1: 서버가 말 끝을 알아챘다 → 넣은 데까지 바로 확정시킨다"""
+    finalize=초: 서버가 말 끝을 알아챘다 → 그 시각(세션 시작부터 오디오 초)까지 바로 확정시킨다"""
     s = apple_live.SESSIONS.get(sid)
     if s is None:
         raise HTTPException(404, "받아쓰기 세션이 없어요")
     s.push(await request.body())
-    if finalize:
-        s.finalize()
+    if finalize > 0:
+        s.finalize(finalize)
     return s.poll()
 
 
