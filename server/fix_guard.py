@@ -1,4 +1,4 @@
-"""받아쓰기 보정 안전장치: LLM이 고친 글에서 소리가 비슷한 단어 바꿈만 받아들인다 (의존 패키지 없음, 시험 도구도 같이 씀).
+"""받아쓰기 보정 안전장치: LLM이 고친 것 중 소리가 비슷한 단어 바꿈만 받아들인다 (의존 패키지 없음, 시험 도구도 같이 씀).
 
 LLM에게 "잘못 들은 단어만 고쳐라"라고 해도 "목요일"을 "금요일"로 바꾸거나 짧은 조각을 보고 말을 지어냈다.
 그래서 단어 단위로 맞대어, 바뀐 부분이 원래 글과 소리(한글은 자모, 영어는 글자)로 충분히 닮았을 때만 받아들인다.
@@ -57,3 +57,20 @@ def guard(orig: str, fixed: str, min_sim: float = MIN_SIM) -> tuple[str, list[li
         if op != "insert":
             out += a[i1:i2]  # equal, delete(빼기는 버린다), 받아들이지 않은 replace
     return " ".join(out), changes
+
+
+def apply(orig: str, fixes, min_sim: float = MIN_SIM) -> tuple[str, list[list[str]]]:
+    """LLM이 고르라고 한 [[잘못 들은 말, 바른 말]...]를 받아쓴 글에 적용한다. 원문에 그대로 있고, 소리가 닮은 것만.
+    (고친 글 전체를 다시 쓰게 하면 출력이 두 배가 되어 번역이 늦었다) → (고친 글, 받아들인 [[원래, 고친 것]...])"""
+    if len(letters(orig)) < MIN_CHARS or not isinstance(fixes, list):
+        return orig, []
+    text, changes = orig, []
+    for f in fixes:
+        if not (isinstance(f, (list, tuple)) and len(f) == 2 and all(isinstance(x, str) for x in f)):
+            continue
+        a, b = f[0].strip(), f[1].strip()
+        if not a or not b or letters(a) == letters(b) or a not in text or similar(a, b) < min_sim:
+            continue
+        text = text.replace(a, b, 1)
+        changes.append([a, b])
+    return text, changes

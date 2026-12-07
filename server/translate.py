@@ -36,12 +36,13 @@ Each request gives the previous lines for context and one utterance to translate
 
 # 받아쓰기 보정 + 번역을 한 번에 (Apple 받아쓰기일 때). 따로 보정만 하면 한국어 CER이 8.3 → 10.3%로 오히려 나빠졌고
 # ("목요일"→"금요일", 짧은 조각 지어내기), 보정+번역을 한 번에 하고 소리가 비슷한 바꿈만 받아들이면(guard) 31차례 중
-# 나빠진 차례 0, 나아진 차례 6 (한국어 8.3 → 7.2%, 영어 WER 15.4 → 13.7%). 대신 번역이 1초쯤 늦다 (bench/scripts/llm_fix.py)
+# 나빠진 차례 0, 나아진 차례 6 (한국어 8.3 → 7.2%, 영어 WER 15.4 → 13.7%) (bench/scripts/llm_fix.py).
+# 고친 글 전체를 다시 쓰게 하면 출력이 두 배라 번역만 할 때보다 2초쯤 늦어서, 고칠 단어 목록만 받는다 (중앙 3.2 → 2.5초)
 FIX_SYSTEM = """You are a live interpreter for a face-to-face meeting between {a} and {b} speakers.
 Each request gives the previous lines for context and one utterance from speech recognition, with the target language.
-1. First correct the utterance: fix only words that were clearly misheard (sound-alike mistakes, names, technical terms, glossary terms, numbers). Keep the wording, word order and style. If unsure, leave it.
-2. Then translate the corrected utterance naturally and briefly into the target language, without adding anything that was not said. Keep names, numbers and product terms.
-Answer as JSON: {{"fixed": "<corrected utterance>", "translation": "<translation>"}}{glossary}"""
+1. Find words in the utterance that were clearly misheard (sound-alike mistakes, names, technical terms, glossary terms, numbers). If unsure, leave them.
+2. Translate the utterance, with those words corrected, naturally and briefly into the target language, without adding anything that was not said. Keep names, numbers and product terms.
+Answer as JSON: {{"fixes": [["<misheard word as written>", "<correct word>"]], "translation": "<translation>"}}. Use an empty list when nothing is misheard.{glossary}"""
 class TranslateError(RuntimeError):
     pass
 
@@ -97,7 +98,7 @@ class OllamaBackend:
             try:
                 j = json.loads(out)
                 out = str(j.get("translation") or "").strip()
-                info["fixed"], info["fix"] = fix_guard.guard(text, str(j.get("fixed") or "").strip())
+                info["fixed"], info["fix"] = fix_guard.apply(text, j.get("fixes"))
             except (ValueError, AttributeError):
                 info["fix_error"] = True  # JSON이 아니면 통째로 번역으로 본다
         return out.strip('"').strip(), info

@@ -4,11 +4,12 @@
 모드:
 - fix   : 잘못 들은 단어만 최소한으로 고친다 → 보정 전·후 CER/WER, 차례별로 나빠진/좋아진 수, 문장당 지연
 - tr    : 지금 번역 탭과 같은 프롬프트(server/translate.py SYSTEM)로 번역만 → chrF, 지연 (비교 기준)
-- fixtr : 보정과 번역을 한 번에(JSON) → 보정 지표 + chrF, 지연
+- fixtr : 보정과 번역을 한 번에(JSON, 고친 글 전체) → 보정 지표 + chrF, 지연
+- fixtr2: 서비스와 같은 프롬프트 (고칠 단어 목록 + 번역, server/translate.py FIX_SYSTEM)
 번역 chrF는 mixed 녹음(정답 번역 bench/scripts/mt_refs.json)에서만 잰다. 받아쓰기 문장과 정답 차례가 1:1이 아니라서
 언어 방향별로 이어 붙인 글끼리 잰다 (같은 방식으로 잰 값끼리만 비교한다).
 가드: LLM이 고친 것 중 소리가 비슷한 단어 바꿈만 받아들인 결과도 같이 잰다 (guard 참고)
-사용법: worker/.venv/bin/python llm_fix.py <결과.json> <정답.json> <fix|tr|fixtr> [--ctx 4] [--out x.json] [--rescore 앞서 낸 x.json]
+사용법: worker/.venv/bin/python llm_fix.py <결과.json> <정답.json> <fix|tr|fixtr|fixtr2> [--ctx 4] [--out x.json] [--rescore 앞서 낸 x.json]
 """
 import ast
 import json
@@ -55,6 +56,9 @@ terms = [t["term"] for t in sorted(g.get("terms", []), key=lambda t: -t.get("cou
 src = open(os.path.join(ROOT, "server", "translate.py"), encoding="utf-8").read()
 TR_SYSTEM = next(n.value.value for n in ast.parse(src).body
                  if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "SYSTEM")
+# fixtr2: 서비스(server/translate.py FIX_SYSTEM)와 같은 프롬프트. 고칠 단어 목록만 받아 fix_guard.apply로 적용한다
+FIX2_SYSTEM = next(n.value.value for n in ast.parse(src).body
+                   if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "FIX_SYSTEM")
 
 FIX_SYSTEM = """You correct live speech recognition output from a face-to-face meeting in Korean and English.
 Each request gives the previous lines for context and one recognized utterance.
@@ -101,6 +105,16 @@ for i, (text, lang) in enumerate(sents):
         a, b = sorted([NAMES["ko"], NAMES["en"]])
         out, sec = chat(TR_SYSTEM.format(a=a, b=b, glossary=gl), f"{ctx}Translate into {NAMES[dst]}:\n{text}")
         o = {"orig": text, "lang": lang, "fixed": text, "translation": out.strip('"').strip()}
+    elif mode == "fixtr2":
+        a, b = sorted([NAMES["ko"], NAMES["en"]])
+        out, sec = chat(FIX2_SYSTEM.format(a=a, b=b, glossary=gl), f"{ctx}Target language: {NAMES[dst]}\nUtterance:\n{text}",
+                        fmt="json")
+        try:
+            j = json.loads(out)
+            fixed = fix_guard.apply(text, j.get("fixes"))[0]
+            o = {"orig": text, "lang": lang, "fixed": fixed, "translation": str(j.get("translation") or "").strip()}
+        except json.JSONDecodeError:
+            o = {"orig": text, "lang": lang, "fixed": text, "translation": out, "json_error": True}
     else:
         out, sec = chat(FIXTR_SYSTEM.format(glossary=gl), f"{ctx}Target language: {NAMES[dst]}\nUtterance:\n{text}", fmt="json")
         try:
@@ -149,7 +163,7 @@ res = {"모드": mode, "문장수": len(outs), "지연_중앙": q(lat, 50), "지
        "차례수": len(turns),
        "가드_ko_cer": mg.get("ko_cer"), "가드_en_wer": mg.get("en_wer"), "가드_고친_문장": sum(o["orig"] != o["guarded"] for o in outs),
        "가드_나빠진_차례": sum(a > b + 1e-9 for a, b in zip(eg, eb)), "가드_좋아진_차례": sum(a < b - 1e-9 for a, b in zip(eg, eb))}
-if mode in ("tr", "fixtr") and "mixed" in ref_path:
+if mode in ("tr", "fixtr", "fixtr2") and "mixed" in ref_path:
     import sacrebleu
     refs = json.load(open(os.path.join(os.path.dirname(__file__), "mt_refs.json"), encoding="utf-8"))
     for lang in ("ko", "en"):
