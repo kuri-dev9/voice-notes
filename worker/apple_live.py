@@ -25,6 +25,10 @@ CELL = 0.1         # 언어 표를 매기는 칸 (초)
 SMOOTH = 10        # 앞뒤 이만큼 칸의 다수결로 다듬는다 (1초)
 WAIT_OTHER = 1.0   # 한 언어가 확정한 뒤 다른 언어의 확정을 기다리는 최대 시간 (초, 벽시계)
 IDLE_CLOSE = 600   # 이만큼 아무 요청이 없으면 세션을 닫는다 (서버가 죽은 경우)
+# 진단용: 1이면 세션마다 도우미 출력을 data/worker/apple_live/<sid>.json에 남긴다 (apple_eval.py 원본과 같은 모양이라
+# bench/scripts/apple_live_replay.py로 다시 돌려 볼 수 있다)
+DUMP = os.environ.get("WORKER_APPLE_DUMP", "0") == "1"
+DUMP_DIR = BIN.parent.parent / "apple_live"
 
 
 def available() -> bool:
@@ -56,14 +60,17 @@ def has_text(s: str) -> bool:
 class _Engine:
     """도우미 프로세스 하나 (언어 하나)"""
 
-    def __init__(self, lang: str):
+    def __init__(self, lang: str, t0: float):
         self.lang = lang
+        self.t0 = t0
+        self.raw: list[dict] | None = [] if DUMP else None
         self.proc = subprocess.Popen([str(BIN), LOCALES.get(lang, lang)], stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         self.lock = threading.Lock()
         self.words: list[tuple] = []   # 확정 조각 (글, 시작, 끝, 신뢰도, 도착 벽시계)
         self.through = 0.0             # 이 언어가 확정을 마친 오디오 시각
         self.volatile = ""
+        self.vol_end = 0.0             # 임시 결과가 덮는 끝 (이 언어가 아직 확정하지 않고 붙들고 있는 소리)
         self.error: str | None = None
         self.ready = threading.Event()
         self.done = threading.Event()
@@ -76,6 +83,8 @@ class _Engine:
             except ValueError:
                 continue
             now = time.monotonic()
+            if self.raw is not None:
+                self.raw.append({**r, "t": round(now - self.t0, 3)})
             with self.lock:
                 if "error" in r:
                     self.error = r["error"]
@@ -92,6 +101,7 @@ class _Engine:
                     self.volatile = ""
                 elif "text" in r:
                     self.volatile = r["text"]
+                    self.vol_end = r.get("end", 0.0) if r["text"].strip() else 0.0
         with self.lock:
             if self.through != float("inf") and self.error is None:
                 self.error = f"도우미가 끝났어요 (code {self.proc.poll()})"
@@ -114,9 +124,11 @@ class _Engine:
 
 
 class LiveSession:
-    def __init__(self, langs: list[str]):
+    def __init__(self, langs: list[str], sid: str = ""):
         self.langs = langs
-        self.engines = {lg: _Engine(lg) for lg in langs}
+        self.sid = sid
+        self.t0 = time.monotonic()
+        self.engines = {lg: _Engine(lg, self.t0) for lg in langs}
         self.lock = threading.Lock()
         self.committed = 0.0           # 여기(오디오 초)까지 고르기를 마쳤다
         self.lead: list[tuple] = []    # (벽시계, 그때 가장 앞선 언어의 확정 시각) 기록: 늦은 언어를 기다리는 한도
@@ -151,20 +163,22 @@ class LiveSession:
             snap = {}
             for lg, e in self.engines.items():
                 with e.lock:
-                    snap[lg] = (list(e.words), e.through, e.volatile)
-            throughs = [s[1] for s in snap.values()]
-            lead = max(throughs)
+                    snap[lg] = (list(e.words), e.through, e.volatile, e.vol_end)
+            lead = max(s[1] for s in snap.values())
             if not self.lead or lead > self.lead[-1][1]:
                 self.lead.append((now, lead))
-            # 모든 언어가 확정한 데까지. 한쪽이 WAIT_OTHER초 넘게 늦으면 앞선 쪽 기준으로 간다
+            # 모든 언어가 확정한 데까지. 늦은 쪽이 그 뒤 소리를 임시 결과로 붙들고 있지 않은데(그 소리에 할 말이 없음)
+            # WAIT_OTHER초 넘게 늦으면 앞선 쪽 기준으로 간다. 붙들고 있으면 확정할 때까지 기다린다 (안 기다리면 그 언어의
+            # 긴 문장 가운데 단어가 늦게 확정돼 버려졌다: "아마 대기 전력" → "아마 전력")
             waited = max((x for t, x in self.lead if now - t >= WAIT_OTHER), default=0.0)
-            horizon = float("inf") if final else max(min(throughs), waited)
+            bounds = [s[1] if s[2] and s[3] > s[1] else max(s[1], waited) for s in snap.values()]
+            horizon = float("inf") if final else min(bounds)
             self.lead = [x for x in self.lead if now - x[0] < WAIT_OTHER] or self.lead[-1:]
             segs = self._choose(snap, horizon) if horizon > self.committed else []
             if segs:
                 self.cur = segs[-1]["lang"]
             # 임시 글자: 지금 언어 쪽의 아직 고르지 않은 확정 조각 + 임시 결과
-            words, _, vol = snap[self.cur]
+            words, _, vol, _ = snap[self.cur]
             pend = "".join(w[0] for w in words if (w[1] + w[2]) / 2 >= self.committed)
             partial = (pend + (" " if pend and vol else "") + vol).strip()
             if not partial:  # 지금 언어 쪽이 조용하면 다른 쪽 것
@@ -245,6 +259,10 @@ class LiveSession:
         for e in self.engines.values():
             if e.proc.poll() is None:
                 e.proc.kill()
+        if DUMP and self.sid:
+            DUMP_DIR.mkdir(parents=True, exist_ok=True)
+            (DUMP_DIR / f"{self.sid}.json").write_text(json.dumps({"wav": "", "results": [
+                {"raw": {LOCALES.get(lg, lg): e.raw for lg, e in self.engines.items()}}]}, ensure_ascii=False))
         return out
 
 
@@ -261,7 +279,7 @@ def open_session(sid: str, langs: list[str]) -> LiveSession:
                 SESSIONS.pop(k).close(wait=0)
     if old:
         old.close(wait=0)
-    s = LiveSession(langs)
+    s = LiveSession(langs, sid)
     # 언어팩이 없거나 도우미가 바로 죽으면 여기서 알린다 (도우미는 준비되면 {"ready": true}를 찍는다)
     for e in s.engines.values():
         e.ready.wait(10)
