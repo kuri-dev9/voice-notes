@@ -739,7 +739,11 @@ class StreamSession:
         return r.json()["text"] if r.status_code == 200 else None
 
     def _maybe_draft(self) -> None:
-        text = " ".join(x for x in ("".join(w["word"] for w in self.open_utt).strip(), self.tentative) if x).strip()
+        tent = self.tentative
+        if self.engine == "apple" and tent and not re.search(r"[.?!,。？！]\s*$", tent):
+            # Apple 임시 글의 마지막 단어는 아직 듣는 중일 수 있다: "move the dead"(→ deadline)가 "죽은 놈들을 옮기자"로 떴다
+            tent = tent.rsplit(None, 1)[0] if len(tent.split()) > 1 else ""
+        text = " ".join(x for x in ("".join(w["word"] for w in self.open_utt).strip(), tent) if x).strip()
         if not norm_word(text):
             if self.draft["src"]:
                 self.draft = {"src": "", "tr": ""}
