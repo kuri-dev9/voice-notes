@@ -206,6 +206,7 @@ class StreamSession:
         self.apple_close_at: float | None = None  # 이 말 끝까지 확정되면 발화를 닫는다
         self.apple_out_at = 0.0            # Apple이 마지막으로 글자를 낸 때 (오디오 초)
         self.apple_eos_checked = 0.0
+        self.next_start: float | None = None  # 지금 닫는 발화 바로 뒤에 이어지는 단어의 시작 (알 때만)
         self.refine = APPLE_REFINE if refine is None else refine  # 혼합 방식 (Apple일 때만)
         # 실시간 번역 녹음: 언어 쌍(예: ["ko", "en"]). None이면 일반 녹음이고 아래 번역 관련 상태는 쓰지 않는다
         self.langs = translate
@@ -551,8 +552,10 @@ class StreamSession:
         if self.engine == "apple" and self.langs:
             parts = self._lang_parts(utt)
             if len(parts) > 1:
-                for part in parts:
+                after = self.next_start
+                for i, part in enumerate(parts):
                     self.open_utt = part
+                    self.next_start = parts[i + 1][0]["start"] if i + 1 < len(parts) else after
                     await self._close_utterance_one()
                 return
         self.open_utt = utt
@@ -571,6 +574,12 @@ class StreamSession:
             speaker = self.last_speaker
         u = {"start": round(start, 3), "end": round(end, 3),
              "text": "".join(w["word"] for w in utt).strip(), "emb": emb, "speaker": speaker}
+        if self.engine == "apple":
+            # 혼합 방식의 다시 받아쓰기 범위: 앞뒤 REFINE_PAD를 넓히되 앞 발화 끝·다음 발화 시작을 넘지 않는다
+            # (넘으면 이웃 발화의 단어가 두 번 나왔다: "Tuesday sound tight, do" + "Do we already ...")
+            u["pad_lo"] = self.utts[-1]["end"] if self.utts else 0.0
+            u["pad_hi"] = self.next_start
+        self.next_start = None
         self.utts.append(u)
         if self.langs:
             self._queue_translation(u, utt)
@@ -648,11 +657,14 @@ class StreamSession:
     async def _refine(self, u: dict) -> None:
         """혼합 방식: 끝난 발화 구간만 Whisper로 다시 받아써서 원문을 바꾼다. 실패하거나 비면 Apple 글을 그대로 둔다"""
         t0 = time.perf_counter()
-        a = max(0.0, u["start"] - REFINE_PAD)
+        a = max(0.0, u["start"] - REFINE_PAD, min(u.get("pad_lo") or 0.0, u["start"]))
+        b = u["end"] + REFINE_PAD
+        if u.get("pad_hi") is not None:
+            b = max(u["end"], min(b, u["pad_hi"]))
         try:
             r = await self.http.post(
                 f"{self.worker_url}/transcribe",
-                files={"audio": ("utt.wav", wav_bytes(self.read_range(a, u["end"] + REFINE_PAD)), "audio/wav")},
+                files={"audio": ("utt.wav", wav_bytes(self.read_range(a, b)), "audio/wav")},
                 data={"language": "auto", "languages": ",".join(self.langs), "lang_prev": u["lang"],
                       "lang_switch": str(REFINE_SWITCH), "priority": "live", "vad_gain": f"{self.vad_gain():.4f}"},
                 timeout=30)
@@ -825,6 +837,7 @@ class StreamSession:
         for w in words:
             gap = w["start"] - self.open_utt[-1]["end"] if self.open_utt else 0.0
             if self.open_utt and (gap > CHUNK_GAP or (self.langs and gap > SCRIPT_SPLIT_GAP and self._script_changes(w))):
+                self.next_start = w["start"]  # 혼합 방식의 다시 받아쓰기가 다음 발화 첫 단어까지 넓혀 읽지 않게
                 await self._close_utterance()
             self.open_utt.append(w)
             self.committed.append(w)
