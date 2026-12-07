@@ -5,10 +5,13 @@ TRANSLATE_BACKEND: ollama(기본, 이 Mac의 gemma4) | off
   클래스를 하나 더 만들고 BACKENDS에 넣으면 된다 (외부로 녹음 글이 나가므로 지금은 만들지 않는다).
 - ollama는 워커 /llm을 거친다 (GPU_QUEUE면 워커 GPU 큐에서 실시간 받아쓰기 다음 차례로).
 """
+import json
 import os
 import time
 
 import httpx
+
+from server import fix_guard
 
 BACKEND = os.environ.get("TRANSLATE_BACKEND", "ollama").lower()
 OLLAMA_MODEL = os.environ.get("TRANSLATE_OLLAMA_MODEL", os.environ.get("OLLAMA_MODEL", "gemma4:12b"))
@@ -31,6 +34,14 @@ Each request gives the previous lines for context and one utterance to translate
 - Output only the translation, with no quotes, notes or explanations.{glossary}"""
 
 
+# 받아쓰기 보정 + 번역을 한 번에 (Apple 받아쓰기일 때). 따로 보정만 하면 한국어 CER이 8.3 → 10.3%로 오히려 나빠졌고
+# ("목요일"→"금요일", 짧은 조각 지어내기), 보정+번역을 한 번에 하고 소리가 비슷한 바꿈만 받아들이면(guard) 31차례 중
+# 나빠진 차례 0, 나아진 차례 6 (한국어 8.3 → 7.2%, 영어 WER 15.4 → 13.7%). 대신 번역이 1초쯤 늦다 (bench/scripts/llm_fix.py)
+FIX_SYSTEM = """You are a live interpreter for a face-to-face meeting between {a} and {b} speakers.
+Each request gives the previous lines for context and one utterance from speech recognition, with the target language.
+1. First correct the utterance: fix only words that were clearly misheard (sound-alike mistakes, names, technical terms, glossary terms, numbers). Keep the wording, word order and style. If unsure, leave it.
+2. Then translate the corrected utterance naturally and briefly into the target language, without adding anything that was not said. Keep names, numbers and product terms.
+Answer as JSON: {{"fixed": "<corrected utterance>", "translation": "<translation>"}}{glossary}"""
 class TranslateError(RuntimeError):
     pass
 
@@ -52,9 +63,24 @@ class OllamaBackend:
         parts.append(f"Translate into {LANG_NAMES.get(dst, dst)}:\n{text}")
         return [{"role": "system", "content": sys_prompt}, {"role": "user", "content": "\n\n".join(parts)}]
 
-    async def translate(self, text: str, src: str, dst: str, context: list[dict], terms: list[str]) -> tuple[str, dict]:
-        payload = {"model": self.model, "messages": self._messages(text, src, dst, context, terms), "think": False,
-                   "keep_alive": OLLAMA_KEEP_ALIVE, "options": {"temperature": 0.2, "num_predict": 256}}
+    def _fix_messages(self, text: str, src: str, dst: str, context: list[dict], terms: list[str]) -> list[dict]:
+        a, b = sorted([LANG_NAMES.get(src, src), LANG_NAMES.get(dst, dst)])
+        sys_prompt = FIX_SYSTEM.format(a=a, b=b, glossary=("\nGlossary: " + ", ".join(terms[:MAX_TERMS])) if terms else "")
+        parts = []
+        if context:
+            parts.append("Previous lines:\n" + "\n".join(f"[{c['speaker']}] {c['text']}" for c in context))
+        parts.append(f"Target language: {LANG_NAMES.get(dst, dst)}\nUtterance:\n{text}")
+        return [{"role": "system", "content": sys_prompt}, {"role": "user", "content": "\n\n".join(parts)}]
+
+    async def translate(self, text: str, src: str, dst: str, context: list[dict], terms: list[str],
+                        fix: bool = False) -> tuple[str, dict]:
+        """fix: 받아쓰기 보정도 같이 (짧은 조각이면 번역만). info에 fixed(받아들인 원문)·fix([[원래, 고친 것]])가 붙는다"""
+        fix = fix and len(fix_guard.letters(text)) >= fix_guard.MIN_CHARS
+        msgs = self._fix_messages(text, src, dst, context, terms) if fix else self._messages(text, src, dst, context, terms)
+        payload = {"model": self.model, "messages": msgs, "think": False,
+                   "keep_alive": OLLAMA_KEEP_ALIVE, "options": {"temperature": 0.2, "num_predict": 384 if fix else 256}}
+        if fix:
+            payload["format"] = "json"
         t0 = time.perf_counter()
         try:
             r = await self.http.post(f"{self.worker_url}/llm", json={"payload": payload, "priority": "batch", "queue": GPU_QUEUE})
@@ -63,10 +89,18 @@ class OllamaBackend:
         if r.status_code != 200:
             raise TranslateError(r.text[:200])
         d = r.json()
-        out = (d.get("message") or {}).get("content", "").strip().strip('"').strip()
+        out = (d.get("message") or {}).get("content", "").strip()
         timing = d.get("_timing") or {}
-        return out, {"sec": round(time.perf_counter() - t0, 3), "wait": timing.get("wait"), "run": timing.get("run"),
-                     "in_tokens": d.get("prompt_eval_count"), "out_tokens": d.get("eval_count")}
+        info = {"sec": round(time.perf_counter() - t0, 3), "wait": timing.get("wait"), "run": timing.get("run"),
+                "in_tokens": d.get("prompt_eval_count"), "out_tokens": d.get("eval_count")}
+        if fix:
+            try:
+                j = json.loads(out)
+                out = str(j.get("translation") or "").strip()
+                info["fixed"], info["fix"] = fix_guard.guard(text, str(j.get("fixed") or "").strip())
+            except (ValueError, AttributeError):
+                info["fix_error"] = True  # JSON이 아니면 통째로 번역으로 본다
+        return out.strip('"').strip(), info
 
     async def warmup(self) -> None:
         """녹음을 시작할 때 모델을 미리 올린다 (처음 한 번은 올리는 데 5초쯤 걸린다)"""

@@ -22,6 +22,9 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(__file__))
 from stt_metrics import evaluate, norm_map, script_lang  # noqa: E402
 
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
+from server import fix_guard  # noqa: E402
+
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 OLLAMA = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
 MODEL = os.environ.get("OLLAMA_MODEL", "gemma4:12b")
@@ -110,25 +113,9 @@ for i, (text, lang) in enumerate(sents):
     print(f"[{i + 1}/{len(sents)}] {sec:.2f}s {text[:40]} → {o['fixed'][:40]}", file=sys.stderr)
 
 
-def guard(orig, fixed, min_sim=0.5):
-    """비슷한 소리로 바꾼 것만 받아들인다: 단어 단위로 맞대어, 바뀐 부분이 원래 글과 글자 단위로 min_sim 이상 닮았을 때만.
-    단어를 통째로 넣거나 빼는 것, 짧은 조각(4글자 미만)을 고치는 것은 버린다 (조각을 보고 지어내는 일을 막는다)"""
-    import difflib
-    if len(norm_map(orig)[0]) < 4:
-        return orig
-    a, b = orig.split(), fixed.split()
-    out = []
-    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
-        if op == "equal":
-            out += a[i1:i2]
-        elif op == "replace":
-            x, y = norm_map(" ".join(a[i1:i2]))[0], norm_map(" ".join(b[j1:j2]))[0]
-            ok = difflib.SequenceMatcher(None, x, y).ratio() >= min_sim or x == y
-            out += b[j1:j2] if ok else a[i1:i2]
-        elif op == "delete":
-            out += a[i1:i2]
-        # insert: 버린다
-    return " ".join(out)
+def guard(orig, fixed):
+    """서비스와 같은 안전장치 (server/fix_guard.py): 소리가 비슷한 단어 바꿈만 받아들인다"""
+    return fix_guard.guard(orig, fixed)[0]
 
 
 def turn_errors(final):
