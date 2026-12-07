@@ -150,6 +150,7 @@ function setRecordingUi(isRecording) {
   trRecBtn.classList.toggle("recording", isRecording);
   trRecBtn.disabled = false;
   trLangsSel.disabled = isRecording;
+  trGlChk.disabled = isRecording;
   if (isRecording) {
     resultSpkEl.style.display = "none";
     viewedId = null;
@@ -490,7 +491,7 @@ async function startStream(stream, ctx, resume) {
 
   setStatus("서버에 연결하는 중...");
   await connect(resume ? { resume: resume.id, reload: 1 }
-    : translate ? { num_speakers: numSpeakers(), mode: "translate", langs: translate.join(",") }
+    : translate ? { num_speakers: numSpeakers(), mode: "translate", langs: translate.join(","), glossary_on: trGlChk.checked ? 1 : 0 }
     : recordOnly ? { num_speakers: numSpeakers(), mode: "record" } : { num_speakers: numSpeakers() }, true);
   // 페이지가 다시 불러와져도 이어 붙일 수 있게 진행 중인 녹음을 기억한다 (멈추거나 마무리되면 지움)
   localStorage.setItem("vn.active", JSON.stringify({ id: rec.id, record_only: recordOnly, translate }));
@@ -595,6 +596,10 @@ function connect(params, first) {
         rec.tentative = m.tentative;
         if (m.lang) rec.lang = m.lang;
         rec.draft = m.draft || "";
+        if (m.engine && (m.engine !== rec.engine || m.engine_note !== rec.engineNote)) {
+          rec.engine = m.engine; rec.engineNote = m.engine_note;
+          showEngine(m.engine, m.engine_note);
+        }
         renderLive();
       } else if (m.type === "state") {
         setLiveState(m.state);
@@ -817,6 +822,10 @@ const trRecBtn = document.querySelector(".tr-rec-btn");
 const trLangsSel = document.querySelector(".tr-langs");
 const trFullBtn = document.querySelector(".tr-full-btn");
 const trStatusEl = document.querySelector(".tr-status");
+const trGlChk = document.querySelector(".tr-gl-chk");
+const trEngineEl = document.querySelector(".tr-engine");
+const trInstallBtn = document.querySelector(".tr-install");
+const LANG_NAME = { ko: "한국어", en: "영어" };
 let nextTranslate = null;  // 다음에 시작할 녹음이 번역 녹음이면 언어 쌍
 const LANG_TAG = { ko: "KO", en: "EN" };
 
@@ -834,6 +843,42 @@ trRecBtn.addEventListener("click", async () => {
   startRecording(null);
 });
 
+// 받아쓰기 엔진: 이 Mac에 Apple 받아쓰기와 언어팩이 있으면 Apple(기기 안, GPU를 안 씀), 아니면 Whisper.
+// 언어팩이 없으면 "언어팩 받기" 버튼을 보여 주고, 누를 때만 macOS가 받는다
+function showEngine(engine, note) {
+  trEngineEl.textContent = engine === "apple" ? "받아쓰기: Apple (이 Mac 안에서)"
+    : `받아쓰기: Whisper${note ? ` (${note})` : ""}`;
+}
+async function refreshSttStatus() {
+  try {
+    const r = await fetch(`/api/stt/status?langs=${encodeURIComponent(trLangsSel.value)}`);
+    const st = await r.json();
+    showEngine(st.engine, st.reason);
+    const need = st.installable || [];
+    trInstallBtn.hidden = !need.length || st.setting === "whisper";
+    trInstallBtn.dataset.lang = need[0] || "";
+    trInstallBtn.textContent = need.length ? `${LANG_NAME[need[0]] || need[0]} 언어팩 받기` : "";
+    trInstallBtn.disabled = false;
+  } catch (e) { trEngineEl.textContent = ""; }
+}
+trInstallBtn.addEventListener("click", async () => {
+  const lang = trInstallBtn.dataset.lang;
+  trInstallBtn.disabled = true;
+  trInstallBtn.textContent = `${LANG_NAME[lang] || lang} 언어팩 받는 중… (몇 분 걸릴 수 있어요)`;
+  const form = new FormData(); form.append("lang", lang);
+  try {
+    const r = await fetch("/api/stt/install", { method: "POST", body: form });
+    if (!r.ok) throw new Error(await r.text());
+  } catch (e) {
+    trInstallBtn.textContent = "언어팩을 받지 못했어요. 다시 눌러 주세요";
+    trInstallBtn.disabled = false;
+    return;
+  }
+  refreshSttStatus();
+});
+trLangsSel.addEventListener("change", refreshSttStatus);
+refreshSttStatus();
+
 // 상태 글은 탭 안에도 보여 준다 (전체 화면에서는 위쪽 상태 줄이 안 보인다)
 const statusObserver = new MutationObserver(() => { trStatusEl.textContent = statusEls[0]?.textContent || ""; });
 if (statusEls[0]) statusObserver.observe(statusEls[0], { childList: true, characterData: true, subtree: true });
@@ -849,8 +894,11 @@ function renderTranslate() {
   const atBottom = trViewEl.scrollHeight - trViewEl.scrollTop - trViewEl.clientHeight < 80;
   // 확정 번역(gemma4)이 아직 없으면 초벌 번역(CPU 작은 모델)을 흐리게 보여 준다
   const draftHtml = t => `<div class="tr-dst draft">${escapeHtml(t)}</div>`;
+  // 번역하면서 받아쓰기를 고친 곳: 원문은 그대로 두고 번역 밑에 작게
+  const fixHtml = l => l.fix && l.fix.length ? `<div class="tr-fix">고친 곳: ${l.fix.map(([a, b]) =>
+    `<s>${escapeHtml(a)}</s> → ${escapeHtml(b)}`).join(", ")}</div>` : "";
   let html = rec.lines.map(l => trLineHtml(l.speaker, escapeHtml(l.text), l.lang,
-    l.tr ? `<div class="tr-dst">${escapeHtml(l.tr)}</div>${l.tr_pending && l.tr_draft ? draftHtml(l.tr_draft) : ""}`
+    l.tr ? `<div class="tr-dst">${escapeHtml(l.tr)}</div>${fixHtml(l)}${l.tr_pending && l.tr_draft ? draftHtml(l.tr_draft) : ""}`
       : l.tr_draft ? draftHtml(l.tr_draft)
       : `<div class="tr-dst pending">${l.tr_pending ? "번역 중…" : "(번역 없음)"}</div>`)).join("");
   const openText = rec.open.text ? escapeHtml(rec.open.text) : "";

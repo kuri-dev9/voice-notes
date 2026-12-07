@@ -208,6 +208,12 @@
   .tr-bar .tr-status { flex: 1 1 160px; min-width: 0; }
   .tr-langs { border: 1px solid var(--border); border-radius: 8px; padding: 9px 8px; font-size: 0.88em; background: var(--card); color: var(--text); font-family: inherit; }
   .tr-rec-btn { white-space: nowrap; }
+  .tr-gl { font-size: 0.82em; color: var(--muted); display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+  .tr-engine-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: -4px 0 10px; font-size: 0.78em; color: var(--muted); }
+  .tr-engine-bar .tr-install { font-size: 1em; padding: 4px 10px; }
+  /* 받아쓰기를 번역하면서 고친 곳 (원문은 받아쓴 그대로 두고 여기서만 보여 준다) */
+  .tr-fix { font-size: 0.78em; color: var(--muted); margin-top: 3px; }
+  .tr-fix s { color: #b45309; }
   .tr-rec-btn.recording { background: var(--danger); }
   .tr-view { max-height: 62vh; min-height: 220px; overflow-y: auto; padding: 4px 2px; }
   .tr-line { border-left: 4px solid var(--c, #9ca3af); padding: 6px 0 6px 12px; margin-bottom: 14px; }
@@ -227,7 +233,8 @@
   .tr-card.full { position: fixed; inset: 0; z-index: 60; margin: 0; border-radius: 0; border: none; padding: 16px 22px; background: var(--card); }
   .tr-card:fullscreen { padding: 16px 22px; background: var(--card); }
   .tr-card.full .tr-view, .tr-card:fullscreen .tr-view { flex: 1; max-height: none; }
-  .tr-card.full .tr-langs, .tr-card:fullscreen .tr-langs { display: none; }
+  .tr-card.full .tr-langs, .tr-card:fullscreen .tr-langs, .tr-card.full .tr-gl, .tr-card:fullscreen .tr-gl,
+  .tr-card.full .tr-engine-bar, .tr-card:fullscreen .tr-engine-bar { display: none; }
   .tr-card.full .tr-src, .tr-card:fullscreen .tr-src { font-size: clamp(0.95rem, 1.5vw, 1.3rem); }
   .tr-card.full .tr-dst, .tr-card:fullscreen .tr-dst { font-size: clamp(1.5rem, 3.4vw, 3.2rem); }
   .tr-card.full .tr-dst.pending, .tr-card:fullscreen .tr-dst.pending { font-size: clamp(1rem, 1.6vw, 1.4rem); }
@@ -355,8 +362,10 @@
             </select>
             <button class="btn btn-primary tr-rec-btn">번역 녹음 시작</button>
             <button class="btn btn-ghost tr-full-btn" title="한 화면을 같이 볼 때: 글자를 크게, 화면을 꽉 채워요">전체 화면</button>
+            <label class="tr-gl" title="용어집의 용어를 번역과 받아쓰기 보정에 참고해요. 이 녹음의 주제와 맞을 때만 켜세요"><input type="checkbox" class="tr-gl-chk"> 용어집 참고</label>
             <span class="status-text tr-status"></span>
           </div>
+          <div class="tr-engine-bar"><span class="tr-engine"></span><button class="btn btn-ghost tr-install" hidden></button></div>
           <div class="tr-view"><div class="tr-hint">같은 자리에 앉은 사람들이 이 화면을 함께 봐요.<br>
             녹음을 시작하면 말하는 언어(한국어·영어)를 알아서 찾아, 한 마디가 끝날 때마다 다른 언어로 크게 보여 줘요.<br>
             번역은 이 컴퓨터 안에서 해요. 끝난 녹음은 지난 기록에서 원문과 번역을 같이 볼 수 있어요.</div></div>
