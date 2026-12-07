@@ -20,6 +20,7 @@ import httpx
 import numpy as np
 
 from server import glossary_fix
+from server import translate as tr
 
 SR = 16000
 GLOSSARY_RETRY_SEC = 60  # 용어집 힌트가 거부되면 이만큼 지난 뒤 다시 써 본다
@@ -71,10 +72,36 @@ REPEAT_WINDOW = 60.0
 REPEAT_MAX = 2
 REPEAT_MIN_CHARS = 6
 SEG_MIN_SEC = 0.8     # utterance: 이보다 짧은 조각은 쉼이 와도 바로 받아쓰지 않고 다음 말과 이어 붙인다 (단 1.5초 넘게 쉬면 받아씀)
+# 실시간 번역 녹음(translate): 언어 감지는 Whisper 인코더를 한 번 더 돌려 한 번에 0.36초쯤 든다. 그래서 틱마다 하지 않고
+# 쉼(LANG_GAP) 뒤에 새로 시작한 말소리 구간이 LANG_MIN_SEC 이상 쌓였을 때 그 구간만 한 번 감지한다 (차례가 바뀌는 곳).
+# 처음에는 발화 시작에 감지해 끝날 때까지 고정했는데, 쉼이 짧은 차례 바뀜에서 다음 사람의 한국어를 영어로 받아쓰게 해
+# Whisper가 영어로 번역해 버렸다(3분 시험 31차례 중 4차례)
+LANG_GAP = 0.35
+LANG_MIN_SEC = 1.0
+LANG_SWITCH = float(os.environ.get("STREAM_LANG_SWITCH", "0.75"))  # 직전 언어에서 다른 언어로 바꾸려면 필요한 확률
+# 번역 녹음의 받아쓰기 방식 (bench/results/translate). rolling + 쉼 앞 바로 확정 + 말소리 구간마다 언어 감지가 3분 한·영 시험에서
+# 가장 좋았다(CER 4.9%, 줄 언어 100%, 말 끝 → 번역 중앙 9.7초). utterance는 구간마다 언어를 감지해도 CER 24%, 번역 13초로 나빴다
+TRANSLATE_MODE = os.environ.get("STREAM_TRANSLATE_MODE", "rolling")
+PAUSE_COMMIT = 0.45  # 번역 녹음: 이만큼 쉰 곳 앞의 받아쓰기는 두 번 같게 나오기를 기다리지 않고 확정한다
+SCRIPT_SPLIT_GAP = 0.25  # 번역 녹음: 이만큼 쉬고 글자(한글/라틴)가 바뀌면 발화를 나눈다
+TR_FINISH_WAIT = 30.0  # 녹음을 멈출 때 남은 번역을 기다리는 최대 시간(초)
 
 
 def norm_word(w: str) -> str:
     return re.sub(r"[^\w]|_", "", w).lower()
+
+
+_HANGUL = re.compile(r"[가-힣]")
+_LATIN = re.compile(r"[A-Za-z]")
+
+
+def script_lang(text: str) -> str | None:
+    """글자로 본 언어 (한국어·영어 쌍 전용). 한글이 글자의 30% 이상이면 ko, 라틴 문자만 있으면 en, 글자가 없으면 None.
+    Whisper는 한국어로 받아쓰라고 해도 영어 말을 영어로 그대로 적기도 해서, 받아쓸 때 준 언어보다 적힌 글자가 정확하다"""
+    h, l = len(_HANGUL.findall(text)), len(_LATIN.findall(text))
+    if h + l == 0:
+        return None
+    return "ko" if h and h >= 0.3 * (h + l) else "en"
 
 
 def wav_bytes(samples: np.ndarray) -> bytes:
@@ -137,8 +164,19 @@ class OnlineSpeakers:
 
 class StreamSession:
     def __init__(self, rec_id: str, pcm_path: Path, worker_url: str, num_speakers: int = 0,
-                 spk_sim: float = 0.0, glossary: str = "", terms: list[dict] | None = None, record_only: bool = False):
+                 spk_sim: float = 0.0, glossary: str = "", terms: list[dict] | None = None, record_only: bool = False,
+                 translate: list[str] | None = None):
         self.glossary = glossary
+        # 실시간 번역 녹음: 언어 쌍(예: ["ko", "en"]). None이면 일반 녹음이고 아래 번역 관련 상태는 쓰지 않는다
+        self.langs = translate
+        self.lang_cur = translate[0] if translate else "ko"  # 직전 언어 (감지가 흔들리면 이어받는다)
+        self.lang_span = -1.0                                 # rolling: 마지막으로 언어를 감지한 말소리 구간의 시작(초)
+        self.translator = tr.make_backend(worker_url) if translate else None
+        self.tr_terms = [t["term"] for t in (terms or []) if t.get("term")]
+        self.tr_queue: asyncio.Queue | None = None
+        self.tr_task: asyncio.Task | None = None
+        self.tr_dirty = False  # 번역이 새로 붙어 화면에 보낼 것이 있다
+        self.tr_stats = {"count": 0, "errors": 0, "lags": [], "secs": [], "waits": [], "runs": [], "lang_detects": 0}
         # 저전력 모드: 오디오만 저장하고 받아쓰기·화자 판별은 전혀 하지 않는다 (멈춘 뒤 정밀 처리만)
         self.record_only = record_only
         self.glossary_off_until = 0.0  # 용어집 힌트가 대화와 맞지 않아 잠시 끈 경우, 다시 써 볼 시각(초)
@@ -171,7 +209,7 @@ class StreamSession:
         self.stats = {"ticks": 0, "vad_skips": 0, "repeat_drops": 0, "stt_sec": 0.0, "embeds": 0, "errors": 0, "reclusters": 0, "relabels": 0,
                       "recluster_sec": 0.0, "recluster_max_sec": 0.0}
         # utterance 방식: 소리 크기로 말소리/쉼을 나눈다. 잡음 바닥은 최근 100ms RMS들의 하위 10%로 계속 추정한다
-        self.mode = MODE
+        self.mode = TRANSLATE_MODE if translate else MODE
         self.vad_rms: list[float] = []      # 최근 30초의 100ms RMS
         self.vad_pos = 0                    # 다음에 볼 샘플 위치 (절대 샘플 수)
         self.seg_start: float | None = None  # 아직 받아쓰지 않은 말소리 구간의 시작(초)
@@ -243,10 +281,22 @@ class StreamSession:
         return np.frombuffer(data, dtype="<i2").astype(np.float32) / 32768.0
 
     # ---------- 워커 호출 ----------
-    async def _transcribe(self, samples: np.ndarray) -> dict:
+    async def _transcribe(self, samples: np.ndarray, lang_from: float = 0.0) -> dict:
         # 힌트 = 용어집 + 직전에 확정된 말 끝부분. Whisper는 힌트의 뒤쪽 약 220토큰만 쓰므로
         # 용어집이 잘리지 않게 직전 문맥은 짧게 둔다.
-        tail = "".join(w["word"] for w in self.committed[-20:]).strip()
+        lang = {"language": "ko"}
+        recent = self.committed[-20:]
+        if self.langs and self.mode == "rolling":
+            lang = {"language": self.lang_cur}  # 언어는 _lang_check가 말소리 구간마다 정해 둔다
+            recent = [w for w in recent if w.get("lang", self.lang_cur) == self.lang_cur]
+        elif self.langs:
+            # lang_from: 이 시각(samples 기준, 초)부터가 아직 확정 안 된 소리. 언어는 그 부분으로 감지한다
+            # utterance·hybrid: 쉼으로 자른 구간마다 언어를 감지한다 (구간 하나는 보통 한 사람의 한 언어)
+            lang = {"language": "auto", "languages": ",".join(self.langs), "lang_prev": self.lang_cur,
+                    "lang_from": f"{lang_from:.2f}", "lang_switch": str(LANG_SWITCH)}
+            # 다른 언어로 확정된 말은 힌트로 주지 않는다 (힌트 언어로 끌려가 번역하듯 받아쓴다). 언어는 아직 모르니 직전 언어 기준
+            recent = [w for w in recent if w.get("lang", self.lang_cur) == self.lang_cur]
+        tail = "".join(w["word"] for w in recent).strip()
         for raw in self._repeated():  # 지어낸 반복 문장이 힌트로 다시 들어가 같은 문장을 부르지 않게
             tail = tail.replace(raw, "")
         tail = re.sub(r" +", " ", tail).strip()[-80:]
@@ -255,11 +305,18 @@ class StreamSession:
         r = await self.http.post(
             f"{self.worker_url}/transcribe",
             files={"audio": ("buf.wav", wav_bytes(samples), "audio/wav")},
-            data={"language": "ko", "word_timestamps": "true", "initial_prompt": prompt, "priority": "live",
+            data={**lang, "word_timestamps": "true", "initial_prompt": prompt, "priority": "live",
                   "vad_gain": f"{self.vad_gain():.4f}"},
         )
         r.raise_for_status()
         out = r.json()
+        # GPU에서 실제로 받아쓴 시간 (stt_sec는 GPU 차례를 기다린 시간까지 든 응답 시간)
+        self.stats["stt_gpu_sec"] = round(self.stats.get("stt_gpu_sec", 0.0) + (out.get("timing") or {}).get("stt", 0.0), 3)
+        if self.langs:
+            got = out.get("language") if out.get("language") in self.langs else self.lang_cur
+            out["language"] = self.lang_cur = got
+            if out.get("language_probs") is not None:
+                self.tr_stats["lang_detects"] += 1
         # 워커가 힌트를 거부했다(힌트 때문에 엉뚱한 말이 나와 힌트 없이 다시 받아씀) = 용어집이 지금 대화 주제와 다르다.
         # 매 틱마다 두 번씩 받아쓰면 실시간이 밀리므로 한동안 용어집 없이 직전 문맥만 힌트로 준다.
         if glossary and out.get("prompt_rejected"):
@@ -296,6 +353,67 @@ class StreamSession:
         except Exception:
             return None
 
+    async def _lang_check(self, buf: np.ndarray, start: float, spans: list[tuple[float, float]]) -> None:
+        """번역 녹음(rolling): 쉼 뒤에 새로 시작한 말소리 구간이 있으면 그 구간의 언어를 감지한다. 언어가 바뀌었으면
+        앞사람 말(지난 받아쓰기 중 그 구간 앞부분)은 원래 언어로 확정하고, 버퍼를 새 구간부터 새 언어로 받아쓰게 자른다.
+        한 버퍼를 한 언어로 받아쓰면 다른 언어 부분은 Whisper가 그 언어로 번역해 버린다."""
+        s_rel = spans[0][0] if spans[0][0] >= LANG_GAP else None  # 버퍼 앞이 조용하면 첫 구간도 새 구간
+        for (_, b0), (a1, _) in zip(spans, spans[1:]):
+            if a1 - b0 >= LANG_GAP:
+                s_rel = a1
+        if s_rel is None:
+            return
+        s_abs = start + s_rel
+        if s_abs <= self.lang_span + 0.05 or len(buf) / SR - s_rel < LANG_MIN_SEC:
+            return
+        try:
+            r = await self.http.post(f"{self.worker_url}/lang",
+                                     files={"audio": ("seg.wav", wav_bytes(buf[int(s_rel * SR):]), "audio/wav")},
+                                     data={"languages": ",".join(self.langs), "prev": self.lang_cur,
+                                           "switch": str(LANG_SWITCH), "priority": "live"})
+            r.raise_for_status()
+        except httpx.HTTPError as e:
+            print(f"[voice-notes] {self.id} 언어 감지 실패: {e}")
+            return
+        self.lang_span = s_abs
+        self.tr_stats["lang_detects"] += 1
+        lang = r.json()["language"]
+        if lang not in self.langs or lang == self.lang_cur:
+            return
+        self.tr_stats["lang_switches"] = self.tr_stats.get("lang_switches", 0) + 1
+        keep = [w for w in self.prev_hyp if w["end"] <= s_abs + 0.2]
+        await self._commit([{k: w[k] for k in ("start", "end", "word", "lang") if k in w} for w in keep])
+        self.prev_hyp, self.tentative = [], ""
+        if self.open_utt:
+            await self._close_utterance()
+        cut_at = max(self.buf_start, s_abs - 0.2)
+        cut = int((cut_at - self.buf_start) * SR)
+        self.audio = self.audio[cut:]
+        self.buf_start += cut / SR
+        self.committed_end = max(self.committed_end, cut_at)
+        self.lang_cur = lang
+
+    async def _pause_commit(self, start: float, prev_end: float, spans: list[tuple[float, float]]) -> bool:
+        """번역 녹음(rolling): 지난 받아쓰기(prev_hyp) 안에 쉼(PAUSE_COMMIT)이 있으면 그 앞 단어를 바로 확정하고 발화를 닫는다.
+        보통은 다음 틱 결과와 같아야 확정(+2초)하고 그 뒤 쉼을 보고 발화를 닫아(+2초) 번역이 말 끝 7~9초 뒤에야 떴다.
+        prev_end: 지난 받아쓰기가 본 소리의 끝(절대 초). 쉼이 그 안에 있어야 앞 단어가 잘리지 않은 것이다"""
+        gaps = [start + b0 for (_, b0), (a1, _) in zip(spans, spans[1:]) if a1 - b0 >= PAUSE_COMMIT]
+        if spans and prev_end - (start + spans[-1][1]) >= PAUSE_COMMIT:
+            gaps.append(start + spans[-1][1])
+        gaps = [g for g in gaps if self.committed_end < g <= prev_end]
+        if not gaps or not self.prev_hyp:
+            return False
+        g = gaps[-1]
+        done = [w for w in self.prev_hyp if w["end"] <= g + 0.15]
+        if not done:
+            return False
+        self.stats["fast_closes"] = self.stats.get("fast_closes", 0) + 1
+        await self._commit([{k: w[k] for k in ("start", "end", "word", "lang") if k in w} for w in done])
+        self.prev_hyp = self.prev_hyp[len(done):]
+        if self.open_utt:
+            await self._close_utterance()
+        return True
+
     # ---------- 확정/화자 ----------
     def _drop_overlap(self, words: list[dict]) -> list[dict]:
         # 버퍼에 이미 확정한 구간이 남아 있으면 같은 단어가 다시 나온다. 시각으로 1차 제거하고,
@@ -325,6 +443,17 @@ class StreamSession:
             self._mark_dirty(len(self.lines) - 1)
         self.last_speaker = speaker
 
+    def _script_changes(self, w: dict) -> bool:
+        """번역 녹음: 새 단어의 글자(한글/라틴)가 지금 발화의 마지막 글자 있는 단어와 다른가. 짧은 쉼에서 화자가 바뀌어
+        한국어 발화와 영어 발화가 하나로 붙는 것을 막는다 (한국어 문장 속 "API" 같은 용어는 쉼이 없어 나뉘지 않는다)"""
+        if set(self.langs) != {"ko", "en"}:
+            return False
+        new = script_lang(w["word"])
+        if new is None:
+            return False
+        last = next((x for x in (script_lang(v["word"]) for v in reversed(self.open_utt)) if x), None)
+        return last is not None and last != new
+
     async def _close_utterance(self) -> None:
         utt, self.open_utt, self.open_speaker = self.open_utt, [], None
         if not utt:
@@ -336,10 +465,93 @@ class StreamSession:
             speaker = self.speakers.assign(emb)
         else:
             speaker = self.last_speaker
-        self.utts.append({"start": round(start, 3), "end": round(end, 3),
-                          "text": "".join(w["word"] for w in utt).strip(), "emb": emb, "speaker": speaker})
-        self._add_line(speaker, utt)
+        u = {"start": round(start, 3), "end": round(end, 3),
+             "text": "".join(w["word"] for w in utt).strip(), "emb": emb, "speaker": speaker}
+        self.utts.append(u)
+        if self.langs:
+            self._queue_translation(u, utt)
+            self.last_speaker = speaker
+            self._rebuild_lines()
+        else:
+            self._add_line(speaker, utt)
         await self._recluster()
+
+    # ---------- 실시간 번역 ----------
+    def _queue_translation(self, u: dict, words: list[dict]) -> None:
+        """발화의 언어를 정하고(글자 수가 많은 쪽) 번역 차례에 넣는다. 다음 발화는 언어를 새로 감지한다."""
+        by_script = script_lang(u["text"]) if set(self.langs) == {"ko", "en"} else None
+        count: dict[str, int] = {}
+        for w in words:
+            count[w.get("lang", self.lang_cur)] = count.get(w.get("lang", self.lang_cur), 0) + len(norm_word(w["word"]))
+        u["lang"] = by_script or (max(count, key=count.get) if count else self.lang_cur)
+        u["tr"] = None
+        if self.translator is None or not norm_word(u["text"]):
+            u["tr"] = ""
+            return
+        if self.tr_queue is None:
+            self.tr_queue = asyncio.Queue()
+            self.tr_task = asyncio.create_task(self._translate_loop())
+        self.tr_queue.put_nowait(len(self.utts) - 1)
+
+    async def _translate_loop(self) -> None:
+        # 한 번에 하나씩, 확정된 순서대로 번역한다. 받아쓰기(틱)와는 따로 돌아서 번역이 늦어도 받아쓰기는 밀리지 않는다
+        while True:
+            i = await self.tr_queue.get()
+            if i is None:
+                return
+            u = self.utts[i]
+            src = u["lang"]
+            dst = tr.other_lang(src, self.langs)
+            ctx = [{"speaker": c["speaker"], "text": c["text"], "tr": c.get("tr")}
+                   for c in self.utts[max(0, i - tr.CONTEXT_LINES):i]]
+            try:
+                text, info = await self.translator.translate(u["text"], src, dst, ctx, self.tr_terms)
+                self.tr_stats["count"] += 1
+                self.tr_stats["secs"].append(info["sec"])
+                if info.get("wait") is not None:
+                    self.tr_stats["waits"].append(info["wait"])
+                    self.tr_stats["runs"].append(info["run"])
+            except Exception as e:
+                print(f"[voice-notes] {self.id} 번역 실패: {e}")
+                self.tr_stats["errors"] += 1
+                text = ""
+                u["tr_error"] = True
+            u["tr"], u["tr_lang"] = text, dst
+            # 말이 끝난 뒤(오디오 시각) 번역이 붙기까지 걸린 시간
+            u["tr_lag"] = round(self.now - u["end"], 2)
+            self.tr_stats["lags"].append(u["tr_lag"])
+            self._rebuild_lines()
+            self.tr_dirty = True
+
+    def take_tr_dirty(self) -> bool:
+        d, self.tr_dirty = self.tr_dirty, False
+        return d
+
+    async def _finish_translation(self) -> None:
+        if self.tr_task is not None:
+            self.tr_queue.put_nowait(None)
+            try:
+                await asyncio.wait_for(self.tr_task, TR_FINISH_WAIT)
+            except asyncio.TimeoutError:
+                print(f"[voice-notes] {self.id} 남은 번역을 {TR_FINISH_WAIT:.0f}초 안에 끝내지 못했어요")
+                self.tr_task.cancel()
+        if self.translator is not None:
+            await self.translator.aclose()
+        for u in self.utts:  # 끝내 번역하지 못한 발화
+            if u.get("tr") is None:
+                u["tr"], u["tr_error"] = "", True
+        self._rebuild_lines()
+
+    def translation_summary(self) -> dict:
+        s = self.tr_stats
+        med = lambda xs: round(float(np.median(xs)), 2) if xs else None
+        p90 = lambda xs: round(float(np.percentile(xs, 90)), 2) if xs else None
+        return {"count": s["count"], "errors": s["errors"], "lang_detects": s["lang_detects"],
+                "lang_switches": s.get("lang_switches", 0), "fast_closes": self.stats.get("fast_closes", 0),
+                "lag_median": med(s["lags"]), "lag_p90": p90(s["lags"]),
+                "sec_median": med(s["secs"]), "wait_median": med(s["waits"]),
+                "gpu_sec": round(sum(s["runs"]), 2),  # Ollama가 GPU를 쓴 시간 합
+                "backend": getattr(self.translator, "name", None), "model": getattr(self.translator, "model", None)}
 
     async def _recluster(self, force: bool = False) -> None:
         idx = [i for i, u in enumerate(self.utts) if u["emb"] is not None]
@@ -384,11 +596,18 @@ class StreamSession:
         lines: list[dict] = []
         for u in self.utts:
             last = lines[-1] if lines else None
-            if last and last["speaker"] == u["speaker"] and u["start"] - last["end"] < LINE_GAP:
+            # 번역 녹음은 언어가 바뀌면 같은 화자라도 줄을 나눈다 (줄마다 번역 방향이 하나)
+            if (last and last["speaker"] == u["speaker"] and u["start"] - last["end"] < LINE_GAP
+                    and (not self.langs or last["lang"] == u["lang"])):
                 last["text"] = (last["text"] + " " + u["text"]).strip()
                 last["end"] = u["end"]
+                if self.langs:
+                    last["tr"] = " ".join(x for x in (last["tr"], u["tr"]) if x)
+                    last["tr_pending"] = last["tr_pending"] or u["tr"] is None
             else:
                 lines.append({"speaker": u["speaker"], "start": u["start"], "end": u["end"], "text": u["text"]})
+                if self.langs:
+                    lines[-1].update(lang=u["lang"], tr=u["tr"] or "", tr_pending=u["tr"] is None)
         k = next((i for i, (a, b) in enumerate(zip(self.lines, lines)) if a != b), min(len(self.lines), len(lines)))
         if k < max(len(self.lines), len(lines)):
             self._mark_dirty(k)
@@ -396,7 +615,8 @@ class StreamSession:
 
     async def _commit(self, words: list[dict]) -> None:
         for w in words:
-            if self.open_utt and w["start"] - self.open_utt[-1]["end"] > CHUNK_GAP:
+            gap = w["start"] - self.open_utt[-1]["end"] if self.open_utt else 0.0
+            if self.open_utt and (gap > CHUNK_GAP or (self.langs and gap > SCRIPT_SPLIT_GAP and self._script_changes(w))):
                 await self._close_utterance()
             self.open_utt.append(w)
             self.committed.append(w)
@@ -433,6 +653,7 @@ class StreamSession:
         """[start, end] 구간을 한 번 받아써서 모두 확정한다."""
         a = max(0.0, start)
         res = await self._transcribe(self.read_range(a, end + 0.15))
+        lang = {"lang": res["language"]} if self.langs else {}
         self.stats["ticks"] += 1
         self.stats["stt_sec"] += res.get("elapsed", 0)
         words = []
@@ -441,7 +662,7 @@ class StreamSession:
                 continue
             for w in seg["words"]:
                 if norm_word(w["word"]):
-                    words.append({"start": w["start"] + a, "end": w["end"] + a, "word": w["word"]})
+                    words.append({"start": w["start"] + a, "end": w["end"] + a, "word": w["word"], **lang})
         await self._commit(words)
         return bool(words)
 
@@ -546,6 +767,21 @@ class StreamSession:
                     total = sum(e - s for s, e in spans)
                     since = len(buf) / SR - new / SR - 0.3  # 새로 들어온 소리 (앞 0.3초 포함)
                     recent = sum(max(0.0, e - max(s, since)) for s, e in spans)
+                    if self.langs and self.prev_hyp and total >= VAD_MIN_SPEECH and recent < VAD_MIN_SPEECH:
+                        # 번역 녹음: 새 소리에 말이 없다 = 말이 끝났다. 두 번 같게 나오기를 한 틱 더 기다리지 않고 지난
+                        # 받아쓰기를 그대로 확정하고 발화를 닫아 바로 번역으로 넘긴다 (말 끝 → 번역 표시가 2초쯤 줄어든다)
+                        self.stats["vad_skips"] += 1
+                        self.stats["fast_closes"] = self.stats.get("fast_closes", 0) + 1
+                        self.activity = "silence"
+                        await self._commit([{k: w[k] for k in ("start", "end", "word", "lang") if k in w} for w in self.prev_hyp])
+                        self.prev_hyp, self.tentative = [], ""
+                        if self.open_utt:
+                            await self._close_utterance()
+                        if self.committed_end > self.buf_start:
+                            cut = int((self.committed_end - self.buf_start) * SR)
+                            self.audio = self.audio[cut:]
+                            self.buf_start += cut / SR
+                        return True
                     if total < VAD_MIN_SPEECH or (recent < VAD_MIN_SPEECH and not self.prev_hyp):
                         # 말이 없다: 받아쓰지 않는다. 버퍼 전체에 말이 없으면 임시 글자도 지어낸 것이라 버린다
                         self.stats["vad_skips"] += 1
@@ -567,8 +803,15 @@ class StreamSession:
                             changed = True
                         return changed
 
+            if self.langs and not force and VAD_SKIP and spans:
+                await self._pause_commit(start, start + (len(buf) - new) / SR, spans)
+                await self._lang_check(buf, start, spans)
+                buf, start = self.audio.copy(), self.buf_start  # 언어가 바뀌었으면 새 구간부터
+                if len(buf) < int(0.3 * SR):
+                    return True
             self.activity = "transcribing"
-            res = await self._transcribe(buf)
+            res = await self._transcribe(buf, lang_from=max(0.0, self.committed_end - start))
+            lang = {"lang": res["language"]} if self.langs else {}
             self.stats["ticks"] += 1
             self.stats["stt_sec"] += res.get("elapsed", 0)
             words, repeated = [], {n for n in self._repeated(norm=True)}
@@ -582,7 +825,7 @@ class StreamSession:
                     continue
                 seg_words = [w for w in seg["words"] if norm_word(w["word"])]
                 for i, w in enumerate(seg_words):
-                    words.append({"start": w["start"] + start, "end": w["end"] + start, "word": w["word"],
+                    words.append({"start": w["start"] + start, "end": w["end"] + start, "word": w["word"], **lang,
                                   "seg_end": i == len(seg_words) - 1, "seg_norm": sn, "seg_text": seg["text"].strip()})
             words = self._drop_overlap(words)
 
@@ -600,7 +843,7 @@ class StreamSession:
                 if w.get("seg_end") and len(w["seg_norm"]) >= REPEAT_MIN_CHARS:
                     self.sent_log.append((w["end"], w["seg_norm"], w["seg_text"]))
             self.sent_log = [x for x in self.sent_log if x[0] > self.now - REPEAT_WINDOW]
-            await self._commit([{k: w[k] for k in ("start", "end", "word")} for w in words[:n]])
+            await self._commit([{k: w[k] for k in ("start", "end", "word", "lang") if k in w} for w in words[:n]])
             self.prev_hyp = words[n:]
             self.tentative = "".join(w["word"] for w in self.prev_hyp).strip()
 
@@ -628,6 +871,8 @@ class StreamSession:
             await self._recluster(force=True)
             self.tentative = ""
             self.prev_hyp = []
+        if self.langs:
+            await self._finish_translation()
         self.pcm.close()
         if self.mode == "hybrid":
             try:
@@ -645,6 +890,7 @@ class StreamSession:
             "lines": self.lines[k:],
             "open": {"speaker": self.open_speaker, "text": "".join(w["word"] for w in self.open_utt).strip()},
             "tentative": self.tentative,
+            **({"lang": self.lang_cur} if self.langs else {}),
             "audio_sec": round(self.now, 2),
             "committed_end": round(self.committed_end, 2),
         }

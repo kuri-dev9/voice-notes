@@ -19,7 +19,7 @@ DATA_DIR = Path(os.environ.get("DATA_DIR", "/app/data"))
 RECORDINGS_DIR = DATA_DIR / "recordings"
 TRANSCRIPTS_DIR = DATA_DIR / "transcripts"
 SUMMARIES_DIR = DATA_DIR / "summaries"
-# 번역(준비 중): 녹음별 번역 결과를 {id}.json으로 둘 자리. 아직 만드는 곳은 없다.
+# 실시간 번역 녹음(mode=translate)의 번역 결과 {id}.json: 언어 쌍, 줄마다 원문·언어·번역, 번역 지연 통계
 TRANSLATIONS_DIR = DATA_DIR / "translations"
 META_FILE = DATA_DIR / "meta.json"
 # 용어집: 업무 용어(영어 약어 등)를 Whisper 힌트로 넣어 "볼트"→"VoLTE"처럼 바르게 받아쓰게 한다.
@@ -292,7 +292,9 @@ def get_recording(rec_id: str):
             entry["glossary_fix"] = res.get("glossary_fix")
             # 줄 단위 화면(이름 붙이기·줄 화자 바꾸기)용. 글자와 시각만 보낸다
             entry["lines"] = [{"speaker": ln["speaker"], "start": ln["start"], "end": ln["end"], "text": ln["text"],
-                               **({"edited": True} if ln.get("edited") else {})} for ln in res.get("lines") or []]
+                               **({"edited": True} if ln.get("edited") else {}),
+                               **({"lang": ln.get("lang"), "tr": ln.get("tr")} if "tr" in ln else {})}
+                              for ln in res.get("lines") or []]
         except ValueError:
             pass
     if entry.get("status") == "transcribing":
@@ -595,6 +597,9 @@ def reprocess_recording(rec_id: str, background_tasks: BackgroundTasks):
         raise HTTPException(404, "not found")
     if entry.get("status") not in ("done", "error"):
         raise HTTPException(409, "처리가 끝난 녹음만 다시 처리할 수 있어요")
+    if entry.get("mode") == "translate":
+        # 다시 처리는 한국어 정밀 처리라 번역 녹음의 영어 줄과 번역을 덮어쓴다 (언어 감지 정밀 처리는 아직 없음)
+        raise HTTPException(409, "실시간 번역 녹음은 아직 다시 처리할 수 없어요")
     audio_path = find_audio_path(rec_id)
     if audio_path is None:
         raise HTTPException(404, "원본 음성 파일을 찾을 수 없어요")
@@ -643,6 +648,12 @@ def retry_recording(rec_id: str, background_tasks: BackgroundTasks):
         upsert_meta({**entry, "status": "converting", "error": None})
         background_tasks.add_task(convert_and_process, rec_id, orig)
         return {"id": rec_id, "status": "converting"}
+
+    if entry.get("mode") == "translate":
+        txt = TRANSCRIPTS_DIR / f"{rec_id}.txt"
+        upsert_meta({**entry, "status": "summarizing", "error": None})
+        background_tasks.add_task(resummarize, rec_id, txt.read_text(encoding="utf-8") if txt.exists() else "")
+        return {"id": rec_id, "status": "summarizing"}
 
     upsert_meta({**entry, "status": "transcribing"})
     background_tasks.add_task(process_recording, rec_id, audio_path)
@@ -761,7 +772,9 @@ def export_recording(rec_id: str, fmt: str = "md", tz: int = 0):
     local = parse_utc(data["created_at"]) - timedelta(minutes=max(-840, min(840, tz)))
     when = local.strftime("%Y-%m-%d %H:%M")
     if lines:
-        convo = [(f"[{_fmt_ts(ln['start'])}] ", speaker_label(ln["speaker"], names), ln["text"]) for ln in lines]
+        # 번역 녹음은 원문 다음 줄에 번역을 붙인다
+        convo = [(f"[{_fmt_ts(ln['start'])}] ", speaker_label(ln["speaker"], names),
+                  ln["text"] + (f"\n  → {ln['tr']}" if ln.get("tr") else "")) for ln in lines]
     else:
         convo = [("", "", data.get("transcript") or "")]
     if fmt == "txt":
@@ -782,8 +795,19 @@ def export_recording(rec_id: str, fmt: str = "md", tz: int = 0):
 
 @app.get("/api/recordings/{rec_id}/translation")
 def get_translation(rec_id: str):
-    """번역 결과 자리 (준비 중). 만들면 TRANSLATIONS_DIR/{id}.json을 읽어 돌려준다."""
-    raise HTTPException(501, "번역 기능은 준비 중이에요")
+    """실시간 번역 녹음의 번역 결과 (언어 쌍, 줄마다 원문·번역, 지연 통계). 번역 녹음이 아니면 404"""
+    path = TRANSLATIONS_DIR / f"{rec_id}.json"
+    if not path.exists():
+        raise HTTPException(404, "번역 결과가 없어요")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def finish_translate_recording(rec_id: str, transcript: str) -> None:
+    """번역 녹음 마무리: 실시간 결과(원문·번역)를 그대로 최종 결과로 두고 요약만 한다 (한국어 정밀 처리를 하면 영어 줄이 망가진다)"""
+    try:
+        write_summary(rec_id, transcript)
+    finally:
+        upsert_meta({**(get_meta(rec_id) or {"id": rec_id}), "status": "done", "processed_at": utc_now()})
 
 
 # ---------- 실시간 스트리밍 ----------
@@ -791,6 +815,7 @@ def get_translation(rec_id: str):
 # 같은 id로 다시 붙으면 서버가 받은 지점부터 이어 받는다. 그 안에 안 돌아오면 받은 데까지로 마무리한다.
 SESSIONS: dict[str, StreamSession] = {}
 RESUME_SEC = int(os.environ.get("STREAM_RESUME_SEC", "120"))
+TRANSLATE_LANGS = {"ko", "en"}  # 실시간 번역 탭에서 고를 수 있는 언어 (1차: 한국어↔영어)
 # 저전력(녹음만): 밖에서 오래 쓰다 화면이 꺼지거나 탭이 정리될 수 있어 더 오래 기다린다
 RECORD_RESUME_SEC = int(os.environ.get("STREAM_RECORD_RESUME_SEC", "600"))
 
@@ -822,6 +847,10 @@ async def finalize_stream(sess: StreamSession) -> None:
         # 정밀 처리가 끝날 때까지는 실시간 결과를 전사본으로 보여준다 (끝나면 덮어씀)
         (TRANSCRIPTS_DIR / f"{sess.id}.txt").write_text(live_text, encoding="utf-8")
 
+    if sess.langs:
+        await finalize_translate(sess)
+        return
+
     entry = dict(get_meta(sess.id) or {"id": sess.id, "created_at": utc_now()})
     entry.update(status="transcribing", duration=round(sess.now, 3))
     sess._close_zero()
@@ -834,6 +863,33 @@ async def finalize_stream(sess: StreamSession) -> None:
                              "speakers": len({ln["speaker"] for ln in sess.lines})})
     upsert_meta(entry)
     asyncio.get_running_loop().run_in_executor(None, process_recording, sess.id, wav)
+
+
+async def finalize_translate(sess: StreamSession) -> None:
+    keep = ("speaker", "start", "end", "text", "lang", "tr")
+    lines = [{k: ln[k] for k in keep if k in ln} for ln in sess.lines]
+    speakers = len({ln["speaker"] for ln in lines})
+    result = {"text": " ".join(ln["text"] for ln in lines), "lines": lines, "speakers": speakers,
+              "duration": round(sess.now, 3), "langs": sess.langs}
+    transcript = format_transcript(result)
+    (TRANSCRIPTS_DIR / f"{sess.id}.txt").write_text(transcript, encoding="utf-8")
+    (TRANSCRIPTS_DIR / f"{sess.id}.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+    (TRANSCRIPTS_DIR / f"{sess.id}.live.json").write_text(
+        json.dumps({"lines": sess.lines, "stats": sess.stats}, ensure_ascii=False, indent=1), encoding="utf-8")
+    TRANSLATIONS_DIR.mkdir(parents=True, exist_ok=True)
+    stats = sess.translation_summary()
+    utts = [{k: u.get(k) for k in ("speaker", "start", "end", "text", "lang", "tr", "tr_lag")} for u in sess.utts]
+    (TRANSLATIONS_DIR / f"{sess.id}.json").write_text(json.dumps(
+        {"langs": sess.langs, "lines": lines, "utterances": utts, "stats": stats}, ensure_ascii=False, indent=1), encoding="utf-8")
+    sess._close_zero()
+    entry = dict(get_meta(sess.id) or {"id": sess.id, "created_at": utc_now()})
+    entry.update(status="summarizing", duration=round(sess.now, 3), speakers=speakers,
+                 muted=sess.muted or None, gaps=sess.gaps or None, translation=stats,
+                 live_stats={**sess.stats, "stt_sec": round(sess.stats["stt_sec"], 2),
+                             "recluster_sec": round(sess.stats["recluster_sec"], 2),
+                             "recluster_max_sec": round(sess.stats["recluster_max_sec"], 3), "speakers": speakers})
+    upsert_meta(entry)
+    asyncio.get_running_loop().run_in_executor(None, finish_translate_recording, sess.id, transcript)
 
 
 async def expire_if_abandoned(sess: StreamSession, seq: int) -> None:
@@ -866,7 +922,7 @@ async def ticker(sess: StreamSession) -> None:
         if ws is None:
             continue
         try:
-            if changed:
+            if changed or sess.take_tr_dirty():
                 await ws.send_json(sess.update_message())
             if sess.activity != getattr(sess, "activity_sent", None):
                 # 받아쓰는 중 / 조용함: 화면이 가만히 있지 않고 듣고 있다는 걸 보여 준다
@@ -881,7 +937,7 @@ async def ticker(sess: StreamSession) -> None:
 
 @app.websocket("/ws/stream")
 async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_sim: float = 0.0, mode: str = "",
-                    reload: int = 0):
+                    reload: int = 0, langs: str = "ko,en"):
     await ws.accept()
     sess = SESSIONS.get(resume) if resume else None
     if resume and sess is None:
@@ -893,13 +949,23 @@ async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_
         # spk_sim: 실시간 화자 판별 기준값 (0이면 기본값). 튜닝용
         # mode=record: 저전력(녹음만). 오디오만 저장하고 멈춘 뒤 정밀 처리만 한다
         record_only = mode == "record"
+        # mode=translate: 실시간 번역 탭의 녹음. 언어 쌍 안에서 언어를 감지하고 확정된 발화를 반대 언어로 번역한다
+        pair = [x for x in langs.split(",") if x in TRANSLATE_LANGS][:2] if mode == "translate" else None
+        if mode == "translate" and (len(pair) != 2 or pair[0] == pair[1]):
+            await ws.send_json({"type": "error", "message": "번역할 언어 쌍이 올바르지 않아요."})
+            await ws.close()
+            return
         sess = StreamSession(rec_id, RECORDINGS_DIR / f"{rec_id}.pcm", WORKER_URL, num_speakers, spk_sim,
-                             glossary=glossary(), terms=GLOSSARY.load()["terms"], record_only=record_only)
+                             glossary=glossary(), terms=GLOSSARY.load()["terms"], record_only=record_only,
+                             translate=pair)
         SESSIONS[rec_id] = sess
         upsert_meta({"id": rec_id, "created_at": utc_now(), "status": "recording",
                      "live": not record_only, "record_only": record_only or None,
-                     "num_speakers": num_speakers or None})
+                     "num_speakers": num_speakers or None,
+                     **({"mode": "translate", "langs": pair} if pair else {})})
         asyncio.create_task(ticker(sess))
+        if sess.translator is not None:
+            asyncio.create_task(sess.translator.warmup())
     elif reload:
         # 페이지가 다시 불러와져 브라우저에 남은 오디오가 없다: 끊긴 동안은 녹음되지 않은 구간으로 남긴다
         lost = time.time() - sess.disc_at if sess.ws is None and getattr(sess, "disc_at", None) else 0.0
@@ -941,7 +1007,8 @@ def stream_status(rec_id: str):
         return {"alive": False}
     left = resume_sec(sess) - (time.time() - sess.disc_at) if sess.ws is None and getattr(sess, "disc_at", None) else None
     return {"alive": True, "connected": sess.ws is not None, "received": sess.total, "seconds": round(sess.now, 1),
-            "record_only": sess.record_only, "seconds_left": round(left) if left is not None else None}
+            "record_only": sess.record_only, "seconds_left": round(left) if left is not None else None,
+            "translate": sess.langs}
 
 
 # ---------- 휴대폰 진단 기록 ----------

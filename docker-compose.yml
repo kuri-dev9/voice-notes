@@ -31,6 +31,8 @@ services:
       - OLLAMA_MODEL=${OLLAMA_MODEL:-gemma4:12b}
       # 요약이 끝나고 이만큼 뒤에 Ollama가 모델(약 8GB)을 메모리에서 내린다
       - OLLAMA_KEEP_ALIVE=${OLLAMA_KEEP_ALIVE:-2m}
+      # 실시간 번역 탭: ollama(기본, 워커 /llm을 거쳐 GPU 큐에서 받아쓰기 다음 차례로) | off
+      - TRANSLATE_BACKEND=${TRANSLATE_BACKEND:-ollama}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - ANTHROPIC_MODEL=${ANTHROPIC_MODEL:-claude-sonnet-5}
     extra_hosts:
