@@ -55,7 +55,7 @@ def evaluate(timeline: list[tuple[float, str, str]], turns: list[dict], final_te
         pos += len(p)
     # 타임라인의 확정/화면 글자 수 (정규화 기준)
     tl = [(t, len(norm_map(c)[0]), len(norm_map(v)[0])) for t, c, v in timeline]
-    first_lag, final_lag, seg_hyp = [], [], []
+    first_lag, final_lag, seg_hyp, per_turn = [], [], [], []
     for (a, b), t in zip(bounds, turns):
         h_start, h_end = r2h[a], r2h[max(a, b - 1)]
         seg_hyp.append(hyp[h_start:r2h[b] if b < len(ref) else len(hyp)])
@@ -65,6 +65,8 @@ def evaluate(timeline: list[tuple[float, str, str]], turns: list[dict], final_te
         fc = next((x[0] for x in tl if x[1] > h_end), None)
         if fc is not None:
             final_lag.append(fc - t["end"])
+        per_turn.append({"lang": t.get("lang", "ko"), "첫글자": None if fv is None else round(fv - t["start"], 2),
+                         "확정": None if fc is None else round(fc - t["end"], 2)})
     q = lambda xs, p: round(float(np.percentile(xs, p)), 2) if xs else None
     out = {"첫글자_중앙": q(first_lag, 50), "첫글자_p90": q(first_lag, 90),
            "확정_중앙": q(final_lag, 50), "확정_p90": q(final_lag, 90),
@@ -92,4 +94,5 @@ def evaluate(timeline: list[tuple[float, str, str]], turns: list[dict], final_te
     if any("lang" in t for t in turns):
         ok = [script_lang(raw_seg[i]) == t["lang"] for i, t in enumerate(turns) if script_lang(raw_seg[i])]
         out["언어_맞음"] = round(sum(ok) / len(turns), 3)
+    out["차례별"] = per_turn
     return out
