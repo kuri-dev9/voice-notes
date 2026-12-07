@@ -3,7 +3,7 @@
 TRANSLATE_BACKEND: ollama(기본, 이 Mac의 gemma4) | off
 - 백엔드는 translate(text, src, dst, context, terms) 하나만 맞추면 되게 해 두었다. Claude·OpenAI는 같은 모양으로
   클래스를 하나 더 만들고 BACKENDS에 넣으면 된다 (외부로 녹음 글이 나가므로 지금은 만들지 않는다).
-- ollama는 워커 /llm을 거친다: Ollama가 Whisper와 같은 GPU를 써서, 워커 GPU 큐에서 실시간 받아쓰기 다음 차례로 돌린다.
+- ollama는 워커 /llm을 거친다 (GPU_QUEUE면 워커 GPU 큐에서 실시간 받아쓰기 다음 차례로).
 """
 import os
 import time
@@ -14,19 +14,21 @@ BACKEND = os.environ.get("TRANSLATE_BACKEND", "ollama").lower()
 OLLAMA_MODEL = os.environ.get("TRANSLATE_OLLAMA_MODEL", os.environ.get("OLLAMA_MODEL", "gemma4:12b"))
 # 번역 녹음 중에는 모델을 내리지 않게 넉넉히. 녹음이 끝나면 이만큼 뒤에 메모리(약 8GB)를 비운다
 OLLAMA_KEEP_ALIVE = os.environ.get("TRANSLATE_KEEP_ALIVE", "5m")
-# 워커 GPU 큐를 거칠지. 거치면 번역 하나(1~3초)가 도는 동안 실시간 받아쓰기가 기다려야 해서(큐는 돌고 있는 작업을 끊지
-# 못한다) 3분 시험에서 틱이 76번 → 36번으로 줄었다. 0이면 Whisper와 GPU를 동시에 나눠 쓴다
+# 워커 GPU 큐를 거칠지. 거치면 번역 하나(2~3초)가 도는 동안 실시간 받아쓰기가 기다려야 해서(큐는 돌고 있는 작업을 끊지
+# 못한다) 3분 시험에서 틱이 76번 → 28~36번으로 줄고 확정도 늦었다. 0이면 Whisper와 GPU를 동시에 나눠 쓴다
 GPU_QUEUE = os.environ.get("TRANSLATE_GPU_QUEUE", "0") != "0"
 CONTEXT_LINES = 3   # 같이 보내는 직전 문장 수
 MAX_TERMS = 40      # 같이 보내는 용어집 용어 수 (프롬프트가 길어지면 매번 느려진다)
 
 LANG_NAMES = {"ko": "Korean", "en": "English", "ja": "Japanese", "zh": "Chinese"}
 
-SYSTEM = """You are a live interpreter for a face-to-face conversation between {a} and {b} speakers.
-Translate the utterance marked TRANSLATE from {src} into {dst}.
-- The text is automatic speech recognition output and may contain small errors or cut-off sentences. Translate the intended meaning naturally, keep it short, and do not add anything that was not said.
+# 시스템 프롬프트(용어집 포함)는 번역 방향과 상관없이 녹음 내내 똑같이 둔다. Ollama가 앞부분이 같은 프롬프트의 계산을
+# 다시 쓰므로, 방향이 바뀔 때마다 시스템 프롬프트가 달라지던 때보다 프롬프트 읽기가 0.7~2.4초 → 0.4~0.7초로 줄었다
+SYSTEM = """You are a live interpreter for a face-to-face meeting between {a} and {b} speakers.
+Each request gives the previous lines for context and one utterance to translate, with the target language.
+- The utterance is speech recognition output and may contain small errors or be cut off. Translate the intended meaning naturally and briefly, and do not add anything that was not said.
 - Keep names, numbers and product terms. Use the glossary spelling when a term appears.
-- Output only the translation, with no quotes, notes or explanations."""
+- Output only the translation, with no quotes, notes or explanations.{glossary}"""
 
 
 class TranslateError(RuntimeError):
@@ -42,15 +44,12 @@ class OllamaBackend:
         self.http = httpx.AsyncClient(timeout=httpx.Timeout(120, connect=5))
 
     def _messages(self, text: str, src: str, dst: str, context: list[dict], terms: list[str]) -> list[dict]:
-        sys_prompt = SYSTEM.format(a=LANG_NAMES.get(src, src), b=LANG_NAMES.get(dst, dst),
-                                   src=LANG_NAMES.get(src, src), dst=LANG_NAMES.get(dst, dst))
+        a, b = sorted([LANG_NAMES.get(src, src), LANG_NAMES.get(dst, dst)])  # 방향과 상관없이 같은 순서
+        sys_prompt = SYSTEM.format(a=a, b=b, glossary=("\nGlossary: " + ", ".join(terms[:MAX_TERMS])) if terms else "")
         parts = []
-        if terms:
-            parts.append("Glossary: " + ", ".join(terms[:MAX_TERMS]))
-        if context:
-            parts.append("Previous lines:\n" + "\n".join(
-                f"[{c['speaker']}] {c['text']}" + (f"  => {c['tr']}" if c.get("tr") else "") for c in context))
-        parts.append(f"TRANSLATE ({LANG_NAMES.get(src, src)} -> {LANG_NAMES.get(dst, dst)}):\n{text}")
+        if context:  # 직전 문장은 원문만 (번역까지 넣으면 프롬프트가 길어져 매번 느려진다)
+            parts.append("Previous lines:\n" + "\n".join(f"[{c['speaker']}] {c['text']}" for c in context))
+        parts.append(f"Translate into {LANG_NAMES.get(dst, dst)}:\n{text}")
         return [{"role": "system", "content": sys_prompt}, {"role": "user", "content": "\n\n".join(parts)}]
 
     async def translate(self, text: str, src: str, dst: str, context: list[dict], terms: list[str]) -> tuple[str, dict]:

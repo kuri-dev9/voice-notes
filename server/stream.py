@@ -83,6 +83,16 @@ LANG_SWITCH = float(os.environ.get("STREAM_LANG_SWITCH", "0.75"))  # 직전 언�
 # 가장 좋았다(CER 4.9%, 줄 언어 100%, 말 끝 → 번역 중앙 9.7초). utterance는 구간마다 언어를 감지해도 CER 24%, 번역 13초로 나빴다
 TRANSLATE_MODE = os.environ.get("STREAM_TRANSLATE_MODE", "rolling")
 PAUSE_COMMIT = 0.45  # 번역 녹음: 이만큼 쉰 곳 앞의 받아쓰기는 두 번 같게 나오기를 기다리지 않고 확정한다
+# 번역 녹음: 말소리 뒤에 이만큼 조용하면 말이 끝난 것으로 보고, 다음 틱(최대 2초)을 기다리지 않고 바로 받아써서 확정한다.
+# 확인은 EOS_CHECK_SEC마다 워커 /vad(Silero, CPU)로 최근 소리만 본다
+EOS_GAP = float(os.environ.get("STREAM_EOS_GAP", "0.6"))
+EOS_CHECK_SEC = 0.5
+# 번역 녹음의 초벌 번역: 말하는 도중의 회색 문장을 이만큼마다 워커 /mt(CPU 번역 모델)로 미리 번역해 흐리게 보여 주고,
+# 발화가 확정되면 그 발화도 바로 초벌 번역해 gemma4 확정 번역이 올 때까지 보여 준다
+DRAFT_SEC = float(os.environ.get("STREAM_DRAFT_SEC", "1.5"))
+# 번역 녹음의 다시 받아쓰기 간격. Whisper는 버퍼가 짧아도 30초 창을 통째로 돌려 한 번에 1.5초쯤 GPU를 쓴다. 3.5초로 늘려
+# gemma4 몫을 늘려 봤지만 말 끝 → 번역은 줄지 않고(9.2 → 10.0초) 잘린 차례만 늘어서(2 → 5/31) 일반 녹음과 같은 2초로 둔다
+TRANSLATE_TICK_SEC = float(os.environ.get("STREAM_TRANSLATE_TICK_SEC", "2.0"))
 SCRIPT_SPLIT_GAP = 0.25  # 번역 녹음: 이만큼 쉬고 글자(한글/라틴)가 바뀌면 발화를 나눈다
 TR_FINISH_WAIT = 30.0  # 녹음을 멈출 때 남은 번역을 기다리는 최대 시간(초)
 
@@ -171,6 +181,12 @@ class StreamSession:
         self.langs = translate
         self.lang_cur = translate[0] if translate else "ko"  # 직전 언어 (감지가 흔들리면 이어받는다)
         self.lang_span = -1.0                                 # rolling: 마지막으로 언어를 감지한 말소리 구간의 시작(초)
+        self.eos_checked = 0                                  # 말 끝 확인을 마지막으로 한 지점 (절대 샘플 수)
+        self.draft = {"src": "", "tr": ""}                    # 말하는 중인 문장과 그 초벌 번역
+        self.draft_at = -DRAFT_SEC                            # 마지막으로 초벌 번역을 맡긴 시각 (오디오 초)
+        self.draft_busy = False
+        self.draft_off = not translate                        # 워커에 초벌 번역 모델이 없으면 끈다
+        self.tick_sec = TRANSLATE_TICK_SEC if translate else TICK_SEC
         self.translator = tr.make_backend(worker_url) if translate else None
         self.tr_terms = [t["term"] for t in (terms or []) if t.get("term")]
         self.tr_queue: asyncio.Queue | None = None
@@ -393,6 +409,22 @@ class StreamSession:
         self.committed_end = max(self.committed_end, cut_at)
         self.lang_cur = lang
 
+    async def _speech_ended(self, new: int) -> bool:
+        """번역 녹음: 지난 틱 뒤로 말소리가 있었고 지금 EOS_GAP 넘게 조용한가 (그러면 틱을 앞당긴다).
+        아직 확정 안 된 말이 있을 때만, EOS_CHECK_SEC마다 최근 2.5초만 본다"""
+        if new < EOS_GAP * SR or self.total - self.eos_checked < EOS_CHECK_SEC * SR:
+            return False
+        if not self.prev_hyp and new < SR:  # 받아쓴 것도 없고 새 소리도 짧으면 볼 것이 없다
+            return False
+        self.eos_checked = self.total
+        tail = self.audio[-int(2.5 * SR):]
+        spans = await self._speech_spans(tail)
+        if not spans:
+            return False
+        silent = len(tail) / SR - spans[-1][1]
+        since = len(tail) / SR - new / SR  # 지난 틱이 본 끝 (tail 기준)
+        return silent >= EOS_GAP and spans[-1][1] > since - 0.3
+
     async def _pause_commit(self, start: float, prev_end: float, spans: list[tuple[float, float]]) -> bool:
         """번역 녹음(rolling): 지난 받아쓰기(prev_hyp) 안에 쉼(PAUSE_COMMIT)이 있으면 그 앞 단어를 바로 확정하고 발화를 닫는다.
         보통은 다음 틱 결과와 같아야 확정(+2초)하고 그 뒤 쉼을 보고 발화를 닫아(+2초) 번역이 말 끝 7~9초 뒤에야 떴다.
@@ -488,6 +520,9 @@ class StreamSession:
         if self.translator is None or not norm_word(u["text"]):
             u["tr"] = ""
             return
+        if not self.draft_off:
+            self._draft_utterance(u)
+        self.draft = {"src": "", "tr": ""}
         if self.tr_queue is None:
             self.tr_queue = asyncio.Queue()
             self.tr_task = asyncio.create_task(self._translate_loop())
@@ -523,6 +558,51 @@ class StreamSession:
             self._rebuild_lines()
             self.tr_dirty = True
 
+    # ---------- 초벌 번역 (CPU) ----------
+    async def _mt(self, text: str, src: str) -> str | None:
+        try:
+            r = await self.http.post(f"{self.worker_url}/mt", data={"text": text, "src": src,
+                                                                  "dst": tr.other_lang(src, self.langs)}, timeout=10)
+        except httpx.HTTPError:
+            return None
+        if r.status_code == 503:
+            self.draft_off = True  # 모델이 없다: 이번 녹음은 초벌 번역 없이
+            return None
+        return r.json()["text"] if r.status_code == 200 else None
+
+    def _maybe_draft(self) -> None:
+        text = " ".join(x for x in ("".join(w["word"] for w in self.open_utt).strip(), self.tentative) if x).strip()
+        if not norm_word(text):
+            if self.draft["src"]:
+                self.draft = {"src": "", "tr": ""}
+                self.tr_dirty = True
+            return
+        if self.draft_busy or text == self.draft["src"] or self.now - self.draft_at < DRAFT_SEC:
+            return
+        self.draft_busy, self.draft_at = True, self.now
+
+        async def run(src_lang: str):
+            out = await self._mt(text, src_lang)
+            self.draft_busy = False
+            cur = " ".join(x for x in ("".join(w["word"] for w in self.open_utt).strip(), self.tentative) if x).strip()
+            if out is not None and cur:  # 그 사이 발화가 확정돼 회색 문장이 없어졌으면 버린다
+                self.draft = {"src": text, "tr": out}
+                self.tr_dirty = True
+                self.tr_stats["drafts"] = self.tr_stats.get("drafts", 0) + 1
+
+        asyncio.create_task(run(self.lang_cur))
+
+    def _draft_utterance(self, u: dict) -> None:
+        """확정된 발화를 바로 초벌 번역한다 (gemma4 확정 번역이 오기 전까지 보여 줄 것)"""
+        async def run():
+            out = await self._mt(u["text"], u["lang"])
+            if out and u.get("tr") is None:
+                u["draft"] = out
+                u["draft_lag"] = round(self.now - u["end"], 2)
+                self._rebuild_lines()
+                self.tr_dirty = True
+        asyncio.create_task(run())
+
     def take_tr_dirty(self) -> bool:
         d, self.tr_dirty = self.tr_dirty, False
         return d
@@ -547,6 +627,7 @@ class StreamSession:
         med = lambda xs: round(float(np.median(xs)), 2) if xs else None
         p90 = lambda xs: round(float(np.percentile(xs, 90)), 2) if xs else None
         return {"count": s["count"], "errors": s["errors"], "lang_detects": s["lang_detects"],
+                "drafts": s.get("drafts", 0), "eos_commits": self.stats.get("eos_commits", 0),
                 "lang_switches": s.get("lang_switches", 0), "fast_closes": self.stats.get("fast_closes", 0),
                 "lag_median": med(s["lags"]), "lag_p90": p90(s["lags"]),
                 "sec_median": med(s["secs"]), "wait_median": med(s["waits"]),
@@ -604,10 +685,14 @@ class StreamSession:
                 if self.langs:
                     last["tr"] = " ".join(x for x in (last["tr"], u["tr"]) if x)
                     last["tr_pending"] = last["tr_pending"] or u["tr"] is None
+                    if u["tr"] is None and u.get("draft"):
+                        last["tr_draft"] = " ".join(x for x in (last.get("tr_draft"), u["draft"]) if x)
             else:
                 lines.append({"speaker": u["speaker"], "start": u["start"], "end": u["end"], "text": u["text"]})
                 if self.langs:
                     lines[-1].update(lang=u["lang"], tr=u["tr"] or "", tr_pending=u["tr"] is None)
+                    if u["tr"] is None and u.get("draft"):
+                        lines[-1]["tr_draft"] = u["draft"]
         k = next((i for i, (a, b) in enumerate(zip(self.lines, lines)) if a != b), min(len(self.lines), len(lines)))
         if k < max(len(self.lines), len(lines)):
             self._mark_dirty(k)
@@ -730,6 +815,12 @@ class StreamSession:
     # ---------- 한 번의 갱신 ----------
     async def tick(self, force: bool = False) -> bool:
         """새 오디오를 반영한다. 화면에 보낼 변화가 있으면 True."""
+        changed = await self._tick(force)
+        if not force and not self.draft_off:
+            self._maybe_draft()
+        return changed
+
+    async def _tick(self, force: bool = False) -> bool:
         if self.record_only:
             return False
         if self.mode in ("utterance", "hybrid"):
@@ -739,10 +830,10 @@ class StreamSession:
             new = self.total - self.last_tick_total
             # 발화가 끝났는지(쉼이 이어지는지)는 전사 없이도 판단할 수 있다
             if (not force and self.open_utt and not self.prev_hyp
-                    and self.now - self.open_utt[-1]["end"] > CHUNK_GAP + TICK_SEC):
+                    and self.now - self.open_utt[-1]["end"] > CHUNK_GAP + self.tick_sec):
                 await self._close_utterance()
                 return True
-            if not force and new < TICK_SEC * SR:
+            if not force and new < self.tick_sec * SR and not (self.langs and await self._speech_ended(new)):
                 return False
             self.last_tick_total = self.total
             buf, start = self.audio.copy(), self.buf_start
@@ -829,8 +920,18 @@ class StreamSession:
                                   "seg_end": i == len(seg_words) - 1, "seg_norm": sn, "seg_text": seg["text"].strip()})
             words = self._drop_overlap(words)
 
+            eos = None
+            if (self.langs and not force and VAD_SKIP and spans and len(buf) / SR - spans[-1][1] >= EOS_GAP
+                    and start + spans[-1][1] > self.committed_end):
+                # 번역 녹음: 버퍼 끝이 조용하다 = 말이 끝났다. 버퍼 중간의 쉼까지 말 끝으로 보면 한 차례 안의 문장 사이 쉼에서
+                # 잘려(잘린 차례 2 → 10/31) 한 번만 받아쓴 결과를 확정하게 되어 CER이 6 → 27%로 나빠졌다
+                eos = start + spans[-1][1]
             if force:
                 n = len(words)
+            elif eos is not None:
+                # 말이 끝난 뒤 받아쓴 결과라 두 번 같게 나오기를 기다리지 않고, 끝난 지점 앞 단어를 모두 확정한다
+                n = sum(1 for w in words if w["end"] <= eos + 0.3)
+                self.stats["eos_commits"] = self.stats.get("eos_commits", 0) + 1
             else:
                 n = 0
                 while (n < min(len(words), len(self.prev_hyp))
@@ -846,6 +947,8 @@ class StreamSession:
             await self._commit([{k: w[k] for k in ("start", "end", "word", "lang") if k in w} for w in words[:n]])
             self.prev_hyp = words[n:]
             self.tentative = "".join(w["word"] for w in self.prev_hyp).strip()
+            if eos is not None and n and self.open_utt:
+                await self._close_utterance()  # 말 끝까지 확정했으니 발화를 바로 닫아 번역으로 넘긴다
 
             # 전사 버퍼 정리: 확정된 앞부분은 버린다
             if len(self.audio) / SR > TRIM_SEC and self.committed_end > self.buf_start:
@@ -890,7 +993,7 @@ class StreamSession:
             "lines": self.lines[k:],
             "open": {"speaker": self.open_speaker, "text": "".join(w["word"] for w in self.open_utt).strip()},
             "tentative": self.tentative,
-            **({"lang": self.lang_cur} if self.langs else {}),
+            **({"lang": self.lang_cur, "draft": self.draft["tr"]} if self.langs else {}),
             "audio_sec": round(self.now, 2),
             "committed_end": round(self.committed_end, 2),
         }
