@@ -59,6 +59,22 @@ def has_text(s: str) -> bool:
     return any(c.isalnum() for c in s)
 
 
+# 로마자가 아닌 글자를 쓰는 언어. 이 언어의 엔진이 낸 임시 글이 거의 로마자면 다른 언어(영어 등) 말을 억지로 받아쓴 것이다
+# ("20% is plin los What do youthin…")
+_NATIVE = {"ko": lambda c: "\uac00" <= c <= "\ud7a3" or "\u3131" <= c <= "\u318e",
+           "ja": lambda c: "\u3040" <= c <= "\u30ff" or "\u4e00" <= c <= "\u9fff",
+           "zh": lambda c: "\u4e00" <= c <= "\u9fff"}
+
+
+def foreign_script(lang: str, text: str) -> bool:
+    """lang 엔진의 글이 그 언어 글자가 아닌 것(로마자)으로 대부분 채워졌는가"""
+    native = _NATIVE.get(lang)
+    letters = [c for c in text if c.isalpha()]
+    if native is None or len(letters) < 3:
+        return False
+    return sum(map(native, letters)) < 0.3 * len(letters)
+
+
 class _Engine:
     """도우미 프로세스 하나 (언어 하나)"""
 
@@ -180,14 +196,29 @@ class LiveSession:
             segs = self._choose(snap, horizon) if horizon > self.committed else []
             if segs:
                 self.cur = segs[-1]["lang"]
-            # 임시 글자: 지금 언어 쪽의 아직 고르지 않은 확정 조각 + 임시 결과
-            words, _, vol, _ = snap[self.cur]
-            pend = "".join(w[0] for w in words if (w[1] + w[2]) / 2 >= self.committed)
-            partial = (pend + (" " if pend and vol else "") + vol).strip()
-            if not partial:  # 지금 언어 쪽이 조용하면 다른 쪽 것
-                partial = next((s[2] for s in snap.values() if s[2]), "")
-            return {"segments": segs, "partial": partial, "lang": self.cur, "error": self.error(),
-                    "audio_sec": round(self.fed / 16000, 2)}
+            plang = self._partial_lang(snap)
+            words, _, vol, _ = snap[plang]
+            pend = [w for w in words if (w[1] + w[2]) / 2 >= self.committed]
+            ptext = "".join(w[0] for w in pend).strip()
+            partial = (ptext + (" " if ptext and vol else "") + vol).strip()
+            n = sum(len(w[0]) for w in pend)
+            # 임시 결과에는 신뢰도가 없다: 아직 고르지 않은 확정 조각이 있을 때만 그 신뢰도를 준다
+            pconf = round(sum(max(w[3], 0) * len(w[0]) for w in pend) / n, 3) if n else None
+            return {"segments": segs, "partial": partial, "partial_lang": plang, "partial_conf": pconf,
+                    "lang": self.cur, "error": self.error(), "audio_sec": round(self.fed / 16000, 2)}
+
+    def _partial_lang(self, snap: dict) -> str:
+        """임시 글자를 보여 줄 언어. 전에는 마지막으로 확정한 언어를 그대로 써서, 영어 다음에 한국어로 말하면 영어 엔진이
+        첫소리만 듣고 멈춘 "She kill you"가 한국어 엔진의 "실험실 결과는 어제…" 대신 몇 초 동안 떠 있었다.
+        그 말의 언어 엔진은 임시 결과를 계속 늘려 가고(덮는 끝이 뒤로 감), 다른 언어 엔진은 멈추거나 로마자로 받아쓴다"""
+        live = {lg: s[3] for lg, s in snap.items() if s[2].strip()}
+        if not live:
+            return self.cur
+        far = max(live.values())
+        cands = [lg for lg, end in live.items() if end >= far - 0.3]
+        if len(cands) > 1:
+            cands = [lg for lg in cands if not foreign_script(lg, snap[lg][2])] or cands
+        return self.cur if self.cur in cands else cands[0]
 
     def _choose(self, snap: dict, horizon: float) -> list[dict]:
         lo = self.committed
@@ -242,11 +273,13 @@ class LiveSession:
             n = sum(len(w[0]) for w in v)
             conf = sum(max(w[3], 0) * len(w[0]) for w in v) / n if n else 0.0
             if out and out[-1]["lang"] == lg:
-                out[-1]["words"] += [{"word": w[0], "start": round(w[1], 3), "end": round(w[2], 3)} for w in v]
+                out[-1]["words"] += [{"word": w[0], "start": round(w[1], 3), "end": round(w[2], 3),
+                                      "conf": round(max(w[3], 0), 3)} for w in v]
                 out[-1]["end"] = round(v[-1][2], 3)
                 continue
             out.append({"lang": lg, "start": round(v[0][1], 3), "end": round(v[-1][2], 3), "conf": round(conf, 3),
-                        "words": [{"word": w[0], "start": round(w[1], 3), "end": round(w[2], 3)} for w in v]})
+                        "words": [{"word": w[0], "start": round(w[1], 3), "end": round(w[2], 3),
+                                   "conf": round(max(w[3], 0), 3)} for w in v]})
         for s in out:
             s["text"] = "".join(w["word"] for w in s["words"]).strip()
         return out
