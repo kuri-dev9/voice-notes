@@ -624,6 +624,13 @@ class StreamSession:
                     await u.pop("stt_task")
                 except Exception as e:  # 다시 받아쓰기가 어떻게 실패하든 Apple 글로 번역은 한다
                     print(f"[voice-notes] {self.id} 발화 다시 받아쓰기 오류: {e}")
+            elif self._dup_of_prev(i):
+                # 다시 받아쓰지 않은 짧은 조각이 앞 발화의 다시 받아쓴 글 끝과 같다 (Apple 단어 시각이 늦어 앞 발화의
+                # Whisper 범위에 이미 들어갔다: "causing it?" + "it?"). 지우고 번역하지 않는다
+                u["dup_text"], u["text"], u["tr"] = u["text"], "", ""
+                self._rebuild_lines()
+                self.tr_dirty = True
+                continue
             src = u["lang"]
             dst = tr.other_lang(src, self.langs)
             ctx = [{"speaker": c["speaker"], "text": c["text"], "tr": c.get("tr")}
@@ -653,6 +660,14 @@ class StreamSession:
             self.tr_stats["lags"].append(u["tr_lag"])
             self._rebuild_lines()
             self.tr_dirty = True
+
+    def _dup_of_prev(self, i: int) -> bool:
+        u = self.utts[i]
+        if i == 0 or self.engine != "apple" or "apple_text" in u:
+            return False
+        prev = self.utts[i - 1]
+        a, b = norm_word(u["text"]), norm_word(prev["text"])
+        return bool(a) and "apple_text" in prev and u["start"] - prev["end"] < 0.5 and b.endswith(a)
 
     async def _refine(self, u: dict) -> None:
         """혼합 방식: 끝난 발화 구간만 Whisper로 다시 받아써서 원문을 바꾼다. 실패하거나 비면 Apple 글을 그대로 둔다"""
@@ -807,6 +822,8 @@ class StreamSession:
     def _rebuild_lines(self) -> None:
         lines: list[dict] = []
         for u in self.utts:
+            if not u["text"]:
+                continue  # 혼합 방식에서 지운 중복 조각
             last = lines[-1] if lines else None
             # 번역 녹음은 언어가 바뀌면 같은 화자라도 줄을 나눈다 (줄마다 번역 방향이 하나)
             if (last and last["speaker"] == u["speaker"] and u["start"] - last["end"] < LINE_GAP
