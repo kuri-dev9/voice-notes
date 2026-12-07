@@ -103,6 +103,15 @@ TR_FINISH_WAIT = 30.0  # 녹음을 멈출 때 남은 번역을 기다리는 최�
 APPLE_EOS_GAP = float(os.environ.get("STREAM_APPLE_EOS_GAP", "0.5"))
 APPLE_STALL_SEC = 12.0  # 말소리가 있는데 Apple이 이만큼 아무것도 안 내면 고장으로 보고 Whisper로 바꾼다
 APPLE_EOS_PAD = 0.15    # 말 끝에서 이만큼 뒤까지 확정시킨다 (넣은 데까지 다 확정하면 다음 말 첫 단어가 잘렸다)
+# 혼합 방식: 화면에는 Apple 글자를 바로 보여 주고, 발화가 끝나면 그 구간(앞뒤 REFINE_PAD초)만 Whisper turbo로 한 번 다시
+# 받아써서 번역 원문으로 쓴다. Apple은 한국어 뒤에 바로 이어지는 영어의 첫 단어를 놓쳐 영어 WER이 30%였다.
+# 언어는 Whisper가 후보(언어 쌍) 중에서 고르되, Apple이 고른 언어에서 바꾸려면 REFINE_SWITCH 이상 확신해야 한다.
+# Apple 언어를 그대로 주면 영어 WER 13.7%, 0.5로 쉽게 바꾸면 한국어 대화를 영어로 받아써 CER 8.5%, 0.95가 둘 다 좋았다
+# (영어 9.9%, 한국어 대화 5.1%, 발화당 1.2초. bench/scripts/refine_lang.py)
+APPLE_REFINE = os.environ.get("STREAM_APPLE_REFINE", "1") != "0"
+REFINE_PAD = 0.3
+REFINE_MIN_SEC = 1.0   # 이보다 짧은 발화는 다시 받아쓰지 않고 Apple 글을 그대로 쓴다
+REFINE_SWITCH = 0.95
 
 
 def norm_word(w: str) -> str:
@@ -183,7 +192,8 @@ class OnlineSpeakers:
 class StreamSession:
     def __init__(self, rec_id: str, pcm_path: Path, worker_url: str, num_speakers: int = 0,
                  spk_sim: float = 0.0, glossary: str = "", terms: list[dict] | None = None, record_only: bool = False,
-                 translate: list[str] | None = None, engine: str = "whisper", tr_glossary: bool = True):
+                 translate: list[str] | None = None, engine: str = "whisper", tr_glossary: bool = True,
+                 refine: bool | None = None):
         self.glossary = glossary
         # 받아쓰기 엔진 (번역 녹음만 apple을 쓸 수 있다). apple이 실패하면 녹음 중에 whisper로 바꾸고 engine_note에 까닭을 남긴다
         self.engine = engine if translate else "whisper"
@@ -194,6 +204,7 @@ class StreamSession:
         self.apple_close_at: float | None = None  # 이 말 끝까지 확정되면 발화를 닫는다
         self.apple_out_at = 0.0            # Apple이 마지막으로 글자를 낸 때 (오디오 초)
         self.apple_eos_checked = 0.0
+        self.refine = APPLE_REFINE if refine is None else refine  # 혼합 방식 (Apple일 때만)
         # 실시간 번역 녹음: 언어 쌍(예: ["ko", "en"]). None이면 일반 녹음이고 아래 번역 관련 상태는 쓰지 않는다
         self.langs = translate
         self.lang_cur = translate[0] if translate else "ko"  # 직전 언어 (감지가 흔들리면 이어받는다)
@@ -543,6 +554,9 @@ class StreamSession:
             return
         if not self.draft_off:
             self._draft_utterance(u)
+        if self.engine == "apple" and self.refine and u["end"] - u["start"] >= REFINE_MIN_SEC:
+            # 말이 끝나자마자 시작해서, 번역(gemma)보다 먼저 GPU를 쓰게 한다. 번역은 이 결과를 기다렸다가 한다
+            u["stt_task"] = asyncio.create_task(self._refine(u))
         self.draft = {"src": "", "tr": ""}
         if self.tr_queue is None:
             self.tr_queue = asyncio.Queue()
@@ -556,6 +570,11 @@ class StreamSession:
             if i is None:
                 return
             u = self.utts[i]
+            if u.get("stt_task") is not None:
+                try:
+                    await u.pop("stt_task")
+                except Exception as e:  # 다시 받아쓰기가 어떻게 실패하든 Apple 글로 번역은 한다
+                    print(f"[voice-notes] {self.id} 발화 다시 받아쓰기 오류: {e}")
             src = u["lang"]
             dst = tr.other_lang(src, self.langs)
             ctx = [{"speaker": c["speaker"], "text": c["text"], "tr": c.get("tr")}
@@ -582,6 +601,35 @@ class StreamSession:
             self.tr_stats["lags"].append(u["tr_lag"])
             self._rebuild_lines()
             self.tr_dirty = True
+
+    async def _refine(self, u: dict) -> None:
+        """혼합 방식: 끝난 발화 구간만 Whisper로 다시 받아써서 원문을 바꾼다. 실패하거나 비면 Apple 글을 그대로 둔다"""
+        t0 = time.perf_counter()
+        a = max(0.0, u["start"] - REFINE_PAD)
+        try:
+            r = await self.http.post(
+                f"{self.worker_url}/transcribe",
+                files={"audio": ("utt.wav", wav_bytes(self.read_range(a, u["end"] + REFINE_PAD)), "audio/wav")},
+                data={"language": "auto", "languages": ",".join(self.langs), "lang_prev": u["lang"],
+                      "lang_switch": str(REFINE_SWITCH), "priority": "live", "vad_gain": f"{self.vad_gain():.4f}"},
+                timeout=30)
+            r.raise_for_status()
+            out = r.json()
+        except (httpx.HTTPError, ValueError) as e:
+            print(f"[voice-notes] {self.id} 발화 다시 받아쓰기 실패 (Apple 글로 번역): {e}")
+            self.stats["refine_errors"] = self.stats.get("refine_errors", 0) + 1
+            return
+        text = " ".join(seg["text"].strip() for seg in out.get("segments", [])
+                        if not (seg.get("no_speech_prob", 0) > 0.6 and seg.get("avg_logprob", 0) < -1.0)).strip()
+        self.stats["refines"] = self.stats.get("refines", 0) + 1
+        self.stats["refine_sec"] = round(self.stats.get("refine_sec", 0.0) + time.perf_counter() - t0, 3)
+        if not norm_word(text):
+            return
+        u["apple_text"], u["text"] = u["text"], text
+        if out.get("language") in self.langs:
+            u["lang"] = out["language"]
+        self._rebuild_lines()
+        self.tr_dirty = True
 
     # ---------- 초벌 번역 (CPU) ----------
     async def _mt(self, text: str, src: str) -> str | None:
@@ -655,6 +703,8 @@ class StreamSession:
                 "drafts": s.get("drafts", 0), "eos_commits": self.stats.get("eos_commits", 0),
                 "lang_switches": s.get("lang_switches", 0), "fast_closes": self.stats.get("fast_closes", 0),
                 "engine": self.engine, "engine_note": self.engine_note, "fixes": s.get("fixes", 0),
+                "refine": self.engine == "apple" and self.refine, "refines": self.stats.get("refines", 0),
+                "refine_sec_avg": round(self.stats.get("refine_sec", 0.0) / max(1, self.stats.get("refines", 0)), 2),
                 "lag_median": med(s["lags"]), "lag_p90": p90(s["lags"]),
                 "sec_median": med(s["secs"]), "wait_median": med(s["waits"]),
                 "gpu_sec": round(sum(s["runs"]), 2),  # Ollama가 GPU를 쓴 시간 합

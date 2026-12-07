@@ -928,7 +928,8 @@ async def finalize_translate(sess: StreamSession) -> None:
         json.dumps({"lines": sess.lines, "stats": sess.stats}, ensure_ascii=False, indent=1), encoding="utf-8")
     TRANSLATIONS_DIR.mkdir(parents=True, exist_ok=True)
     stats = sess.translation_summary()
-    utts = [{k: u.get(k) for k in ("speaker", "start", "end", "text", "lang", "tr", "tr_lag", "draft", "draft_lag", "fix", "fixed")}
+    utts = [{k: u.get(k) for k in ("speaker", "start", "end", "text", "lang", "tr", "tr_lag", "draft", "draft_lag", "fix", "fixed",
+                                    "apple_text")}
             for u in sess.utts]
     (TRANSLATIONS_DIR / f"{sess.id}.json").write_text(json.dumps(
         {"langs": sess.langs, "lines": lines, "utterances": utts, "stats": stats}, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -988,7 +989,7 @@ async def ticker(sess: StreamSession) -> None:
 
 @app.websocket("/ws/stream")
 async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_sim: float = 0.0, mode: str = "",
-                    reload: int = 0, langs: str = "ko,en", engine: str = "", glossary_on: int = 0):
+                    reload: int = 0, langs: str = "ko,en", engine: str = "", glossary_on: int = 0, refine: int = -1):
     await ws.accept()
     sess = SESSIONS.get(resume) if resume else None
     if resume and sess is None:
@@ -1006,13 +1007,14 @@ async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_
             await ws.send_json({"type": "error", "message": "번역할 언어 쌍이 올바르지 않아요."})
             await ws.close()
             return
-        # 번역 녹음의 받아쓰기 엔진. engine=apple|whisper로 이번 녹음만 정할 수 있다 (시험용)
+        # 번역 녹음의 받아쓰기 엔진. engine=apple|whisper, refine=0|1(혼합 방식)로 이번 녹음만 정할 수 있다 (시험용)
         eng = "whisper"
         if pair:
             eng = engine if engine in ("apple", "whisper") else (await asyncio.to_thread(stt_status, pair))["engine"]
         sess = StreamSession(rec_id, RECORDINGS_DIR / f"{rec_id}.pcm", WORKER_URL, num_speakers, spk_sim,
                              glossary=glossary(), terms=GLOSSARY.load()["terms"], record_only=record_only,
-                             translate=pair, engine=eng, tr_glossary=bool(glossary_on))
+                             translate=pair, engine=eng, tr_glossary=bool(glossary_on),
+                             refine=None if refine < 0 else bool(refine))
         SESSIONS[rec_id] = sess
         upsert_meta({"id": rec_id, "created_at": utc_now(), "status": "recording",
                      "live": not record_only, "record_only": record_only or None,
