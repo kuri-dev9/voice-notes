@@ -76,6 +76,15 @@ def cer(text):
     return jiwer.cer("".join(norm(t["text"]) for t in turns), norm(text) or "-")
 
 
+def cut_report(utts):
+    """번역 단위(발화)가 정답 차례와 얼마나 맞나. 잘림: 한 차례가 발화 여러 개로 나뉨(문장 중간에서 확정·번역),
+    붙음: 발화 하나가 차례 여러 개에 걸침(두 사람 말이 한 번역에 섞임). 0.3초 넘게 겹치면 걸친 것으로 본다"""
+    ov = lambda a, b: min(a["end"], b["end"]) - max(a["start"], b["start"]) > 0.3
+    cut = sum(1 for t in turns if sum(1 for u in utts if ov(u, t)) > 1)
+    merged = sum(1 for u in utts if sum(1 for t in turns if ov(u, t)) > 1)
+    return {"잘린_차례": f"{cut}/{len(turns)}", "붙은_발화": f"{merged}/{len(utts)}"}
+
+
 def lang_report(lines):
     """줄 언어 정확도(정답 차례와 겹치는 시간 기준)와 언어별 오류율 (한국어 CER, 영어 WER)"""
     ok = tot = 0.0
@@ -110,6 +119,9 @@ async def main():
     seen_text = ""
     tr_seen: dict[float, int] = {}  # 줄 시작 시각 → 지금까지 본 번역 글자 수
     tr_lag: list[float] = []        # 번역이 새로 붙거나 늘어날 때마다 (지금 - 그 줄의 끝) = 말 끝 → 번역 표시
+    any_seen: dict[float, int] = {}  # 줄 시작 → 초벌이든 확정이든 보인 번역 글자 수
+    any_lag: list[float] = []        # 말 끝 → 번역(초벌 포함)이 처음 보이거나 늘어날 때
+    draft_live: list[float] = []     # 정답 차례 시작 → 말하는 중 초벌 번역이 처음 보이기까지
 
     def audio_clock():  # 지금까지 흘러간 오디오 시각(초)
         return (time.perf_counter() - t0) * speed
@@ -132,6 +144,15 @@ async def main():
                     if n > tr_seen.get(l["start"], 0):
                         tr_lag.append(now - l["end"])
                         tr_seen[l["start"]] = n
+                    k = max(n, len(l.get("tr_draft") or ""))
+                    if k > any_seen.get(l["start"], 0):
+                        any_lag.append(now - l["end"])
+                        any_seen[l["start"]] = k
+                if m.get("draft"):
+                    cur = next((t for t in reversed(turns) if t["start"] <= now), None)
+                    if cur is not None and id(cur) not in state.setdefault("draft_turns", set()):
+                        state["draft_turns"].add(id(cur))
+                        draft_live.append(now - cur["start"])
                 if m["committed_end"] > state.get("committed_end", 0):
                     state["committed_end"] = m["committed_end"]
                     commit_lag.append(now - m["committed_end"])
@@ -216,13 +237,20 @@ async def main():
         tr_file = DATA / "translations" / f"{rec_id}.json"
         report["translate"] = {
             "말끝_번역표시_중앙값": q(tr_lag, 50), "말끝_번역표시_p90": q(tr_lag, 90), "번역_표시_횟수": len(tr_lag),
+            "말끝_초벌포함_중앙값": q(any_lag, 50), "말끝_초벌포함_p90": q(any_lag, 90),
+            "말시작_초벌_중앙값": q(draft_live, 50), "말시작_초벌_p90": q(draft_live, 90), "초벌_보인_차례": len(draft_live),
             "번역빠진_줄": sum(1 for l in live["lines"] if l["text"].strip() and not (l.get("tr") or "").strip()),
             **lang_report(live["lines"]),
             "server": meta.get("translation"),
             "lines": [{k: l.get(k) for k in ("speaker", "start", "lang", "text", "tr")} for l in live["lines"]],
         }
         if tr_file.exists():
-            report["translate"]["utterances"] = json.loads(tr_file.read_text(encoding="utf-8")).get("utterances")
+            utts = json.loads(tr_file.read_text(encoding="utf-8")).get("utterances") or []
+            report["translate"]["utterances"] = utts
+            report["translate"].update(cut_report(utts))
+            dl = [u["draft_lag"] for u in utts if u.get("draft_lag") is not None]
+            # 말 끝 → 확정된 발화의 초벌 번역(CPU)이 붙기까지 (서버 기준, 오디오 초)
+            report["translate"]["말끝_초벌_중앙값"], report["translate"]["말끝_초벌_p90"] = q(dl, 50), q(dl, 90)
     print(json.dumps(report, ensure_ascii=False, indent=1))
     if out_path:
         Path(out_path).write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
