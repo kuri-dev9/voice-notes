@@ -5,6 +5,7 @@ Docker 컨테이너는 Mac GPU(Metal)에 접근할 수 없어서, 모델 추론�
 """
 import io
 import itertools
+import json
 import os
 import queue
 import re
@@ -16,7 +17,11 @@ from concurrent.futures import Future
 from pathlib import Path
 
 import mlx_whisper
+import mlx.core as mx
 import numpy as np
+import requests
+from mlx_whisper.audio import N_FRAMES, N_SAMPLES, log_mel_spectrogram, pad_or_trim
+from mlx_whisper.transcribe import ModelHolder
 import soundfile as sf
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
@@ -257,10 +262,38 @@ def _transcribe_speech(audio: np.ndarray, language: str, initial_prompt: str, wo
             "vad_regions": [[round(a / dz.SR, 2), round(b / dz.SR, 2)] for a, b in regions]}
 
 
+# 언어 자동 감지(실시간 번역 녹음): 후보 언어(예: ko, en) 안에서만 고른다. Whisper 감지를 그대로 쓰면 짧은 조각에서
+# 일본어·중국어 등으로 튀었다. 짧은 소리는 감지가 흔들려서, 감지할 소리가 LANG_MIN_SEC보다 짧으면 직전 언어를 이어받고,
+# 다른 언어로 바꾸는 것은 그 언어 확률(후보끼리 정규화)이 lang_switch 이상일 때만 한다
+LANG_MIN_SEC = 1.0
+
+
+def _pick_language(audio: np.ndarray, cands: list[str], prev: str, start_sec: float, switch: float) -> tuple[str, dict | None]:
+    prev = prev if prev in cands else ""
+    seg = audio[int(max(0.0, start_sec) * dz.SR):][-N_SAMPLES:]
+    if len(seg) < LANG_MIN_SEC * dz.SR:
+        return prev or cands[0], None
+    model = ModelHolder.get_model(MODEL, mx.float16)
+    mel = pad_or_trim(log_mel_spectrogram(seg, n_mels=model.dims.n_mels), N_FRAMES, axis=-2).astype(mx.float16)
+    _, probs = model.detect_language(mel)
+    raw = {c: float(probs.get(c, 0.0)) for c in cands}
+    total = sum(raw.values()) or 1.0
+    p = {c: round(v / total, 3) for c, v in raw.items()}
+    best = max(p, key=p.get)
+    if not prev or (best != prev and p[best] >= switch):
+        return best, p
+    return prev, p
+
+
 def _run(audio: np.ndarray, language: str, initial_prompt: str, word_timestamps: bool,
          diarize: bool, num_speakers: int, spk_threshold: float, live: bool = False, vad_gain: float = 0.0,
-         job: str = "") -> dict:
+         job: str = "", lang_opts: dict | None = None) -> dict:
     t0 = time.perf_counter()
+    lang_probs = None
+    if language == "auto":
+        o = lang_opts or {}
+        language, lang_probs = _pick_language(audio, o.get("cands") or ["ko", "en"], o.get("prev", ""),
+                                              o.get("from", 0.0), o.get("switch", 0.75))
     if live:
         result = _transcribe(audio, language, initial_prompt, word_timestamps or diarize, live)
     else:
@@ -289,7 +322,8 @@ def _run(audio: np.ndarray, language: str, initial_prompt: str, word_timestamps:
     out = {"text": result["text"].strip(), "segments": segments, "timing": {"stt": round(stt_sec, 3)},
            "prompt_rejected": result.get("prompt_rejected", 0),  # 힌트가 맞지 않아 힌트 없이 다시 받아쓴 조각 수
            "hallucinations": dropped,
-           "vad_regions": result.get("vad_regions")}  # 정밀 처리에서 받아쓴 말소리 구간 (None이면 전체)  # 지어낸 것으로 보고 버린 조각 (되짚어 볼 수 있게 남긴다)
+           "vad_regions": result.get("vad_regions"),
+           "language": language, "language_probs": lang_probs}  # 정밀 처리에서 받아쓴 말소리 구간 (None이면 전체)  # 지어낸 것으로 보고 버린 조각 (되짚어 볼 수 있게 남긴다)
     if diarize:
         if job and job in PROGRESS:
             PROGRESS[job]["stage"] = "diarize"
@@ -319,6 +353,10 @@ def transcribe(
     priority: str = Form("batch"),      # live(실시간 스트리밍) | batch(녹음 후 처리)
     vad_gain: float = Form(0.0),        # 실시간: 녹음 전체 음량으로 정한 VAD 소리 키우기 배수 (0이면 이 오디오에서 잰다)
     job: str = Form(""),                # 정밀 처리 진행을 GET /progress/{job}으로 알려 줄 이름 (보통 녹음 id)
+    languages: str = Form("ko,en"),     # language=auto: 고를 후보 언어 (쉼표로)
+    lang_prev: str = Form(""),          # language=auto: 직전 언어. 감지할 소리가 짧거나 확신이 낮으면 이어받는다
+    lang_from: float = Form(0.0),       # language=auto: 이 시각(초)부터 끝까지의 소리로 감지 (아직 확정 안 된 부분)
+    lang_switch: float = Form(0.75),    # language=auto: 직전 언어에서 바꾸려면 필요한 확률
 ):
     if not ready:
         raise HTTPException(503, "모델 로딩 중")
@@ -330,8 +368,10 @@ def transcribe(
     if job:
         PROGRESS[job] = {"done": 0.0, "total": round(len(samples) / dz.SR, 1), "stage": "queued", "at": time.time()}
     try:
+        lang_opts = {"cands": [c.strip() for c in languages.split(",") if c.strip()], "prev": lang_prev,
+                     "from": lang_from, "switch": lang_switch} if language == "auto" else None
         out = gpu.submit(_run, samples, language, initial_prompt, word_timestamps, diarize, num_speakers,
-                         spk_threshold, priority == "live", vad_gain, job, priority=priority).result()
+                         spk_threshold, priority == "live", vad_gain, job, lang_opts, priority=priority).result()
     finally:
         PROGRESS.pop(job, None)
     out["duration"] = round(len(samples) / dz.SR, 3)
@@ -354,6 +394,39 @@ def cluster(req: ClusterRequest):
     embs /= np.linalg.norm(embs, axis=1, keepdims=True)
     labels = dz.cluster_utterances(embs, req.num_speakers, req.threshold or dz.THRESHOLD)
     return {"labels": [int(x) for x in labels]}
+
+
+# ---------- 로컬 LLM(Ollama) 대리 호출 ----------
+# 실시간 번역은 Ollama(gemma4)를 쓰는데, Ollama도 Whisper와 같은 GPU를 쓴다. 웹 서버가 Ollama를 직접 부르면 실시간
+# 받아쓰기와 GPU를 동시에 나눠 써서 둘 다 느려지므로, 여기서 GPU 큐에 넣어 한 번에 하나씩 돌린다. 실시간 받아쓰기(live)가
+# 기다리고 있으면 그쪽을 먼저 꺼낸다 (이미 돌고 있는 번역 하나는 끝까지 기다린다)
+OLLAMA_URL = os.environ.get("WORKER_OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
+
+
+class LlmRequest(BaseModel):
+    payload: dict            # Ollama /api/chat 요청 본문 그대로
+    priority: str = "batch"
+    queue: bool = True       # False면 GPU 큐를 거치지 않고 바로 부른다 (Whisper와 GPU를 동시에 나눠 씀)
+
+
+@app.post("/llm")
+def llm(req: LlmRequest):
+    def call():
+        t0 = time.perf_counter()
+        r = requests.post(f"{OLLAMA_URL}/api/chat", json={**req.payload, "stream": False}, timeout=(5, 120))
+        return r.status_code, r.text, time.perf_counter() - t0
+
+    queued = time.perf_counter()
+    try:
+        status, text, took = gpu.submit(call, priority=req.priority).result() if req.queue else call()
+    except requests.RequestException as e:
+        raise HTTPException(502, f"Ollama에 연결할 수 없어요: {e}")
+    if status != 200:
+        raise HTTPException(502, f"Ollama 오류 {status}: {text[:200]}")
+    out = json.loads(text)
+    # wait: GPU 차례를 기다린 시간, run: Ollama가 실제로 걸린 시간 (번역 지연 측정용)
+    out["_timing"] = {"wait": round(time.perf_counter() - queued - took, 3), "run": round(took, 3)}
+    return out
 
 
 class RegroupRequest(BaseModel):
@@ -475,6 +548,20 @@ def vad(audio: UploadFile = File(...), gain: float = Form(0.0), threshold: float
     samples = load_audio(audio.file.read(), ".wav")
     spans = hallucination.speech_spans(samples, gain, threshold)
     return {"spans": None if spans is None else [[round(a, 3), round(b, 3)] for a, b in spans]}
+
+
+@app.post("/lang")
+def lang(audio: UploadFile = File(...), languages: str = Form("ko,en"), prev: str = Form(""), switch: float = Form(0.75),
+         priority: str = Form("live")):
+    """이 소리가 후보 언어 중 무엇인지 (실시간 번역 녹음: 쉼 뒤에 새로 시작한 말소리마다). Whisper 인코더를 한 번 돌린다.
+    소리가 짧거나(1초 미만) 다른 언어 확률이 switch보다 낮으면 prev를 돌려준다. probs는 후보끼리 정규화한 확률 (짧으면 null)"""
+    if not ready:
+        raise HTTPException(503, "모델 로딩 중")
+    samples = load_audio(audio.file.read(), ".wav")
+    cands = [c.strip() for c in languages.split(",") if c.strip()]
+    t0 = time.perf_counter()
+    language, probs = gpu.submit(_pick_language, samples, cands, prev, 0.0, switch, priority=priority).result()
+    return {"language": language, "probs": probs, "elapsed": round(time.perf_counter() - t0, 3)}
 
 
 @app.post("/embed")
