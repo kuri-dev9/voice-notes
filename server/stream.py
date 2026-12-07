@@ -199,6 +199,7 @@ class StreamSession:
         self.engine = engine if translate else "whisper"
         self.engine_note: str | None = None
         self.apple_open = False
+        self.apple_done = False            # 녹음 끝에 세션을 닫았다 (그 뒤 늦게 도는 틱이 세션을 다시 열지 않게)
         self.apple_pending = bytearray()   # 아직 워커에 넘기지 않은 소리
         self.apple_eos_at = 0.0            # 마지막으로 확정시킨 말 끝 (오디오 초)
         self.apple_close_at: float | None = None  # 이 말 끝까지 확정되면 발화를 닫는다
@@ -580,8 +581,11 @@ class StreamSession:
             ctx = [{"speaker": c["speaker"], "text": c["text"], "tr": c.get("tr")}
                    for c in self.utts[max(0, i - tr.CONTEXT_LINES):i]]
             try:
+                # 보정+번역은 Apple 글을 그대로 번역할 때만 (다시 받아쓰기가 실패했거나 짧은 발화). Whisper로 다시 받아쓴
+                # 글을 LLM이 또 고치면 실제 대화 시험에서 좋아짐 1, 나빠짐 3("위민관"→"위문관", "본보"→"본보일보")이었고
+                # 번역만 1초쯤 늦었다
                 text, info = await self.translator.translate(u["text"], src, dst, ctx, self.tr_terms,
-                                                             fix=self.engine == "apple")
+                                                             fix=self.engine == "apple" and "apple_text" not in u)
                 if info.get("fix"):
                     u["fix"], u["fixed"] = info["fix"], info["fixed"]
                     self.tr_stats["fixes"] = self.tr_stats.get("fixes", 0) + 1
@@ -1109,6 +1113,8 @@ class StreamSession:
         return True
 
     async def _tick_apple(self, force: bool) -> bool:
+        if self.apple_done:
+            return False
         if not self.apple_open:
             try:
                 r = await self.http.post(f"{self.worker_url}/live/open", data={"sid": self.id, "langs": ",".join(self.langs)},
@@ -1132,7 +1138,7 @@ class StreamSession:
             except httpx.HTTPError as e:
                 print(f"[voice-notes] {self.id} Apple 받아쓰기 마무리 실패: {e}")
                 res = {"segments": [], "partial": ""}
-            self.apple_open = False
+            self.apple_open, self.apple_done = False, True
             await self._apple_commit(res.get("segments") or [])
             self.tentative = ""
             if self.open_utt:
