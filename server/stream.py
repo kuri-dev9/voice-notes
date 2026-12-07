@@ -98,7 +98,9 @@ TR_FINISH_WAIT = 30.0  # 녹음을 멈출 때 남은 번역을 기다리는 최�
 # 번역 녹음의 받아쓰기 엔진: apple(워커의 Apple SpeechAnalyzer, Neural Engine) | whisper(rolling, GPU). 고르는 건 app.py.
 # Apple은 언어마다 받아쓰기를 하나씩 동시에 돌려 신뢰도로 고르고(워커 apple_live), 서버는 소리를 넘기고 말 끝을 알려 준다.
 # 한·영 31차례 시험에서 말 끝 → 확정 1.4초(Whisper rolling 4.0초), 영어 WER 15%(76%), 줄 언어 100%였다 (bench/results/stt)
-APPLE_EOS_GAP = float(os.environ.get("STREAM_APPLE_EOS_GAP", "0.5"))  # 말소리 뒤 이만큼 조용하면 그 앞까지 확정시킨다
+# 말소리 뒤 이만큼 조용하면 그 앞까지 확정시킨다. 0.8로 늘리면 실제 대화 CER은 7.0 → 5.9%로 좋아졌지만(문장 중간 쉼에서
+# 덜 잘림) 한·영이 번갈아 가는 대화에서 차례가 합쳐져 말 끝 → 확정이 1.7 → 6.9초로 늦었다 (bench/results/apple_app)
+APPLE_EOS_GAP = float(os.environ.get("STREAM_APPLE_EOS_GAP", "0.5"))
 APPLE_STALL_SEC = 12.0  # 말소리가 있는데 Apple이 이만큼 아무것도 안 내면 고장으로 보고 Whisper로 바꾼다
 APPLE_EOS_PAD = 0.15    # 말 끝에서 이만큼 뒤까지 확정시킨다 (넣은 데까지 다 확정하면 다음 말 첫 단어가 잘렸다)
 
