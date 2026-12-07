@@ -112,6 +112,7 @@ APPLE_REFINE = os.environ.get("STREAM_APPLE_REFINE", "1") != "0"
 REFINE_PAD = 0.3
 REFINE_MIN_SEC = 1.0   # 이보다 짧은 발화는 다시 받아쓰지 않고 Apple 글을 그대로 쓴다
 REFINE_SWITCH = 0.95
+LANG_PART_SEC = 1.0    # 혼합 방식: 발화 안에서 다른 언어가 이만큼 이어지면 발화를 나눈다
 
 
 def norm_word(w: str) -> str:
@@ -519,7 +520,45 @@ class StreamSession:
         last = next((x for x in (script_lang(v["word"]) for v in reversed(self.open_utt)) if x), None)
         return last is not None and last != new
 
+    def _lang_parts(self, utt: list[dict]) -> list[list[dict]]:
+        """Apple: 발화 안에서 워커가 고른 언어가 LANG_PART_SEC 넘게 이어지는 구간마다 나눈다. 짧게 바뀐 곳(언어 판정이
+        흔들린 것)은 앞 구간에 붙인다. 두 언어 차례가 한 발화로 붙으면 혼합 방식의 Whisper 다시 받아쓰기가 한 언어로만
+        받아써서 다른 언어 차례를 통째로 잃었고(영어 WER 4 → 24%), 언어가 바뀔 때마다 나누면 조각이 너무 잘아져(잘린 차례
+        12/31) 영어 WER 16%였다"""
+        runs: list[list[dict]] = []
+        for w in utt:
+            if runs and runs[-1][-1].get("lang") == w.get("lang"):
+                runs[-1].append(w)
+            else:
+                runs.append([w])
+        big = lambda r: r[-1]["end"] - r[0]["start"] >= LANG_PART_SEC and sum(bool(norm_word(x["word"])) for x in r) >= 2
+        parts: list[list[dict]] = []
+        for r in runs:
+            if parts and (not big(r) or parts[-1][-1].get("lang") == r[0].get("lang")):
+                parts[-1] += r
+            elif parts and not big(parts[-1]):
+                parts[-1] += r  # 앞이 짧은 조각뿐이면 뒤 구간과 합친다
+                for x in parts[-1]:
+                    x["lang"] = r[0].get("lang")
+            else:
+                parts.append(list(r))
+        return parts
+
     async def _close_utterance(self) -> None:
+        utt, self.open_utt, self.open_speaker = self.open_utt, [], None
+        if not utt:
+            return
+        if self.engine == "apple" and self.langs:
+            parts = self._lang_parts(utt)
+            if len(parts) > 1:
+                for part in parts:
+                    self.open_utt = part
+                    await self._close_utterance_one()
+                return
+        self.open_utt = utt
+        await self._close_utterance_one()
+
+    async def _close_utterance_one(self) -> None:
         utt, self.open_utt, self.open_speaker = self.open_utt, [], None
         if not utt:
             return
@@ -785,11 +824,7 @@ class StreamSession:
     async def _commit(self, words: list[dict]) -> None:
         for w in words:
             gap = w["start"] - self.open_utt[-1]["end"] if self.open_utt else 0.0
-            # Apple: 워커가 고른 언어가 바뀌면 쉼이 없어도 발화를 나눈다. 두 언어가 한 발화로 붙으면 혼합 방식의 Whisper
-            # 다시 받아쓰기가 한 언어로만 받아써서 다른 언어 차례를 통째로 잃었다 (한·영 시험 영어 WER 4 → 24%)
-            lang_changed = self.engine == "apple" and self.open_utt and w.get("lang") != self.open_utt[-1].get("lang")
-            if self.open_utt and (gap > CHUNK_GAP or lang_changed
-                                  or (self.langs and gap > SCRIPT_SPLIT_GAP and self._script_changes(w))):
+            if self.open_utt and (gap > CHUNK_GAP or (self.langs and gap > SCRIPT_SPLIT_GAP and self._script_changes(w))):
                 await self._close_utterance()
             self.open_utt.append(w)
             self.committed.append(w)
