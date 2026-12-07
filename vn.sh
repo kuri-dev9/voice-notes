@@ -47,6 +47,19 @@ setup_worker() {
     "$WORKER_VENV/bin/pip" install -q -r worker/requirements.txt
     touch "$stamp"
   fi
+  build_apple_stt
+}
+
+build_apple_stt() {
+  # 실시간 번역 녹음의 Apple 받아쓰기 도우미 (macOS 26 이상, swiftc 필요). 없거나 빌드에 실패해도 Whisper로 받아쓴다.
+  local src=worker/apple_stt/stream.swift bin="$WORKER_DIR/bin/apple_stt_stream"
+  [ "$(uname)" = "Darwin" ] && command -v swiftc >/dev/null 2>&1 || return 0
+  if [ ! -x "$bin" ] || [ "$src" -nt "$bin" ]; then
+    echo "Apple 받아쓰기 도우미 빌드..."
+    mkdir -p "$WORKER_DIR/bin"
+    swiftc -parse-as-library -O "$src" -o "$bin" 2>>"$WORKER_LOG" \
+      || echo "  빌드 실패: 실시간 번역은 Whisper로 받아써요 ($WORKER_LOG 참고)"
+  fi
 }
 
 start_worker() {

@@ -23,9 +23,10 @@ import requests
 from mlx_whisper.audio import N_FRAMES, N_SAMPLES, log_mel_spectrogram, pad_or_trim
 from mlx_whisper.transcribe import ModelHolder
 import soundfile as sf
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel
 
+from worker import apple_live
 from worker import diarize as dz
 from worker import hallucination
 from worker import mt
@@ -583,3 +584,56 @@ def embed(audio: UploadFile = File(...), priority: str = Form("live")):
     samples = load_audio(audio.file.read(), Path(audio.filename or "").suffix)
     vec = gpu.submit(dz.embed_one, samples, priority=priority).result()
     return {"embedding": [round(float(x), 5) for x in vec]}
+
+
+# ---------- Apple 실시간 받아쓰기 (실시간 번역 녹음) ----------
+# Neural Engine에서 돌아 GPU 큐를 거치지 않는다. 세션마다 언어별 도우미 프로세스를 띄운다 (worker/apple_live.py)
+@app.get("/live/locales")
+def live_locales():
+    """도우미가 있는지, 지원·설치된 언어팩 (번역 탭이 엔진을 고르고 "언어팩 받기" 버튼을 보여 줄 때)"""
+    info = apple_live.locale_info()
+    info["map"] = apple_live.LOCALES
+    return info
+
+
+@app.post("/live/install")
+def live_install(lang: str = Form(...)):
+    """언어팩 내려받기. 사용자가 번역 탭에서 버튼을 눌렀을 때만 부른다"""
+    if not apple_live.available():
+        raise HTTPException(503, "Apple 받아쓰기 도우미가 없어요")
+    out = apple_live.install(lang)
+    if "error" in out:
+        raise HTTPException(502, out["error"])
+    return out
+
+
+@app.post("/live/open")
+def live_open(sid: str = Form(...), langs: str = Form("ko,en")):
+    if not apple_live.available():
+        raise HTTPException(503, "Apple 받아쓰기 도우미가 없어요")
+    try:
+        apple_live.open_session(sid, [x for x in langs.split(",") if x])
+    except RuntimeError as e:
+        raise HTTPException(409, str(e))
+    return {"ok": True}
+
+
+@app.post("/live/{sid}/audio")
+async def live_audio(sid: str, request: Request, finalize: int = 0):
+    """새 소리(16kHz 모노 s16le, 비어 있어도 됨)를 넣고 새로 확정된 구간과 임시 글자를 받는다.
+    finalize=1: 서버가 말 끝을 알아챘다 → 넣은 데까지 바로 확정시킨다"""
+    s = apple_live.SESSIONS.get(sid)
+    if s is None:
+        raise HTTPException(404, "받아쓰기 세션이 없어요")
+    s.push(await request.body())
+    if finalize:
+        s.finalize()
+    return s.poll()
+
+
+@app.delete("/live/{sid}")
+def live_close(sid: str):
+    s = apple_live.SESSIONS.pop(sid, None)
+    if s is None:
+        return {"segments": [], "partial": "", "error": None}
+    return s.close()
