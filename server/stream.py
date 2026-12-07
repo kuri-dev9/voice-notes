@@ -263,6 +263,7 @@ class StreamSession:
         self.tentative = ""
         self.tentative_lang: str | None = None  # Apple: 말하는 중인 글의 언어 (워커가 고른 것)
         self.tentative_conf: float | None = None  # Apple: 그 글 가운데 확정 조각의 신뢰도 (모르면 None)
+        self.tentative_sure = True  # Apple: 워커가 임시 글의 언어를 확실히 골랐나 (말 첫머리에 두 엔진이 비슷하면 아님)
         self.speakers = OnlineSpeakers(num_speakers, spk_sim or SPK_SIM)
         self.num_speakers = num_speakers
         self.utts: list[dict] = []          # 화자를 정한 발화 {start, end, text, emb(없으면 None), speaker}
@@ -780,7 +781,16 @@ class StreamSession:
                 return False
         elif sum(1 for x in text.split() if norm_word(x)) < DRAFT_MIN_WORDS:
             return False
+        # 글자가 언어와 안 맞으면(한국어 엔진이 영어 말을 로마자로 받아쓴 "Great Pe") 잘못 들은 것이다. 끝 세 단어도 따로
+        # 본다: 같은 발화의 확정된 한국어 뒤에 영어 말이 로마자로 붙으면 전체로는 한글이 많았다 ("…목표예요. Shes may Sounds ti")
+        for part in (text, " ".join(text.split()[-3:])):
+            hangul = sum(1 for c in part if "\uac00" <= c <= "\ud7a3")
+            letters = sum(1 for c in part if c.isalpha())
+            if letters >= 3 and (hangul < 0.3 * letters if lang == "ko" else lang == "en" and hangul > 0.3 * letters):
+                return False
         if self.engine == "apple":
+            if self.tentative and not self.tentative_sure:
+                return False
             # 확정 조각은 신뢰도가 있고, 임시 결과(도우미의 volatile)에는 없다
             confs = [w["conf"] for w in self.open_utt if "conf" in w]
             if confs and sum(confs) / len(confs) < DRAFT_MIN_CONF:
@@ -1299,6 +1309,7 @@ class StreamSession:
             self.tentative, changed = res["partial"], True
         self.tentative_lang = res.get("partial_lang") if res["partial"] else None
         self.tentative_conf = res.get("partial_conf")
+        self.tentative_sure = res.get("partial_sure", True)
         if res["segments"] or res["partial"]:
             self.apple_out_at = self.now
         if res.get("lang") in self.langs:

@@ -75,6 +75,11 @@ def foreign_script(lang: str, text: str) -> bool:
     return sum(map(native, letters)) < 0.3 * len(letters)
 
 
+def sound_len(text: str) -> float:
+    """대략 소리 길이: 한글·한자·가나 한 글자는 로마자 2.5자로 친다"""
+    return sum(2.5 if any(f(c) for f in _NATIVE.values()) else 1.0 for c in text if c.isalpha() or c.isdigit())
+
+
 class _Engine:
     """도우미 프로세스 하나 (언어 하나)"""
 
@@ -196,7 +201,7 @@ class LiveSession:
             segs = self._choose(snap, horizon) if horizon > self.committed else []
             if segs:
                 self.cur = segs[-1]["lang"]
-            plang = self._partial_lang(snap)
+            plang, sure = self._partial_lang(snap)
             words, _, vol, _ = snap[plang]
             pend = [w for w in words if (w[1] + w[2]) / 2 >= self.committed]
             ptext = "".join(w[0] for w in pend).strip()
@@ -205,20 +210,28 @@ class LiveSession:
             # 임시 결과에는 신뢰도가 없다: 아직 고르지 않은 확정 조각이 있을 때만 그 신뢰도를 준다
             pconf = round(sum(max(w[3], 0) * len(w[0]) for w in pend) / n, 3) if n else None
             return {"segments": segs, "partial": partial, "partial_lang": plang, "partial_conf": pconf,
+                    "partial_sure": sure,
                     "lang": self.cur, "error": self.error(), "audio_sec": round(self.fed / 16000, 2)}
 
-    def _partial_lang(self, snap: dict) -> str:
+    def _partial_lang(self, snap: dict) -> tuple[str, bool]:
         """임시 글자를 보여 줄 언어. 전에는 마지막으로 확정한 언어를 그대로 써서, 영어 다음에 한국어로 말하면 영어 엔진이
         첫소리만 듣고 멈춘 "She kill you"가 한국어 엔진의 "실험실 결과는 어제…" 대신 몇 초 동안 떠 있었다.
-        그 말의 언어 엔진은 임시 결과를 계속 늘려 가고(덮는 끝이 뒤로 감), 다른 언어 엔진은 멈추거나 로마자로 받아쓴다"""
+        그 말의 언어 엔진은 임시 결과를 계속 늘려 가고(덮는 끝이 뒤로 감), 다른 언어 엔진은 멈추거나 로마자로 받아쓰거나
+        훨씬 짧게 받아쓴다. 말 첫머리에는 두 엔진이 같은 소리를 저마다 비슷한 길이로 받아써서("안녕하세요" / "And young
+        asel") 가릴 수 없다 → (언어, 확실한가). 확실하지 않으면 서버가 초벌 번역을 하지 않는다"""
         live = {lg: s[3] for lg, s in snap.items() if s[2].strip()}
         if not live:
-            return self.cur
+            return self.cur, True
         far = max(live.values())
         cands = [lg for lg, end in live.items() if end >= far - 0.3]
         if len(cands) > 1:
             cands = [lg for lg in cands if not foreign_script(lg, snap[lg][2])] or cands
-        return self.cur if self.cur in cands else cands[0]
+        if len(cands) > 1:
+            size = sorted(((sound_len(snap[lg][2]), lg) for lg in cands), reverse=True)
+            if size[0][0] >= 2 * size[1][0]:
+                return size[0][1], True
+            return (self.cur if self.cur in cands else cands[0]), False
+        return cands[0], True
 
     def _choose(self, snap: dict, horizon: float) -> list[dict]:
         lo = self.committed
