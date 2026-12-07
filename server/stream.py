@@ -785,7 +785,11 @@ class StreamSession:
     async def _commit(self, words: list[dict]) -> None:
         for w in words:
             gap = w["start"] - self.open_utt[-1]["end"] if self.open_utt else 0.0
-            if self.open_utt and (gap > CHUNK_GAP or (self.langs and gap > SCRIPT_SPLIT_GAP and self._script_changes(w))):
+            # Apple: 워커가 고른 언어가 바뀌면 쉼이 없어도 발화를 나눈다. 두 언어가 한 발화로 붙으면 혼합 방식의 Whisper
+            # 다시 받아쓰기가 한 언어로만 받아써서 다른 언어 차례를 통째로 잃었다 (한·영 시험 영어 WER 4 → 24%)
+            lang_changed = self.engine == "apple" and self.open_utt and w.get("lang") != self.open_utt[-1].get("lang")
+            if self.open_utt and (gap > CHUNK_GAP or lang_changed
+                                  or (self.langs and gap > SCRIPT_SPLIT_GAP and self._script_changes(w))):
                 await self._close_utterance()
             self.open_utt.append(w)
             self.committed.append(w)
