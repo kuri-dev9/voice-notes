@@ -8,7 +8,10 @@
 - 종료 → 실시간 최종(final) / 종료 → 정밀 처리 완료(done) 시간
 - 실시간 결과와 정밀 결과 각각의 CER, 화자 정확도, 화자 수
 
-사용법: python stream_sim.py <wav> <정답 json> [속도배수=1.0] [--disconnect 초] [--speakers 녹음전인원] [--out 결과.json]
+- --translate ko,en: 실시간 번역 녹음으로 보낸다. 말 끝 → 번역 표시 지연, 줄 언어 정확도, 언어별 오류율도 잰다
+  (정답 json 차례에 lang이 있어야 한다. bench/scripts/make_mixed.py)
+
+사용법: python stream_sim.py <wav> <정답 json> [속도배수=1.0] [--disconnect 초] [--speakers 녹음전인원] [--translate ko,en] [--out 결과.json]
 """
 import asyncio
 import json
@@ -42,6 +45,7 @@ disconnect_at = opt("--disconnect", None, float)
 out_path = opt("--out", None)
 spk_sim = opt("--spk-sim", None, float)
 speakers = opt("--speakers", 0, int)  # 녹음 전에 고른 화자 수 (0이면 자동)
+translate = opt("--translate", None)  # 실시간 번역 녹음 언어 쌍 (예: ko,en)
 wav, ref_path = Path(argv[0]), Path(argv[1])
 speed = float(argv[2]) if len(argv) > 2 else 1.0
 turns = json.loads(ref_path.read_text(encoding="utf-8"))
@@ -72,6 +76,28 @@ def cer(text):
     return jiwer.cer("".join(norm(t["text"]) for t in turns), norm(text) or "-")
 
 
+def lang_report(lines):
+    """줄 언어 정확도(정답 차례와 겹치는 시간 기준)와 언어별 오류율 (한국어 CER, 영어 WER)"""
+    ok = tot = 0.0
+    for l in lines:
+        for t in turns:
+            ov = min(l["end"], t["end"]) - max(l["start"], t["start"])
+            if ov > 0:
+                tot += ov
+                ok += ov if l.get("lang") == t.get("lang") else 0
+    out = {"lang_acc": round(ok / tot, 4) if tot else None}
+    ref_ko = "".join(norm(t["text"]) for t in turns if t.get("lang") == "ko")
+    hyp_ko = "".join(norm(l["text"]) for l in lines if l.get("lang") == "ko")
+    words = lambda s: " ".join(re.sub(r"[^\w\s]", " ", s.lower()).split())
+    ref_en = words(" ".join(t["text"] for t in turns if t.get("lang") == "en"))
+    hyp_en = words(" ".join(l["text"] for l in lines if l.get("lang") == "en"))
+    if ref_ko:
+        out["ko_cer"] = round(jiwer.cer(ref_ko, hyp_ko or "-"), 4)
+    if ref_en:
+        out["en_wer"] = round(jiwer.wer(ref_en, hyp_en or "-"), 4)
+    return out
+
+
 async def main():
     lines: list[dict] = []
     commit_lag, first_seen = [], {}
@@ -82,6 +108,8 @@ async def main():
     acked = 0         # 서버가 받았다고 한 샘플 수
     state = {"id": None, "final": None, "warnings": 0}
     seen_text = ""
+    tr_seen: dict[float, int] = {}  # 줄 시작 시각 → 지금까지 본 번역 글자 수
+    tr_lag: list[float] = []        # 번역이 새로 붙거나 늘어날 때마다 (지금 - 그 줄의 끝) = 말 끝 → 번역 표시
 
     def audio_clock():  # 지금까지 흘러간 오디오 시각(초)
         return (time.perf_counter() - t0) * speed
@@ -99,6 +127,11 @@ async def main():
             elif m["type"] == "update":
                 now = audio_clock()
                 lines[m["from"]:] = m["lines"]
+                for l in m["lines"]:
+                    n = len(l.get("tr") or "")
+                    if n > tr_seen.get(l["start"], 0):
+                        tr_lag.append(now - l["end"])
+                        tr_seen[l["start"]] = n
                 if m["committed_end"] > state.get("committed_end", 0):
                     state["committed_end"] = m["committed_end"]
                     commit_lag.append(now - m["committed_end"])
@@ -117,7 +150,8 @@ async def main():
 
     # --- 1차 연결: 전송
     url = f"ws://{WEB}/ws/stream"
-    q = "&".join(x for x in (f"spk_sim={spk_sim}" if spk_sim else "", f"num_speakers={speakers}" if speakers else "") if x)
+    q = "&".join(x for x in (f"spk_sim={spk_sim}" if spk_sim else "", f"num_speakers={speakers}" if speakers else "",
+                             f"mode=translate&langs={translate}" if translate else "") if x)
     ws = await websockets.connect(url + (f"?{q}" if q else ""), max_size=None)
     rx = asyncio.create_task(receiver(ws))
     t0 = time.perf_counter()
@@ -178,6 +212,17 @@ async def main():
                     "speaker_acc": round(speaker_acc(refined["lines"]), 4), "speakers": refined["speakers"]},
         "live_stats": meta.get("live_stats"), "warnings": state["warnings"], "commit_timeline": timeline,
     }
+    if translate:
+        tr_file = DATA / "translations" / f"{rec_id}.json"
+        report["translate"] = {
+            "말끝_번역표시_중앙값": q(tr_lag, 50), "말끝_번역표시_p90": q(tr_lag, 90), "번역_표시_횟수": len(tr_lag),
+            "번역빠진_줄": sum(1 for l in live["lines"] if l["text"].strip() and not (l.get("tr") or "").strip()),
+            **lang_report(live["lines"]),
+            "server": meta.get("translation"),
+            "lines": [{k: l.get(k) for k in ("speaker", "start", "lang", "text", "tr")} for l in live["lines"]],
+        }
+        if tr_file.exists():
+            report["translate"]["utterances"] = json.loads(tr_file.read_text(encoding="utf-8")).get("utterances")
     print(json.dumps(report, ensure_ascii=False, indent=1))
     if out_path:
         Path(out_path).write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
