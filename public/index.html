@@ -216,6 +216,10 @@
   .tr-lang { font-size: 0.72em; font-weight: 700; border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; margin-right: 6px; color: var(--muted); }
   .tr-dst { font-size: clamp(1.15rem, 2.3vw, 1.7rem); line-height: 1.4; font-weight: 600; margin-top: 2px; word-break: keep-all; overflow-wrap: anywhere; }
   .tr-dst.pending { color: var(--muted); font-weight: 400; font-size: 1em; }
+  /* 초벌 번역(CPU 작은 모델): 확정 번역(gemma4)이 오면 바뀐다. 흐리고 기울여 확정 번역과 구분한다 */
+  .tr-dst.draft { color: #9ca3af; font-style: italic; font-weight: 500; }
+  .tr-dst.draft::before { content: "초벌 "; font-size: 0.6em; font-style: normal; font-weight: 700; letter-spacing: 0.02em;
+    border: 1px solid #d1d5db; border-radius: 4px; padding: 0 4px; margin-right: 6px; vertical-align: middle; }
   .tr-line.live .tr-src { color: #9ca3af; }
   .tr-line.live .tr-src .tentative { color: #b8b8c0; }
   .tr-hint { color: var(--muted); font-size: 0.88em; line-height: 1.6; }

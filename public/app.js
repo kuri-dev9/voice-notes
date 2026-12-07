@@ -594,6 +594,7 @@ function connect(params, first) {
         rec.open = m.open;
         rec.tentative = m.tentative;
         if (m.lang) rec.lang = m.lang;
+        rec.draft = m.draft || "";
         renderLive();
       } else if (m.type === "state") {
         setLiveState(m.state);
@@ -846,15 +847,18 @@ function trLineHtml(speaker, srcHtml, lang, dstHtml, cls) {
 
 function renderTranslate() {
   const atBottom = trViewEl.scrollHeight - trViewEl.scrollTop - trViewEl.clientHeight < 80;
+  // 확정 번역(gemma4)이 아직 없으면 초벌 번역(CPU 작은 모델)을 흐리게 보여 준다
+  const draftHtml = t => `<div class="tr-dst draft">${escapeHtml(t)}</div>`;
   let html = rec.lines.map(l => trLineHtml(l.speaker, escapeHtml(l.text), l.lang,
-    l.tr ? `<div class="tr-dst">${escapeHtml(l.tr)}${l.tr_pending ? ` <span class="tr-dst pending">…</span>` : ""}</div>`
+    l.tr ? `<div class="tr-dst">${escapeHtml(l.tr)}</div>${l.tr_pending && l.tr_draft ? draftHtml(l.tr_draft) : ""}`
+      : l.tr_draft ? draftHtml(l.tr_draft)
       : `<div class="tr-dst pending">${l.tr_pending ? "번역 중…" : "(번역 없음)"}</div>`)).join("");
   const openText = rec.open.text ? escapeHtml(rec.open.text) : "";
   const tent = rec.tentative ? `<span class="tentative">${openText ? " " : ""}${escapeHtml(rec.tentative)}</span>` : "";
   if (openText || tent) {
     const last = rec.lines[rec.lines.length - 1];
     html += trLineHtml(rec.open.speaker || (last && last.speaker), openText + tent, rec.lang,
-      `<div class="tr-dst pending">말하는 중…</div>`, "live");
+      rec.draft ? draftHtml(rec.draft) : `<div class="tr-dst pending">말하는 중…</div>`, "live");
   }
   trViewEl.innerHTML = html || `<div class="tr-hint">듣는 중... 말을 시작하면 여기에 원문과 번역이 나와요.</div>`;
   if (atBottom) trViewEl.scrollTop = trViewEl.scrollHeight;
