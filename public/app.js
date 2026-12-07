@@ -146,6 +146,10 @@ function setRecordingUi(isRecording) {
     btn.disabled = false;
   });
   spkSelects.forEach(s => s.disabled = isRecording);
+  trRecBtn.textContent = isRecording ? (rec && rec.translate ? "번역 녹음 중지" : "녹음 중지") : "번역 녹음 시작";
+  trRecBtn.classList.toggle("recording", isRecording);
+  trRecBtn.disabled = false;
+  trLangsSel.disabled = isRecording;
   if (isRecording) {
     resultSpkEl.style.display = "none";
     viewedId = null;
@@ -232,6 +236,7 @@ recBtns.forEach(btn => btn.addEventListener("click", async () => {
     return;
   }
   if (recBtns[0].disabled) return; // 준비 중에 또 누름
+  nextTranslate = null;
   startRecording(null);
 }));
 
@@ -467,10 +472,12 @@ document.addEventListener("visibilitychange", () => {
 // resume: 페이지가 다시 불러와진 뒤 이어서 녹음할 때 {id, received, record_only} (서버 /api/stream/{id})
 async function startStream(stream, ctx, resume) {
   const audio = await openAudio(stream, ctx);
-  const recordOnly = resume ? !!resume.record_only : recMode() === "record";
+  // translate: 실시간 번역 탭에서 시작한 녹음의 언어 쌍 (예: ["ko", "en"]). 번역 녹음은 저전력 설정과 상관없이 실시간으로 받아쓴다
+  const translate = resume ? (resume.translate || null) : nextTranslate;
+  const recordOnly = translate ? false : resume ? !!resume.record_only : recMode() === "record";
   const startAt = resume ? resume.received : 0;
   rec = {
-    mode: "stream", stream, audio, recordOnly,
+    mode: "stream", stream, audio, recordOnly, translate, lang: translate ? translate[0] : null,
     id: resume ? resume.id : null, ws: null,
     queue: [],        // 서버가 아직 받았다고 확인하지 않은 프레임 {start, end, data(Int16Array)}
     produced: startAt, // 지금까지 만든 샘플 수 (이어서 녹음하면 서버가 받은 데부터)
@@ -483,9 +490,10 @@ async function startStream(stream, ctx, resume) {
 
   setStatus("서버에 연결하는 중...");
   await connect(resume ? { resume: resume.id, reload: 1 }
+    : translate ? { num_speakers: numSpeakers(), mode: "translate", langs: translate.join(",") }
     : recordOnly ? { num_speakers: numSpeakers(), mode: "record" } : { num_speakers: numSpeakers() }, true);
   // 페이지가 다시 불러와져도 이어 붙일 수 있게 진행 중인 녹음을 기억한다 (멈추거나 마무리되면 지움)
-  localStorage.setItem("vn.active", JSON.stringify({ id: rec.id, record_only: recordOnly }));
+  localStorage.setItem("vn.active", JSON.stringify({ id: rec.id, record_only: recordOnly, translate }));
   if (resume) pendingResume = null;
   setRecordingUi(true);
   showActivity(true);
@@ -493,6 +501,9 @@ async function startStream(stream, ctx, resume) {
     setStatus(`${fmtTime(startAt / TARGET_RATE)}에 이어서 녹음 중이에요. 끊긴 동안의 소리는 녹음되지 않았어요.`);
     if (recordOnly) transcriptEl.innerHTML = `<div class="empty-hint">저전력 모드예요. 녹음만 하고, 멈추면 한 번에 받아써요.</div>`;
     else renderLive();
+  } else if (translate) {
+    setStatus("녹음 중 · 실시간 번역");
+    renderLive();
   } else if (recordOnly) {
     setStatus("녹음 중 · 저전력 (받아쓰기는 멈춘 뒤에)");
     transcriptEl.innerHTML = `<div class="empty-hint">저전력 모드예요. 녹음만 하고, 멈추면 한 번에 받아써요.</div>`;
@@ -582,6 +593,7 @@ function connect(params, first) {
         rec.lines.splice(m.from, rec.lines.length - m.from, ...m.lines);
         rec.open = m.open;
         rec.tentative = m.tentative;
+        if (m.lang) rec.lang = m.lang;
         renderLive();
       } else if (m.type === "state") {
         setLiveState(m.state);
@@ -773,6 +785,12 @@ function lineHtml(speaker, html, pending) {
 
 function renderLive() {
   if (!rec || rec.recordOnly) return;
+  if (rec.translate) {
+    renderTranslate();
+    transcriptEl.innerHTML = `<div class="empty-hint">'실시간 번역' 탭에서 녹음 중이에요.</div>`;
+    summaryEl.innerHTML = `<div class="empty-hint">녹음이 끝나면 정리하고 요약해요.</div>`;
+    return;
+  }
   const atBottom = transcriptEl.getBoundingClientRect().bottom <= window.innerHeight + 80;
   let html = rec.lines.map(l => lineHtml(l.speaker, escapeHtml(l.text), false)).join("");
   const openText = rec.open.text ? escapeHtml(rec.open.text) : "";
@@ -786,6 +804,82 @@ function renderLive() {
   summaryEl.innerHTML = `<div class="empty-hint">녹음이 끝나면 정리하고 요약해요.</div>`;
   if (atBottom && rec.lines.length) transcriptEl.lastElementChild?.scrollIntoView({ block: "end" });
 }
+
+// ---------------------------------------------------------------------------
+// 실시간 번역 탭: 같은 녹음 장치(마이크·WebSocket)를 쓰고, 서버에 mode=translate로 알린다.
+// 서버가 줄마다 lang(원문 언어)·tr(번역)·tr_pending(번역 기다림)을 붙여 보낸다
+// ---------------------------------------------------------------------------
+
+const trCard = document.querySelector(".tr-card");
+const trViewEl = document.querySelector(".tr-view");
+const trRecBtn = document.querySelector(".tr-rec-btn");
+const trLangsSel = document.querySelector(".tr-langs");
+const trFullBtn = document.querySelector(".tr-full-btn");
+const trStatusEl = document.querySelector(".tr-status");
+let nextTranslate = null;  // 다음에 시작할 녹음이 번역 녹음이면 언어 쌍
+const LANG_TAG = { ko: "KO", en: "EN" };
+
+trRecBtn.addEventListener("click", async () => {
+  if (rec) {
+    trRecBtn.disabled = true;
+    recBtns.forEach(b => b.disabled = true);
+    if (rec.mode === "stream") await stopStream();
+    else rec.mediaRecorder.stop();
+    return;
+  }
+  if (recBtns[0].disabled) return;
+  nextTranslate = trLangsSel.value.split(",");
+  trViewEl.innerHTML = `<div class="tr-hint">마이크를 준비하는 중...</div>`;
+  startRecording(null);
+});
+
+// 상태 글은 탭 안에도 보여 준다 (전체 화면에서는 위쪽 상태 줄이 안 보인다)
+const statusObserver = new MutationObserver(() => { trStatusEl.textContent = statusEls[0]?.textContent || ""; });
+if (statusEls[0]) statusObserver.observe(statusEls[0], { childList: true, characterData: true, subtree: true });
+
+function trLineHtml(speaker, srcHtml, lang, dstHtml, cls) {
+  const color = speaker ? speakerColorByNum(speaker) : "#9ca3af";
+  return `<div class="tr-line${cls ? " " + cls : ""}" style="--c:${color}">
+    <div class="tr-src"><b>${speaker ? `화자 ${speaker}` : "…"}</b>${lang ? `<span class="tr-lang">${LANG_TAG[lang] || lang}</span>` : ""}${srcHtml}</div>
+    ${dstHtml}</div>`;
+}
+
+function renderTranslate() {
+  const atBottom = trViewEl.scrollHeight - trViewEl.scrollTop - trViewEl.clientHeight < 80;
+  let html = rec.lines.map(l => trLineHtml(l.speaker, escapeHtml(l.text), l.lang,
+    l.tr ? `<div class="tr-dst">${escapeHtml(l.tr)}${l.tr_pending ? ` <span class="tr-dst pending">…</span>` : ""}</div>`
+      : `<div class="tr-dst pending">${l.tr_pending ? "번역 중…" : "(번역 없음)"}</div>`)).join("");
+  const openText = rec.open.text ? escapeHtml(rec.open.text) : "";
+  const tent = rec.tentative ? `<span class="tentative">${openText ? " " : ""}${escapeHtml(rec.tentative)}</span>` : "";
+  if (openText || tent) {
+    const last = rec.lines[rec.lines.length - 1];
+    html += trLineHtml(rec.open.speaker || (last && last.speaker), openText + tent, rec.lang,
+      `<div class="tr-dst pending">말하는 중…</div>`, "live");
+  }
+  trViewEl.innerHTML = html || `<div class="tr-hint">듣는 중... 말을 시작하면 여기에 원문과 번역이 나와요.</div>`;
+  if (atBottom) trViewEl.scrollTop = trViewEl.scrollHeight;
+}
+
+// 전체 화면: 지원하면 브라우저 전체 화면, 아니면(iPhone Safari) 화면을 꽉 채우는 CSS로
+function setTrFull(on) {
+  trCard.classList.toggle("full", on && !document.fullscreenElement);
+  trFullBtn.textContent = on ? "전체 화면 닫기" : "전체 화면";
+  trViewEl.scrollTop = trViewEl.scrollHeight;
+}
+trFullBtn.addEventListener("click", async () => {
+  const on = !(document.fullscreenElement || trCard.classList.contains("full"));
+  if (!on) {
+    if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
+    setTrFull(false);
+    return;
+  }
+  if (trCard.requestFullscreen) {
+    try { await trCard.requestFullscreen(); setTrFull(true); return; } catch (e) { /* 안 되면 CSS로 */ }
+  }
+  setTrFull(true);
+});
+document.addEventListener("fullscreenchange", () => { if (!document.fullscreenElement) setTrFull(trCard.classList.contains("full")); });
+document.addEventListener("keydown", e => { if (e.key === "Escape" && trCard.classList.contains("full")) setTrFull(false); });
 
 // ---------------------------------------------------------------------------
 // 예전 방식: 녹음 후 업로드 (실시간 모드를 못 쓰는 브라우저용)
@@ -979,7 +1073,7 @@ function renderLines(data) {
           <select class="line-spk" data-i="${i}" aria-label="이 줄의 화자">${opts}</select></label>
         <div><div class="name"><button class="name-btn" data-spk="${l.speaker}" style="color:${color}" title="이름 붙이기">${escapeHtml(label(l.speaker))}</button>
           <span class="line-time">${fmtClock(l.start)}${l.edited ? " · 바꿈" : ""}</span></div>
-          <div class="text">${markFixed(escapeHtml(l.text), fixes.filter(f => f.line === i))}</div></div>
+          <div class="text">${markFixed(escapeHtml(l.text), fixes.filter(f => f.line === i))}${l.tr ? `<span class="tr-under">${escapeHtml(l.tr)}</span>` : ""}</div></div>
       </div>`;
     }).join("");
 }
@@ -1113,11 +1207,12 @@ function renderResult(data) {
     // 지금 용어집·거르기로 처음부터 다시 받아쓰기. 덮어쓰기 전 결과는 하나 보관해 되돌릴 수 있다
     summaryEl.insertAdjacentHTML("beforeend", `<div class="reproc-row">
       ${data.status === "done" && data.transcript ? `<button class="btn btn-ghost resum-btn">요약 다시 만들기</button>` : ""}
-      <button class="btn btn-ghost reproc-btn">다시 처리</button>
+      ${data.mode === "translate" ? "" : `<button class="btn btn-ghost reproc-btn">다시 처리</button>`}
       ${data.status === "done" && data.transcript ? `<a class="btn btn-ghost" href="/api/recordings/${data.id}/export?fmt=md&tz=${new Date().getTimezoneOffset()}" download>내보내기 .md</a>
       <a class="btn btn-ghost" href="/api/recordings/${data.id}/export?fmt=txt&tz=${new Date().getTimezoneOffset()}" download>.txt</a>` : ""}
       ${data.prev ? `<button class="btn btn-ghost restore-btn">이전 결과로 되돌리기</button>` : ""}</div>`);
-    summaryEl.querySelector(".reproc-btn").addEventListener("click", () => reprocessRecording(data.id));
+    const pb = summaryEl.querySelector(".reproc-btn");
+    if (pb) pb.addEventListener("click", () => reprocessRecording(data.id));
     const sb = summaryEl.querySelector(".resum-btn");
     if (sb) sb.addEventListener("click", () => remakeSummary(data.id));
     const rb = summaryEl.querySelector(".restore-btn");
@@ -1187,7 +1282,7 @@ async function loadHistory() {
   const rowsHtml = items.map(i => `
     <div class="hist-item-src" data-id="${i.id}">
       <span>${when(i)}</span>
-      <span class="meta">${label(i)}${i.speakers ? ` · ${i.speakers}명` : ""}</span>
+      <span class="meta">${i.mode === "translate" ? "번역 · " : ""}${label(i)}${i.speakers ? ` · ${i.speakers}명` : ""}</span>
     </div>
   `).join("") || "<div class='empty-hint'>아직 기록이 없어요.</div>";
 
@@ -1199,6 +1294,7 @@ async function loadHistory() {
   [...histListEl.querySelectorAll("[data-id]"), ...histListMobileEl.querySelectorAll("[data-id]")].forEach(el => {
     el.addEventListener("click", async () => {
       if (rec) return; // 녹음 중에는 화면을 바꾸지 않는다
+      showTab("notes");  // 결과는 녹음·요약 탭에 보인다 (번역 녹음도 원문 아래 번역을 같이 보여 줌)
       activeViewId = el.dataset.id; // 다른 녹음을 보러 이동 - 기존 폴링이 이 화면을 덮어쓰지 않게 함
       const data = await safeFetchJson(`/api/recordings/${el.dataset.id}`);
       if (activeViewId !== el.dataset.id) return; // 그 사이 또 다른 항목을 클릭했으면 무시
@@ -1214,13 +1310,14 @@ async function loadHistory() {
 }
 
 // 기능 탭 전환. 녹음 중에도 바꿀 수 있고, 탭을 바꿔도 녹음과 화면 갱신은 계속된다.
-document.querySelectorAll(".tab").forEach(tab => tab.addEventListener("click", () => {
+function showTab(name) {
   document.querySelectorAll(".tab").forEach(t => {
-    t.classList.toggle("active", t === tab);
-    t.setAttribute("aria-selected", String(t === tab));
+    t.classList.toggle("active", t.dataset.tab === name);
+    t.setAttribute("aria-selected", String(t.dataset.tab === name));
   });
-  document.querySelectorAll(".tab-panel").forEach(p => p.hidden = p.dataset.panel !== tab.dataset.tab);
-}));
+  document.querySelectorAll(".tab-panel").forEach(p => p.hidden = p.dataset.panel !== name);
+}
+document.querySelectorAll(".tab").forEach(tab => tab.addEventListener("click", () => showTab(tab.dataset.tab)));
 
 loadHistory();
 
@@ -1272,6 +1369,7 @@ async function checkResume() {
   if (!st.alive) { localStorage.removeItem("vn.active"); return; }
   pendingResume = { ...st, id: saved.id };
   showResumeBox(pendingResume);
+  if (st.translate) showTab("translate");
 }
 
 // 이어 붙이지 않고 서버가 받은 데까지로 바로 마무리한다 (기다리는 시간이 끝나면 서버가 알아서 마무리하지만, 바로 결과를 보려면)

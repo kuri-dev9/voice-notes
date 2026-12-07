@@ -56,7 +56,17 @@ PC와 폰 브라우저 양쪽에서 쓸 수 있도록 반응형으로 만들어�
   `tail -f data/client_log.jsonl`로 휴대폰에서 어디서 멈추는지 볼 수 있습니다.
 - **다시 처리**: 끝난 녹음을 지금 용어집·설정으로 처음부터 다시 받아씁니다. 직전 결과 1개를 보관해 되돌릴 수 있고,
   실시간 받아쓰기 중인 녹음이 있으면 끝날 때까지 기다렸다가 시작합니다.
-- **탭**: "녹음·요약"과 "번역(준비 중)". 번역은 아직 자리만 있습니다.
+- **탭**: "녹음·요약"과 "실시간 번역". 녹음·요약 탭은 그대로이고, 실시간 번역 탭에서 시작한 녹음(`mode=translate`)에만
+  아래 기능이 붙습니다.
+- **실시간 번역** (1차, 한국어↔영어, 모두 이 Mac 안에서): 같은 자리의 사람들이 한 화면을 보며 서로의 말을 번역으로 읽는 용도.
+  - 언어 감지: 발화가 시작될 때 Whisper로 두 언어 중 하나를 고르고(후보 밖 언어로 튀지 않게), 2초 이상 들은 뒤에는 그 발화가
+    끝날 때까지 고정합니다. 감지할 소리가 1초 미만이거나 확률이 0.75 미만이면 직전 언어를 이어받습니다.
+  - 번역: 발화가 확정되면 직전 3문장·용어집과 함께 Ollama(`gemma4:12b`, think 끔)로 반대 언어로 옮깁니다. Ollama도 같은 GPU를
+    쓰므로 워커 `/llm`을 거쳐 GPU 큐에서 실시간 받아쓰기 다음 차례로 돌립니다(받아쓰기가 먼저). 백엔드는
+    `server/translate.py`에서 바꿔 끼울 수 있게 해 두었습니다(지금은 `ollama`만, 외부 API 없음).
+  - 화면: 번역은 크게, 원문은 작게(화자 색·언어 표시), 말하는 중인 문장은 회색. 전체 화면 버튼(지원 안 하는 iPhone은 화면 채우기).
+  - 녹음이 끝나면 실시간 결과(원문·번역)를 그대로 최종 결과로 두고 요약만 합니다. 정밀 처리(한국어)는 영어 줄을 망가뜨려서
+    번역 녹음은 "다시 처리"를 막아 두었습니다. 지난 기록에서는 원문 아래 번역을 같이 보여 주고 내보내기에도 넣습니다.
 - **요약**: 정밀 처리가 끝나면 이 Mac의 Ollama(`gemma4:12b`)로 핵심 요약/주요 논의/결정 사항/액션 아이템 형태로
   자동 요약합니다(`server/summary.py`). 같은 GPU를 써서 실시간 녹음 중이면 끝날 때까지 미룹니다. 요약 칸에 출처와 걸린 시간을
   보여 주고, "요약 다시 만들기"로 받아쓴 내용은 그대로 둔 채 요약만 새로 만듭니다. Ollama가 꺼져 있으면 이유를 보여 주고
@@ -149,6 +159,7 @@ cp .env.example .env
 | 변수 | 설명 | 기본값 |
 |---|---|---|
 | `VOICE_NOTES_PORT` | 호스트에서 쓸 포트 | `8095` |
+| `TRANSLATE_BACKEND` | 실시간 번역 방식: `ollama`(워커 GPU 큐를 거쳐 Ollama) / `off` | `ollama` |
 | `SUMMARY_BACKEND` | 요약 방식: `ollama` / `auto`(키 있으면 Claude, 없으면 Ollama) / `anthropic` / `off` | `ollama` |
 | `OLLAMA_URL` | 요약에 쓸 Ollama 주소 (컨테이너에서 본 주소) | `http://host.docker.internal:11434` |
 | `OLLAMA_MODEL` | 요약 모델 | `gemma4:12b` |
@@ -233,19 +244,20 @@ voice-notes/
 │   ├── stream.py              # 실시간 세션 (받아쓰기 방식, 확정, 실시간 화자)
 │   ├── glossary.py            # 용어집 (힌트 문자열, AI 갱신)
 │   ├── glossary_fix.py        # 한글로 적힌 영어 용어 고치기 (GLOSSARY_FIX)
+│   ├── translate.py           # 실시간 번역 백엔드 (ollama, 바꿔 끼울 수 있게)
 │   └── requirements.txt
 ├── worker/                    # [macOS 직접 실행] 추론 워커
-│   ├── app.py                 # /transcribe, /regroup, /cluster, /embed, /partial, /vad, /progress/{job}, /health
+│   ├── app.py                 # /transcribe, /regroup, /cluster, /embed, /partial, /vad, /llm, /progress/{job}, /health
 │   ├── diarize.py             # 화자 분리 (CAM++/ECAPA 임베딩 + 군집화, 단어 단위 화자 매칭)
 │   ├── hallucination.py       # 무음에서 지어낸 조각 거르기 (Silero VAD)
 │   └── requirements.txt
 ├── bench/scripts/             # 정확도/속도/자원 측정 스크립트
 ├── public/
-│   ├── index.html             # 프론트엔드 (반응형, 탭: 녹음·요약 / 번역 준비 중)
+│   ├── index.html             # 프론트엔드 (반응형, 탭: 녹음·요약 / 실시간 번역)
 │   └── app.js
 ├── data/                       # 런타임 생성, git 추적 안 함
 │   ├── recordings/ transcripts/ summaries/ meta.json, glossary.json
-│   ├── translations/           # (준비 중) 녹음별 번역 결과 자리
+│   ├── translations/           # 실시간 번역 녹음의 결과 (줄마다 원문·언어·번역, 번역 지연 통계)
 │   └── worker/                 # 워커 로그/pid, 화자 모델 캐시
 └── record_and_transcribe.py   # (레거시) macOS 전용 터미널 CLI
 ```
@@ -269,7 +281,7 @@ voice-notes/
 | `POST /api/recordings/{id}/reprocess` | 끝난 녹음을 처음부터 다시 처리 (직전 결과 보관, 실시간 녹음 중이면 대기) |
 | `POST /api/recordings/{id}/restore` | 다시 처리하기 전 결과로 되돌리기 |
 | `POST /api/recordings/{id}/speakers` | 녹음 후 화자 수 바꾸기 (`num_speakers`, 0이면 자동). 다시 받아쓰지 않음 |
-| `GET /api/recordings/{id}/translation` | (준비 중) 번역 결과. 지금은 501 |
+| `GET /api/recordings/{id}/translation` | 실시간 번역 녹음의 번역 결과 (번역 녹음이 아니면 404) |
 | `GET /api/glossary`, `POST /api/glossary/terms`, `DELETE /api/glossary/terms/{term}` | 용어집 보기·추가·삭제 |
 | `POST /api/recordings/{id}/glossary` | 이 녹음으로 용어집 AI 갱신 다시 돌리기 (API 키 필요) |
 | `POST /api/uploads` | 파일 올리기 시작 (form: filename, size, num_speakers) → `upload_id`, `chunk_size` |
