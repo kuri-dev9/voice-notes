@@ -820,6 +820,56 @@ TRANSLATE_LANGS = {"ko", "en"}  # 실시간 번역 탭에서 고를 수 있는 �
 RECORD_RESUME_SEC = int(os.environ.get("STREAM_RECORD_RESUME_SEC", "600"))
 
 
+# 실시간 번역 녹음의 받아쓰기 엔진: auto(기본) | apple | whisper.
+# auto: 워커에 Apple 받아쓰기 도우미가 있고 고른 언어의 언어팩이 모두 설치돼 있으면 apple (macOS 26 이상 Mac),
+# 아니면 whisper. 일반 녹음 탭은 언제나 whisper다
+STT_ENGINE = os.environ.get("STT_ENGINE", "auto").lower()
+
+
+def stt_status(pair: list[str]) -> dict:
+    """{"engine": 쓸 엔진, "reason": whisper인 까닭, "missing": 언어팩이 없는 언어, "installable": 받을 수 있는 언어}"""
+    if STT_ENGINE == "whisper":
+        return {"engine": "whisper", "reason": "설정(STT_ENGINE=whisper)", "missing": [], "installable": []}
+    try:
+        info = requests.get(f"{WORKER_URL}/live/locales", timeout=20).json()
+    except (requests.RequestException, ValueError):
+        info = {"available": False, "reason": "워커에 연결할 수 없어요"}
+    if not info.get("available"):
+        return {"engine": "whisper", "reason": info.get("reason") or "Apple 받아쓰기를 쓸 수 없는 컴퓨터예요",
+                "missing": [], "installable": []}
+    locs = info.get("map", {})
+    supported, installed = set(info.get("supported", [])), set(info.get("installed", []))
+    unsupported = [x for x in pair if locs.get(x) not in supported]
+    missing = [x for x in pair if x not in unsupported and locs.get(x) not in installed]
+    if unsupported:
+        return {"engine": "whisper", "reason": f"Apple이 지원하지 않는 언어: {', '.join(unsupported)}",
+                "missing": missing, "installable": missing}
+    if missing:
+        return {"engine": "whisper", "reason": f"언어팩이 없어요: {', '.join(missing)}", "missing": missing,
+                "installable": missing}
+    return {"engine": "apple", "reason": None, "missing": [], "installable": []}
+
+
+@app.get("/api/stt/status")
+def get_stt_status(langs: str = "ko,en"):
+    pair = [x for x in langs.split(",") if x in TRANSLATE_LANGS][:2]
+    return {"setting": STT_ENGINE, **stt_status(pair)}
+
+
+@app.post("/api/stt/install")
+def install_language(lang: str = Form(...)):
+    """번역 탭의 "언어팩 받기" 버튼. macOS가 시스템에 언어팩을 내려받는다 (사용자가 눌렀을 때만)"""
+    if lang not in TRANSLATE_LANGS:
+        raise HTTPException(400, "모르는 언어예요")
+    try:
+        r = requests.post(f"{WORKER_URL}/live/install", data={"lang": lang}, timeout=900)
+    except requests.RequestException as e:
+        raise HTTPException(502, f"워커에 연결할 수 없어요: {e}")
+    if r.status_code != 200:
+        raise HTTPException(r.status_code, r.text[:300])
+    return r.json()
+
+
 def resume_sec(sess: StreamSession) -> int:
     return RECORD_RESUME_SEC if sess.record_only else RESUME_SEC
 
@@ -866,7 +916,7 @@ async def finalize_stream(sess: StreamSession) -> None:
 
 
 async def finalize_translate(sess: StreamSession) -> None:
-    keep = ("speaker", "start", "end", "text", "lang", "tr")
+    keep = ("speaker", "start", "end", "text", "lang", "tr", "fix")
     lines = [{k: ln[k] for k in keep if k in ln} for ln in sess.lines]
     speakers = len({ln["speaker"] for ln in lines})
     result = {"text": " ".join(ln["text"] for ln in lines), "lines": lines, "speakers": speakers,
@@ -878,7 +928,8 @@ async def finalize_translate(sess: StreamSession) -> None:
         json.dumps({"lines": sess.lines, "stats": sess.stats}, ensure_ascii=False, indent=1), encoding="utf-8")
     TRANSLATIONS_DIR.mkdir(parents=True, exist_ok=True)
     stats = sess.translation_summary()
-    utts = [{k: u.get(k) for k in ("speaker", "start", "end", "text", "lang", "tr", "tr_lag", "draft", "draft_lag")} for u in sess.utts]
+    utts = [{k: u.get(k) for k in ("speaker", "start", "end", "text", "lang", "tr", "tr_lag", "draft", "draft_lag", "fix", "fixed")}
+            for u in sess.utts]
     (TRANSLATIONS_DIR / f"{sess.id}.json").write_text(json.dumps(
         {"langs": sess.langs, "lines": lines, "utterances": utts, "stats": stats}, ensure_ascii=False, indent=1), encoding="utf-8")
     sess._close_zero()
@@ -937,7 +988,7 @@ async def ticker(sess: StreamSession) -> None:
 
 @app.websocket("/ws/stream")
 async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_sim: float = 0.0, mode: str = "",
-                    reload: int = 0, langs: str = "ko,en"):
+                    reload: int = 0, langs: str = "ko,en", engine: str = "", glossary_on: int = 0):
     await ws.accept()
     sess = SESSIONS.get(resume) if resume else None
     if resume and sess is None:
@@ -955,14 +1006,18 @@ async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_
             await ws.send_json({"type": "error", "message": "번역할 언어 쌍이 올바르지 않아요."})
             await ws.close()
             return
+        # 번역 녹음의 받아쓰기 엔진. engine=apple|whisper로 이번 녹음만 정할 수 있다 (시험용)
+        eng = "whisper"
+        if pair:
+            eng = engine if engine in ("apple", "whisper") else (await asyncio.to_thread(stt_status, pair))["engine"]
         sess = StreamSession(rec_id, RECORDINGS_DIR / f"{rec_id}.pcm", WORKER_URL, num_speakers, spk_sim,
                              glossary=glossary(), terms=GLOSSARY.load()["terms"], record_only=record_only,
-                             translate=pair)
+                             translate=pair, engine=eng, tr_glossary=bool(glossary_on))
         SESSIONS[rec_id] = sess
         upsert_meta({"id": rec_id, "created_at": utc_now(), "status": "recording",
                      "live": not record_only, "record_only": record_only or None,
                      "num_speakers": num_speakers or None,
-                     **({"mode": "translate", "langs": pair} if pair else {})})
+                     **({"mode": "translate", "langs": pair, "stt_engine": eng} if pair else {})})
         asyncio.create_task(ticker(sess))
         if sess.translator is not None:
             asyncio.create_task(sess.translator.warmup())

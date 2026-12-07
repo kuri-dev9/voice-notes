@@ -33,6 +33,8 @@ services:
       - OLLAMA_KEEP_ALIVE=${OLLAMA_KEEP_ALIVE:-2m}
       # 실시간 번역 탭: ollama(기본, 워커 /llm을 거쳐 GPU 큐에서 받아쓰기 다음 차례로) | off
       - TRANSLATE_BACKEND=${TRANSLATE_BACKEND:-ollama}
+      # 실시간 번역 탭의 받아쓰기: auto(기본: Mac에 Apple 받아쓰기 도우미와 언어팩이 있으면 apple, 아니면 whisper) | apple | whisper
+      - STT_ENGINE=${STT_ENGINE:-auto}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - ANTHROPIC_MODEL=${ANTHROPIC_MODEL:-claude-sonnet-5}
     extra_hosts:
