@@ -8,7 +8,7 @@
 - 종료 → 실시간 최종(final) / 종료 → 정밀 처리 완료(done) 시간
 - 실시간 결과와 정밀 결과 각각의 CER, 화자 정확도, 화자 수
 
-사용법: python stream_sim.py <wav> <정답 json> [속도배수=1.0] [--disconnect 초] [--out 결과.json]
+사용법: python stream_sim.py <wav> <정답 json> [속도배수=1.0] [--disconnect 초] [--speakers 녹음전인원] [--out 결과.json]
 """
 import asyncio
 import json
@@ -41,6 +41,7 @@ def opt(name, default=None, cast=str):
 disconnect_at = opt("--disconnect", None, float)
 out_path = opt("--out", None)
 spk_sim = opt("--spk-sim", None, float)
+speakers = opt("--speakers", 0, int)  # 녹음 전에 고른 화자 수 (0이면 자동)
 wav, ref_path = Path(argv[0]), Path(argv[1])
 speed = float(argv[2]) if len(argv) > 2 else 1.0
 turns = json.loads(ref_path.read_text(encoding="utf-8"))
@@ -116,7 +117,8 @@ async def main():
 
     # --- 1차 연결: 전송
     url = f"ws://{WEB}/ws/stream"
-    ws = await websockets.connect(url + (f"?spk_sim={spk_sim}" if spk_sim else ""), max_size=None)
+    q = "&".join(x for x in (f"spk_sim={spk_sim}" if spk_sim else "", f"num_speakers={speakers}" if speakers else "") if x)
+    ws = await websockets.connect(url + (f"?{q}" if q else ""), max_size=None)
     rx = asyncio.create_task(receiver(ws))
     t0 = time.perf_counter()
     dropped = False

@@ -303,7 +303,7 @@ def _run(audio: np.ndarray, language: str, initial_prompt: str, word_timestamps:
 
 @app.get("/health")
 def health():
-    return {"ok": ready, "model": MODEL, "diarization": "ecapa", "device": dz.device()}
+    return {"ok": ready, "model": MODEL, "diarization": dz.MODEL, "device": dz.device()}
 
 
 @app.post("/transcribe")
@@ -352,7 +352,7 @@ def cluster(req: ClusterRequest):
         return {"labels": []}
     embs = np.asarray(req.embeddings, dtype=np.float32)
     embs /= np.linalg.norm(embs, axis=1, keepdims=True)
-    labels = dz._cluster(embs, req.num_speakers, req.threshold or dz.THRESHOLD)
+    labels = dz.cluster_utterances(embs, req.num_speakers, req.threshold or dz.THRESHOLD)
     return {"labels": [int(x) for x in labels]}
 
 

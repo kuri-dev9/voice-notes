@@ -82,7 +82,7 @@ PC와 폰 브라우저 양쪽에서 쓸 수 있도록 반응형으로 만들어�
    ▼
 [macOS 직접 실행] 추론 워커 (worker/)    ── 상태 없음: 오디오를 받아 결과만 돌려줌
    ├─ mlx-whisper large-v3-turbo  ── 전사 (Apple GPU / Metal)
-   ├─ SpeechBrain ECAPA + 군집화   ── 화자 분리 (Apple GPU / MPS), 목소리 묶음 다시 묶기(/regroup, CPU)
+   ├─ CAM++(sherpa-onnx) + 군집화 ── 화자 분리 (CPU), 목소리 묶음 다시 묶기(/regroup, CPU)
    └─ Zipformer (sherpa-onnx)      ── hybrid 방식의 임시 글자 (CPU, 세션별 상태가 있는 유일한 부분)
    │
    ▼
@@ -139,8 +139,8 @@ cp .env.example .env
   고치지 못합니다.
 - 녹음 전에 화자 수를 고르면(업로드 시 `num_speakers`) 처음부터 그 수에 맞춰 합칩니다. 결과는 녹음 후에
   같은 수를 고른 것과 같습니다.
-- 전반적으로 너무 잘게 나누면 `.env`의 `WORKER_SPK_THRESHOLD`를 올리고(예: 0.7), 다른 사람을 한 명으로
-  합치면 내립니다(예: 0.55). 변경 후 `./vn.sh worker restart`.
+- 전반적으로 너무 잘게 나누면 `.env`의 `WORKER_SPK_THRESHOLD`를 올리고(예: 0.65), 다른 사람을 한 명으로
+  합치면 내립니다(예: 0.45). 변경 후 `./vn.sh worker restart`.
 - 스피커로 튼 소리를 마이크로 받으면(스피커폰 등) 잡음 때문에 화자가 많이 갈라지고 받아쓰기도 나빠집니다.
   `bench/results/acoustic/README.md`의 흉내 시험 참고.
 
@@ -157,7 +157,8 @@ cp .env.example .env
 | `ANTHROPIC_MODEL` | 요약에 쓸 모델명 | `claude-sonnet-5` |
 | `WORKER_PORT` | 추론 워커 포트 (127.0.0.1 전용) | `8096` |
 | `WORKER_WHISPER_MODEL` | 전사 모델 (mlx-community 변환본) | `mlx-community/whisper-large-v3-turbo` |
-| `WORKER_SPK_THRESHOLD` | 정밀 처리 화자 군집 기준값 (코사인 거리, 클수록 화자를 적게 봄) | `0.62` |
+| `WORKER_SPK_MODEL` | 화자 임베딩 모델 `campp`(CAM++, 첫 실행 때 `data/worker/models/spk/`에 받음) / `ecapa` | `campp` |
+| `WORKER_SPK_THRESHOLD` | 정밀 처리 화자 군집 기준값 (코사인 거리, 클수록 화자를 적게 봄) | `0.54` (ecapa는 `0.62`) |
 | `STREAM_TICK_SEC` | 실시간(rolling) 받아쓰기 간격(초). 늘리면 GPU를 덜 쓰고 확정이 늦어짐 | `2.0` |
 | `STREAM_MODE` | 실시간 받아쓰기 방식 `rolling` / `utterance` / `hybrid` (뒤의 둘은 시제품) | `rolling` |
 | `STREAM_SEG_MAX_SEC` | utterance/hybrid에서 이보다 긴 발화는 짧은 쉼에서 먼저 잘라 확정(초) | `4.0` |
@@ -235,7 +236,7 @@ voice-notes/
 │   └── requirements.txt
 ├── worker/                    # [macOS 직접 실행] 추론 워커
 │   ├── app.py                 # /transcribe, /regroup, /cluster, /embed, /partial, /vad, /progress/{job}, /health
-│   ├── diarize.py             # 화자 분리 (ECAPA 임베딩 + 군집화, 단어 단위 화자 매칭)
+│   ├── diarize.py             # 화자 분리 (CAM++/ECAPA 임베딩 + 군집화, 단어 단위 화자 매칭)
 │   ├── hallucination.py       # 무음에서 지어낸 조각 거르기 (Silero VAD)
 │   └── requirements.txt
 ├── bench/scripts/             # 정확도/속도/자원 측정 스크립트

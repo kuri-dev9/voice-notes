@@ -1,9 +1,15 @@
-"""화자 분리: 말소리 구간을 짧은 창으로 잘라 화자 임베딩(ECAPA)을 뽑고 군집화한 뒤, 단어마다 화자를 붙인다.
+"""화자 분리: 말소리 구간을 짧은 창으로 잘라 화자 임베딩을 뽑고 군집화한 뒤, 단어마다 화자를 붙인다.
+
+화자 특징 모델은 3D-Speaker CAM++(sherpa-onnx, CPU)가 기본이다 (WORKER_SPK_MODEL=ecapa면 예전 SpeechBrain ECAPA).
+정답 화자가 있는 합성 대화 5개 × 깨끗한/잡음/사무실 흉내에서 ECAPA보다 화자 정확도가 높았다
+(자동 81→84%, 인원 지정 83→88%, 사무실 흉내 66→76%). 비교: bench/scripts/diar_compare.py
 
 pyannote(약관 동의 + HF 토큰 필요) 없이 동작한다. 단어 단위로 붙이기 때문에
 Whisper 구간 하나 안에서 화자가 바뀌어도 나눠서 표시할 수 있다.
 """
 import os
+import urllib.request
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -13,10 +19,16 @@ SR = 16000
 WIN = 2.0    # 임베딩 창 길이(초). 1.5초는 화자 구분 경계값 근처에서 결과가 흔들려서 늘렸다
 HOP = 1.0    # 창 간격(초)
 MIN_WIN = 1.0  # 이보다 짧은 말소리 구간은 앞뒤를 넓혀서 임베딩한다
-# 군집을 합치는 코사인 거리 기준. 클수록 화자를 적게(합쳐서) 본다. 0.6~0.65에서 결과가 안정적이었다.
-THRESHOLD = float(os.environ.get("WORKER_SPK_THRESHOLD", "0.62"))
+MODEL = os.environ.get("WORKER_SPK_MODEL", "campp")
+CAMPP_URL = ("https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/"
+             "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx")
+CAMPP_PATH = Path(__file__).resolve().parent.parent / "data" / "worker" / "models" / "spk" / CAMPP_URL.rsplit("/", 1)[1]
+# 군집을 합치는 코사인 거리 기준. 클수록 화자를 적게(합쳐서) 본다. 모델마다 거리 분포가 달라 따로 잡았다
+# (ECAPA 0.6~0.65에서 안정, CAM++는 0.30~0.90을 훑어 0.54가 가장 좋았다)
+THRESHOLD = float(os.environ.get("WORKER_SPK_THRESHOLD", "0.54" if MODEL == "campp" else "0.62"))
 
 _encoder = None
+_campp = None
 
 
 def device() -> str:
@@ -24,7 +36,15 @@ def device() -> str:
 
 
 def load_encoder(savedir: str):
-    global _encoder
+    global _encoder, _campp
+    if MODEL == "campp":
+        import sherpa_onnx
+        if not CAMPP_PATH.exists():
+            CAMPP_PATH.parent.mkdir(parents=True, exist_ok=True)
+            urllib.request.urlretrieve(CAMPP_URL, CAMPP_PATH)
+        _campp = sherpa_onnx.SpeakerEmbeddingExtractor(
+            sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=str(CAMPP_PATH), num_threads=4))
+        return
     from speechbrain.inference.speaker import EncoderClassifier
 
     _encoder = EncoderClassifier.from_hparams(
@@ -57,8 +77,18 @@ def _windows(regions, total: float) -> list[tuple[float, float]]:
     return wins
 
 
+def _campp_embed(clip: np.ndarray) -> np.ndarray:
+    st = _campp.create_stream()
+    st.accept_waveform(SR, np.ascontiguousarray(clip, dtype=np.float32))
+    st.input_finished()
+    return np.asarray(_campp.compute(st), dtype=np.float32)
+
+
 @torch.inference_mode()
 def _embed(audio: np.ndarray, wins) -> np.ndarray:
+    if _campp is not None:
+        embs = np.stack([_campp_embed(audio[int(s * SR):int(e * SR)]) for s, e in wins])
+        return embs / np.linalg.norm(embs, axis=1, keepdims=True)
     dev = device()
     embs = []
     for s, e in wins:
@@ -73,6 +103,9 @@ def embed_one(audio: np.ndarray) -> np.ndarray:
     """발화 하나 전체의 임베딩. 너무 짧으면 MIN_WIN까지 0으로 채운다."""
     if len(audio) < int(MIN_WIN * SR):
         audio = np.pad(audio, (0, int(MIN_WIN * SR) - len(audio)))
+    if _campp is not None:
+        e = _campp_embed(audio)
+        return e / np.linalg.norm(e)
     clip = torch.from_numpy(audio.astype(np.float32)).unsqueeze(0).to(device())
     e = _encoder.encode_batch(clip).squeeze().float().cpu().numpy()
     return e / np.linalg.norm(e)
@@ -130,6 +163,34 @@ def _voice_stats(embs: np.ndarray, voices: np.ndarray) -> tuple[np.ndarray, np.n
 def _cluster(embs: np.ndarray, num_speakers: int, threshold: float) -> np.ndarray:
     voices = _voices(embs, threshold)
     return merge_voices(*_voice_stats(embs, voices), num_speakers)[voices]
+
+
+def _merge_small(embs: np.ndarray, labels: np.ndarray, min_size: int) -> np.ndarray:
+    """가장 작은 묶음부터 하나씩 가장 가까운 묶음에 합친다. _voices처럼 자투리를 한꺼번에 큰 묶음에 붙이면,
+    사무실처럼 멀리서 들린 소리에서 다른 사람들의 작은 묶음이 모두 첫 화자에게 몰려 1명이 됐다"""
+    labels = np.unique(labels, return_inverse=True)[1]
+    while True:
+        ids, cnt = np.unique(labels, return_counts=True)
+        if len(ids) <= 1 or cnt.min() >= min_size:
+            return np.unique(labels, return_inverse=True)[1]
+        small = ids[np.argmin(cnt)]
+        others = ids[ids != small]
+        cent = _centroids(embs, labels, others)
+        c = embs[labels == small].mean(axis=0)
+        labels[labels == small] = others[int(np.argmax(cent @ (c / np.linalg.norm(c))))]
+
+
+def cluster_utterances(embs: np.ndarray, num_speakers: int, threshold: float) -> np.ndarray:
+    """실시간 화자 다시 묶기(발화마다 임베딩 하나). 녹음 전에 인원을 골랐으면 그 수로 묶고, 아니면 거리 기준으로 묶은 뒤
+    발화가 12개 이상 쌓였을 때 3% 미만(최소 2개) 묶음을 차례로 가까운 묶음에 합친다.
+    예전(_cluster)은 인원을 상한으로만 쓰고 자투리를 한꺼번에 흡수해서, 사무실 녹음에서 중간부터 끝까지 1명이 됐다"""
+    if len(embs) < 2:
+        return np.zeros(len(embs), dtype=int)
+    if num_speakers and len(embs) >= num_speakers:
+        return AgglomerativeClustering(n_clusters=num_speakers, metric="cosine", linkage="average").fit_predict(embs)
+    labels = AgglomerativeClustering(n_clusters=None, distance_threshold=threshold, metric="cosine",
+                                     linkage="average").fit_predict(embs)
+    return _merge_small(embs, labels, max(2, int(0.03 * len(embs))) if len(embs) >= 12 else 1)
 
 
 def _smooth(labels: list[int], words: list[dict]) -> list[int]:
