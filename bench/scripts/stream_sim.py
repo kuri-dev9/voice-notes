@@ -11,7 +11,10 @@
 - --translate ko,en: 실시간 번역 녹음으로 보낸다. 말 끝 → 번역 표시 지연, 줄 언어 정확도, 언어별 오류율도 잰다
   (정답 json 차례에 lang이 있어야 한다. bench/scripts/make_mixed.py)
 
-사용법: python stream_sim.py <wav> <정답 json> [속도배수=1.0] [--disconnect 초] [--speakers 녹음전인원] [--translate ko,en] [--out 결과.json]
+- 말 끝 → 확정: 정답 차례마다, 그 차례의 마지막 6글자가 확정된 줄(임시 글자 말고)에 처음 나타나기까지
+
+사용법: python stream_sim.py <wav> <정답 json> [속도배수=1.0] [--disconnect 초] [--speakers 녹음전인원] [--translate ko,en]
+                             [--engine apple|whisper] [--out 결과.json]
 """
 import asyncio
 import json
@@ -46,6 +49,7 @@ out_path = opt("--out", None)
 spk_sim = opt("--spk-sim", None, float)
 speakers = opt("--speakers", 0, int)  # 녹음 전에 고른 화자 수 (0이면 자동)
 translate = opt("--translate", None)  # 실시간 번역 녹음 언어 쌍 (예: ko,en)
+engine = opt("--engine", None)        # 번역 녹음의 받아쓰기 엔진 (apple|whisper, 없으면 서버가 고름)
 wav, ref_path = Path(argv[0]), Path(argv[1])
 speed = float(argv[2]) if len(argv) > 2 else 1.0
 turns = json.loads(ref_path.read_text(encoding="utf-8"))
@@ -122,6 +126,7 @@ async def main():
     any_seen: dict[float, int] = {}  # 줄 시작 → 초벌이든 확정이든 보인 번역 글자 수
     any_lag: list[float] = []        # 말 끝 → 번역(초벌 포함)이 처음 보이거나 늘어날 때
     draft_live: list[float] = []     # 정답 차례 시작 → 말하는 중 초벌 번역이 처음 보이기까지
+    committed_seen: dict[int, float] = {}  # 정답 차례 → 마지막 6글자가 확정 줄에 처음 보인 때 - 차례 끝
 
     def audio_clock():  # 지금까지 흘러간 오디오 시각(초)
         return (time.perf_counter() - t0) * speed
@@ -161,6 +166,10 @@ async def main():
                 if len(visible) > state.get("visible_len", 0):
                     growth.append(now)
                 state["visible_len"] = max(state.get("visible_len", 0), len(visible))
+                done_text = norm(" ".join(l["text"] for l in lines))
+                for i, t in enumerate(turns):
+                    if i not in committed_seen and t["end"] <= now + 1 and norm(t["text"])[-6:] in done_text:
+                        committed_seen[i] = now - t["end"]
                 # 정답 차례마다, 그 차례의 마지막 6글자가 화면(확정+임시)에 처음 나타난 시각
                 for i, t in enumerate(turns):
                     if i not in first_seen and t["end"] <= now and norm(t["text"])[-6:] in visible:
@@ -172,7 +181,8 @@ async def main():
     # --- 1차 연결: 전송
     url = f"ws://{WEB}/ws/stream"
     q = "&".join(x for x in (f"spk_sim={spk_sim}" if spk_sim else "", f"num_speakers={speakers}" if speakers else "",
-                             f"mode=translate&langs={translate}" if translate else "") if x)
+                             f"mode=translate&langs={translate}" if translate else "",
+                             f"engine={engine}" if engine else "") if x)
     ws = await websockets.connect(url + (f"?{q}" if q else ""), max_size=None)
     rx = asyncio.create_task(receiver(ws))
     t0 = time.perf_counter()
@@ -224,6 +234,8 @@ async def main():
             "처음_보이기까지_p90": q(list(first_seen.values()), 90),
             "보인_차례수": f"{len(first_seen)}/{len(turns)}",
             "말시작_화면변화_중앙값": q(respond, 50), "말시작_화면변화_p90": q(respond, 90),
+            "말끝_확정_중앙값": q(list(committed_seen.values()), 50), "말끝_확정_p90": q(list(committed_seen.values()), 90),
+            "확정_보인_차례수": f"{len(committed_seen)}/{len(turns)}",
         },
         "종료후_실시간결과_sec": round(final_sec, 2), "종료후_정밀결과_sec": round(done_sec, 2),
         "live": {"cer": round(cer(" ".join(l["text"] for l in live["lines"])), 4),
