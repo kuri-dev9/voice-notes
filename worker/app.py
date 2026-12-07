@@ -80,8 +80,26 @@ def _warmup() -> None:
 @app.on_event("startup")
 def startup() -> None:
     global ready
+    # 예전 워커가 남긴 Apple 받아쓰기 도우미를 끄고, 버려진 세션을 30초마다 정리한다
+    if apple_live.kill_strays():
+        print("[worker] 남아 있던 Apple 받아쓰기 도우미를 껐어요")
+
+    def reaper():
+        while True:
+            time.sleep(30)
+            try:
+                if n := apple_live.reap_idle():
+                    print(f"[worker] 버려진 Apple 받아쓰기 세션 {n}개를 닫았어요")
+            except Exception as e:
+                print(f"[worker] 세션 정리 실패: {e}")
+    threading.Thread(target=reaper, name="apple-reaper", daemon=True).start()
     gpu.submit(_warmup).result()
     ready = True
+
+
+@app.on_event("shutdown")
+def shutdown() -> None:
+    apple_live.close_all()
 
 
 def load_audio(data: bytes, suffix: str) -> np.ndarray:

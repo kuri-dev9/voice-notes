@@ -94,6 +94,14 @@ struct AppleSTTStream {
         }
         try await analyzer.start(inputSequence: stream)
         emit(["ready": true])
+        // 워커가 갑자기 죽어 이 프로세스가 고아가 되면(부모가 launchd로 바뀜) 스스로 끝낸다 (도우미가 남아 쌓였다)
+        let parent = getppid()
+        Task.detached {
+            while true {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                if getppid() != parent { exit(0) }
+            }
+        }
 
         let stdin = FileHandle.standardInput
         var buf = Data()

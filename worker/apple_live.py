@@ -24,7 +24,9 @@ LOCALES = {"ko": "ko-KR", "en": "en-US", "ja": "ja-JP", "zh": "zh-CN", "es": "es
 CELL = 0.1         # 언어 표를 매기는 칸 (초)
 SMOOTH = 10        # 앞뒤 이만큼 칸의 다수결로 다듬는다 (1초)
 WAIT_OTHER = 1.0   # 한 언어가 확정한 뒤 다른 언어의 확정을 기다리는 최대 시간 (초, 벽시계)
-IDLE_CLOSE = 600   # 이만큼 아무 요청이 없으면 세션을 닫는다 (서버가 죽은 경우)
+# 이만큼 아무 요청이 없으면 세션을 닫는다. 서버는 녹음 중(연결이 끊겨 기다리는 동안도) 0.25초마다 소리를 넘기므로,
+# 이만큼 조용하면 서버가 마무리를 못 하고 죽었거나 시험 도구가 세션을 버린 것이다
+IDLE_CLOSE = 60
 # 진단용: 1이면 세션마다 도우미 출력을 data/worker/apple_live/<sid>.json에 남긴다 (apple_eval.py 원본과 같은 모양이라
 # bench/scripts/apple_live_replay.py로 다시 돌려 볼 수 있다)
 DUMP = os.environ.get("WORKER_APPLE_DUMP", "0") == "1"
@@ -271,13 +273,34 @@ SESSIONS: dict[str, LiveSession] = {}
 _LOCK = threading.Lock()
 
 
+def reap_idle() -> int:
+    """오래 안 쓴 세션을 닫는다 (워커가 30초마다 부른다). 닫은 수"""
+    with _LOCK:
+        idle = [SESSIONS.pop(k) for k, s in list(SESSIONS.items()) if time.monotonic() - s.touched > IDLE_CLOSE]
+    for s in idle:
+        s.close(wait=0)
+    return len(idle)
+
+
+def close_all() -> None:
+    """워커가 꺼질 때: 모든 도우미를 닫는다"""
+    with _LOCK:
+        alls = list(SESSIONS.values())
+        SESSIONS.clear()
+    for s in alls:
+        s.close(wait=0)
+
+
+def kill_strays() -> int:
+    """워커가 켜질 때: 예전 워커가 남긴 도우미를 끈다 (이 워커가 띄운 것은 아직 없다). 끈 수"""
+    r = subprocess.run(["pkill", "-f", str(BIN)], capture_output=True)
+    return 0 if r.returncode else 1
+
+
 def open_session(sid: str, langs: list[str]) -> LiveSession:
+    reap_idle()
     with _LOCK:
         old = SESSIONS.pop(sid, None)
-        # 오래 안 쓴 세션 정리 (서버가 마무리를 못 하고 죽은 경우)
-        for k, s in list(SESSIONS.items()):
-            if time.monotonic() - s.touched > IDLE_CLOSE:
-                SESSIONS.pop(k).close(wait=0)
     if old:
         old.close(wait=0)
     s = LiveSession(langs, sid)
