@@ -24,12 +24,18 @@ WORKER_LOG="$WORKER_DIR/worker.log"
 WORKER_PID_FILE="$WORKER_DIR/worker.pid"
 WORKER_VENV=worker/.venv
 
+# 주소가 나오면 출력한다. cloudflared가 먼저 죽으면(429 등) 기다리지 않고 빈 값으로 끝낸다.
 wait_for_url() {
+  local pid
+  pid=$(cat "$TUNNEL_PID_FILE" 2>/dev/null || true)
   for i in $(seq 1 30); do
     url=$(grep -o 'https://[a-zA-Z0-9.-]*\.trycloudflare\.com' "$TUNNEL_LOG" 2>/dev/null | head -1)
     if [ -n "$url" ]; then
       echo "$url"
       return 0
+    fi
+    if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
+      break
     fi
     sleep 1
   done
@@ -142,7 +148,13 @@ start_tunnel() {
   local url
   url=$(wait_for_url)
   if [ -z "$url" ]; then
-    echo "터널 URL을 못 받았어요. 로그 확인: $TUNNEL_LOG" >&2
+    stop_tunnel
+    if grep -q 'status 429' "$TUNNEL_LOG" 2>/dev/null; then
+      echo "터널을 못 띄웠어요: Cloudflare가 임시 터널 만들기를 잠시 막았어요(429, 짧은 시간에 여러 번 만든 경우)." >&2
+      echo "  감시가 켜져 있으면 1분 뒤부터 간격을 늘려 가며 다시 시도해요. 보통 10분쯤 지나면 풀려요." >&2
+    else
+      echo "터널 URL을 못 받았어요. 로그 확인: $TUNNEL_LOG" >&2
+    fi
     return 1
   fi
   echo "--- 접속 URL (PC/폰 공용, HTTPS) ---"
@@ -180,7 +192,7 @@ ensure_tunnel() {
 # restart/rebuild 뒤 접속 주소를 보여 준다. --local이면 터널은 건드리지 않는다.
 after_restart() {
   if [ "${1:-}" != "--local" ]; then
-    ensure_tunnel >/dev/null
+    ensure_tunnel >/dev/null || true
     start_watch >/dev/null
   fi
   show_access
@@ -217,6 +229,12 @@ show_access() {
     else
       echo "터널:  ${url:-주소 없음} (응답 없음, pid $(cat "$TUNNEL_PID_FILE"), 켜진 지 ${since:-?})"
       echo "       감시가 켜져 있으면 곧 새로 띄워요. 바로 하려면 ./vn.sh tunnel restart"
+    fi
+  elif watch_running; then
+    if grep -q 'status 429' "$TUNNEL_LOG" 2>/dev/null; then
+      echo "터널:  아직 못 띄움 (Cloudflare가 잠시 막음, 429). 감시가 간격을 늘려 가며 다시 시도 중"
+    else
+      echo "터널:  아직 못 띄움. 감시가 다시 시도 중 (로그: $TUNNEL_LOG)"
     fi
   else
     echo "터널:  꺼짐 (켜려면 ./vn.sh tunnel start)"
@@ -306,7 +324,7 @@ case "${1:-}" in
       echo "[3/3] 터널 생략 (--local)"
     else
       echo "[3/3] cloudflared 터널 확인..."
-      ensure_tunnel >/dev/null
+      ensure_tunnel >/dev/null || true
       start_watch >/dev/null
     fi
     show_access
@@ -358,12 +376,12 @@ case "${1:-}" in
     ;;
   tunnel)
     case "${2:-start}" in
-      start) ensure_tunnel >/dev/null; start_watch >/dev/null; show_access ;;
+      start) ensure_tunnel >/dev/null || true; start_watch >/dev/null; show_access ;;
       stop) stop_watch; stop_tunnel; echo "터널 감시와 터널을 껐어요 (웹·워커는 그대로)" ;;
       restart)
         stop_tunnel
         echo "터널을 새로 띄워요 (주소가 바뀌어요)..."
-        start_tunnel >/dev/null
+        start_tunnel >/dev/null || true
         start_watch >/dev/null
         show_access
         ;;
