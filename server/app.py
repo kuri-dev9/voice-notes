@@ -1042,16 +1042,19 @@ TRANSLATE_LANGS = {"ko", "en"}  # 실시간 번역 탭에서 고를 수 있는 �
 RECORD_RESUME_SEC = int(os.environ.get("STREAM_RECORD_RESUME_SEC", "600"))
 
 
-# 실시간 번역 녹음의 받아쓰기 엔진: auto(기본) | apple | whisper.
+# 실시간 받아쓰기 엔진: auto(기본) | apple | whisper.
 # auto: 워커에 Apple 받아쓰기 도우미가 있고 고른 언어의 언어팩이 모두 설치돼 있으면 apple (macOS 26 이상 Mac),
-# 아니면 whisper. 일반 녹음 탭은 언제나 whisper다
+# 아니면 whisper. STT_ENGINE은 실시간 번역 탭, NOTES_STT_ENGINE은 녹음·요약 탭(한국어 ko-KR 하나)이다.
+# 녹음·요약 탭은 Apple로 바꿔도 녹음 뒤 정밀 처리(whisper)·화자 분리·요약은 그대로다
 STT_ENGINE = os.environ.get("STT_ENGINE", "auto").lower()
+NOTES_STT_ENGINE = os.environ.get("NOTES_STT_ENGINE", "auto").lower()
 
 
-def stt_status(pair: list[str]) -> dict:
+def stt_status(pair: list[str], notes: bool = False) -> dict:
     """{"engine": 쓸 엔진, "reason": whisper인 까닭, "missing": 언어팩이 없는 언어, "installable": 받을 수 있는 언어}"""
-    if STT_ENGINE == "whisper":
-        return {"engine": "whisper", "reason": "설정(STT_ENGINE=whisper)", "missing": [], "installable": []}
+    if (NOTES_STT_ENGINE if notes else STT_ENGINE) == "whisper":
+        name = "NOTES_STT_ENGINE" if notes else "STT_ENGINE"
+        return {"engine": "whisper", "reason": f"설정({name}=whisper)", "missing": [], "installable": []}
     try:
         info = requests.get(f"{WORKER_URL}/live/locales", timeout=20).json()
     except (requests.RequestException, ValueError):
@@ -1073,7 +1076,10 @@ def stt_status(pair: list[str]) -> dict:
 
 
 @app.get("/api/stt/status")
-def get_stt_status(langs: str = "ko,en"):
+def get_stt_status(langs: str = "ko,en", notes: int = 0):
+    """notes=1: 녹음·요약 탭 (한국어 하나, NOTES_STT_ENGINE)"""
+    if notes:
+        return {"setting": NOTES_STT_ENGINE, **stt_status(["ko"], notes=True)}
     pair = [x for x in langs.split(",") if x in TRANSLATE_LANGS][:2]
     return {"setting": STT_ENGINE, **stt_status(pair)}
 
@@ -1133,6 +1139,10 @@ async def finalize_stream(sess: StreamSession) -> None:
                              "recluster_sec": round(sess.stats["recluster_sec"], 2),
                              "recluster_max_sec": round(sess.stats["recluster_max_sec"], 3),
                              "speakers": len({ln["speaker"] for ln in sess.lines})})
+    if not getattr(sess, "post", True):
+        entry.update(status="error", error="시험 녹음: 정밀 처리를 하지 않았어요 (post=0)")
+        upsert_meta(entry)
+        return
     upsert_meta(entry)
     asyncio.get_running_loop().run_in_executor(None, process_recording, sess.id, wav)
 
@@ -1211,7 +1221,8 @@ async def ticker(sess: StreamSession) -> None:
 
 @app.websocket("/ws/stream")
 async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_sim: float = 0.0, mode: str = "",
-                    reload: int = 0, langs: str = "ko,en", engine: str = "", glossary_on: int = 0, refine: int = -1):
+                    reload: int = 0, langs: str = "ko,en", engine: str = "", glossary_on: int = 0, refine: int = -1,
+                    post: int = 1):
     await ws.accept()
     sess = SESSIONS.get(resume) if resume else None
     if resume and sess is None:
@@ -1229,19 +1240,26 @@ async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_
             await ws.send_json({"type": "error", "message": "번역할 언어 쌍이 올바르지 않아요."})
             await ws.close()
             return
-        # 번역 녹음의 받아쓰기 엔진. engine=apple|whisper, refine=0|1(혼합 방식)로 이번 녹음만 정할 수 있다 (시험용)
+        # 받아쓰기 엔진. engine=apple|whisper, refine=0|1(혼합 방식)로 이번 녹음만 정할 수 있다 (시험용)
         eng = "whisper"
-        if pair:
-            eng = engine if engine in ("apple", "whisper") else (await asyncio.to_thread(stt_status, pair))["engine"]
+        if engine in ("apple", "whisper"):
+            eng = engine
+        elif pair:
+            eng = (await asyncio.to_thread(stt_status, pair))["engine"]
+        elif not record_only:
+            eng = (await asyncio.to_thread(stt_status, ["ko"], True))["engine"]
         sess = StreamSession(rec_id, RECORDINGS_DIR / f"{rec_id}.pcm", WORKER_URL, num_speakers, spk_sim,
                              glossary=glossary(), terms=GLOSSARY.load()["terms"], record_only=record_only,
                              translate=pair, engine=eng, tr_glossary=bool(glossary_on),
                              refine=None if refine < 0 else bool(refine))
+        # post=0: 시험용. 녹음을 멈춘 뒤 정밀 처리·요약을 하지 않는다 (실시간 결과만 재고 바로 지울 때 whisper·gemma가 안 돌게)
+        sess.post = bool(post)
         SESSIONS[rec_id] = sess
         upsert_meta({"id": rec_id, "created_at": utc_now(), "status": "recording",
                      "live": not record_only, "record_only": record_only or None,
                      "num_speakers": num_speakers or None,
-                     **({"mode": "translate", "langs": pair, "stt_engine": eng} if pair else {})})
+                     **({"stt_engine": eng} if not record_only else {}),
+                     **({"mode": "translate", "langs": pair} if pair else {})})
         asyncio.create_task(ticker(sess))
         if sess.translator is not None:
             asyncio.create_task(sess.translator.warmup())

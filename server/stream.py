@@ -107,7 +107,9 @@ FRAG_MIN_CONF = 0.5
 TRANSLATE_TICK_SEC = float(os.environ.get("STREAM_TRANSLATE_TICK_SEC", "2.0"))
 SCRIPT_SPLIT_GAP = 0.25  # 번역 녹음: 이만큼 쉬고 글자(한글/라틴)가 바뀌면 발화를 나눈다
 TR_FINISH_WAIT = 30.0  # 녹음을 멈출 때 남은 번역을 기다리는 최대 시간(초)
-# 번역 녹음의 받아쓰기 엔진: apple(워커의 Apple SpeechAnalyzer, Neural Engine) | whisper(rolling, GPU). 고르는 건 app.py.
+# 받아쓰기 엔진: apple(워커의 Apple SpeechAnalyzer, Neural Engine) | whisper(rolling, GPU). 고르는 건 app.py.
+# 일반 녹음(녹음·요약 탭)도 apple을 쓸 수 있다: 한국어(ko-KR) 하나만 돌리고, 다시 받아쓰기(혼합 방식)는 하지 않는다
+# (녹음 뒤 정밀 처리가 whisper로 다시 받아쓰므로). 화자 판별(임베딩)과 말 끝 감지는 번역 녹음과 같다.
 # Apple은 언어마다 받아쓰기를 하나씩 동시에 돌려 신뢰도로 고르고(워커 apple_live), 서버는 소리를 넘기고 말 끝을 알려 준다.
 # 한·영 31차례 시험에서 말 끝 → 확정 1.4초(Whisper rolling 4.0초), 영어 WER 15%(76%), 줄 언어 100%였다 (bench/results/stt)
 # 말소리 뒤 이만큼 조용하면 그 앞까지 확정시킨다. 0.8로 늘리면 실제 대화 CER은 7.0 → 5.9%로 좋아졌지만(문장 중간 쉼에서
@@ -208,8 +210,10 @@ class StreamSession:
                  translate: list[str] | None = None, engine: str = "whisper", tr_glossary: bool = True,
                  refine: bool | None = None):
         self.glossary = glossary
-        # 받아쓰기 엔진 (번역 녹음만 apple을 쓸 수 있다). apple이 실패하면 녹음 중에 whisper로 바꾸고 engine_note에 까닭을 남긴다
-        self.engine = engine if translate else "whisper"
+        # 받아쓰기 엔진. apple이 실패하면 녹음 중에 whisper(rolling)로 바꾸고 engine_note에 까닭을 남긴다.
+        # 저전력(녹음만)은 받아쓰기를 하지 않으니 언제나 whisper로 둔다 (정밀 처리만)
+        self.engine = "whisper" if record_only else engine
+        self.apple_langs = translate or ["ko"]  # Apple 받아쓰기에 띄울 언어: 일반 녹음은 한국어 하나
         self.engine_note: str | None = None
         self.apple_open = False
         self.apple_done = False            # 녹음 끝에 세션을 닫았다 (그 뒤 늦게 도는 틱이 세션을 다시 열지 않게)
@@ -1224,7 +1228,10 @@ class StreamSession:
         print(f"[voice-notes] {self.id} Apple 받아쓰기 → Whisper로 바꿈: {reason}")
         self.engine, self.engine_note = "whisper", reason
         self.stats["engine_fallback"] = reason
-        self.tick_sec = TRANSLATE_TICK_SEC
+        self.tick_sec = TRANSLATE_TICK_SEC if self.langs else TICK_SEC
+        if not self.langs:
+            # 일반 녹음: Apple로 도는 동안 utterance/hybrid의 VAD 상태를 쌓지 않았으니, 남은 부분은 rolling으로 받아쓴다
+            self.mode = "rolling"
         self.last_tick_total = self.total
         self.tentative = ""
         if self.apple_open:
@@ -1261,7 +1268,7 @@ class StreamSession:
             return False
         if not self.apple_open:
             try:
-                r = await self.http.post(f"{self.worker_url}/live/open", data={"sid": self.id, "langs": ",".join(self.langs)},
+                r = await self.http.post(f"{self.worker_url}/live/open", data={"sid": self.id, "langs": ",".join(self.apple_langs)},
                                          timeout=20)
                 if r.status_code != 200:
                     await self._apple_fallback(f"Apple 받아쓰기를 시작하지 못했어요: {r.text[:120]}")
@@ -1316,7 +1323,7 @@ class StreamSession:
         self.tentative_sure = res.get("partial_sure", True)
         if res["segments"] or res["partial"]:
             self.apple_out_at = self.now
-        if res.get("lang") in self.langs:
+        if res.get("lang") in self.apple_langs:
             self.lang_cur = res["lang"]
         # 말 끝까지 확정됐으면(또는 확정이 2초 넘게 안 오면) 발화를 닫아 번역으로 넘긴다
         if self.apple_close_at is not None and self.open_utt and (
@@ -1355,8 +1362,8 @@ class StreamSession:
             "lines": self.lines[k:],
             "open": {"speaker": self.open_speaker, "text": "".join(w["word"] for w in self.open_utt).strip()},
             "tentative": self.tentative,
-            **({"lang": self._live_lang(), "draft": self.draft["tr"], "engine": self.engine, "engine_note": self.engine_note}
-               if self.langs else {}),
+            "engine": self.engine, "engine_note": self.engine_note,
+            **({"lang": self._live_lang(), "draft": self.draft["tr"]} if self.langs else {}),
             "audio_sec": round(self.now, 2),
             "committed_end": round(self.committed_end, 2),
         }

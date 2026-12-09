@@ -35,6 +35,8 @@ services:
       - TRANSLATE_BACKEND=${TRANSLATE_BACKEND:-ollama}
       # 실시간 번역 탭의 받아쓰기: auto(기본: Mac에 Apple 받아쓰기 도우미와 언어팩이 있으면 apple, 아니면 whisper) | apple | whisper
       - STT_ENGINE=${STT_ENGINE:-auto}
+      # 녹음·요약 탭의 실시간 받아쓰기 (한국어 ko-KR 하나): auto(기본, 위와 같은 기준) | apple | whisper. 녹음 뒤 정밀 처리는 언제나 whisper
+      - NOTES_STT_ENGINE=${NOTES_STT_ENGINE:-auto}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - ANTHROPIC_MODEL=${ANTHROPIC_MODEL:-claude-sonnet-5}
     extra_hosts:

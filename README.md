@@ -11,6 +11,10 @@ PC와 폰 브라우저 양쪽에서 쓸 수 있도록 반응형으로 만들어�
   [화자 N] 라벨과 함께 굳습니다. 녹음을 멈추면 실시간 결과가 바로 보이고, 이어서 전체를 다시
   들으며 정밀 처리한 최종본으로 교체됩니다 — **저장/요약에 쓰이는 결과는 이 최종본**입니다
   (실시간 결과도 `transcripts/<id>.live.txt`로 따로 남습니다).
+- **실시간 받아쓰기 엔진**: macOS 26 이상 Mac에 Apple 받아쓰기 도우미와 한국어(ko-KR) 언어팩이 있으면 녹음·요약 탭도
+  Apple 받아쓰기(이 Mac 안, GPU를 거의 안 씀)로 실시간 글자를 보여 줍니다. 화면 왼쪽(폰은 녹음 버튼 아래)에
+  "받아쓰기: Apple (이 Mac 안에서)"로 표시되고, 녹음 중 Apple이 실패하면 Whisper(rolling)로 바꿔 이어 받아쓰며 까닭을
+  보여 줍니다. 녹음 뒤 정밀 처리(whisper)·화자 분리·요약은 엔진과 상관없이 같습니다. `NOTES_STT_ENGINE=whisper`로 되돌릴 수 있습니다.
 - **끊김에 강함**: 오디오는 받는 즉시 서버 디스크에 저장됩니다. 네트워크가 끊기면 브라우저가 못 보낸
   오디오를 들고 있다가 다시 연결되면 이어서 보냅니다(최대 약 2분). 서버가 재시작돼도 받아둔 데까지는 남습니다.
 - **화자 분리**: 최종본에는 "화자 1 / 화자 2"처럼 누가 말했는지 구분해서 표시합니다. 단어 단위로
@@ -180,6 +184,7 @@ cp .env.example .env
 | `WORKER_SPK_MODEL` | 화자 임베딩 모델 `campp`(CAM++, 첫 실행 때 `data/worker/models/spk/`에 받음) / `ecapa` | `campp` |
 | `WORKER_SPK_THRESHOLD` | 정밀 처리 화자 군집 기준값 (코사인 거리, 클수록 화자를 적게 봄) | `0.54` (ecapa는 `0.62`) |
 | `STREAM_TICK_SEC` | 실시간(rolling) 받아쓰기 간격(초). 늘리면 GPU를 덜 쓰고 확정이 늦어짐 | `2.0` |
+| `NOTES_STT_ENGINE` | 녹음·요약 탭의 실시간 받아쓰기 `auto`(Apple이 되면 Apple, 아니면 Whisper) / `apple` / `whisper` (번역 탭은 `STT_ENGINE`) | `auto` |
 | `STREAM_MODE` | 실시간 받아쓰기 방식 `rolling` / `utterance` / `hybrid` (뒤의 둘은 시제품) | `rolling` |
 | `STREAM_SEG_MAX_SEC` | utterance/hybrid에서 이보다 긴 발화는 짧은 쉼에서 먼저 잘라 확정(초) | `4.0` |
 | `STREAM_VAD_RATIO` | utterance/hybrid에서 잡음 바닥의 몇 배부터 말소리로 볼지 | `1.6` |
