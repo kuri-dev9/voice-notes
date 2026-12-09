@@ -732,7 +732,8 @@ function renderGlossary(g) {
       : h.note;
     return `${localStamp(h.at)} ${GL_STATUS[h.status] || h.status}: ${escapeHtml(what)}`;
   });
-  glHistoryEl.innerHTML = (g.ai_enabled ? "" : "AI 자동 갱신 꺼짐: .env에 ANTHROPIC_API_KEY를 넣으면 켜져요.<br>") + hist.join("<br>");
+  glHistoryEl.innerHTML = (g.ai_enabled ? `AI 자동 갱신: 이 컴퓨터의 ${escapeHtml(g.ai_model || "gemma4")}<br>`
+    : "AI 자동 갱신 꺼짐: 요약이 꺼져 있어요 (SUMMARY_BACKEND=off).<br>") + hist.join("<br>");
 }
 
 async function loadGlossary() {
@@ -1230,7 +1231,7 @@ function renderResult(data) {
   } else if (data.status === "done") {
     const err = data.summary_error ? `<p class="error-text">요약을 만들지 못했어요: ${escapeHtml(data.summary_error)}</p>` : "";
     summaryEl.innerHTML = err + (data.summary
-      ? sumSrc + `<pre class="summary-body">${escapeHtml(data.summary)}</pre>`
+      ? sumSrc + summaryHtml(data)
       : (err ? "" : `<div class="empty-hint">요약이 없어요.</div>`) + openBtn("대화 내용 보기"))
       + glossaryFixHtml(data) + glossaryAddedHtml(data);
     loadGlossary();
@@ -1276,6 +1277,45 @@ function renderResult(data) {
   if (ob) ob.addEventListener("click", () => setResultView("transcript"));
 }
 
+// 요약 글(## 섹션)을 섹션별로 그린다. 새 형식: 제목 / 핵심 내용 / 결정 사항 / 할 일([담당자] … (기한)), 짧은 요약은
+// 서버가 따로 떼어 data.brief로 준다. 예전 형식(## 핵심 요약 / 주요 논의 내용 / 결정 사항 / 액션 아이템)도 같은 식으로 그린다
+function summaryHtml(data) {
+  const text = data.summary || "";
+  if (!/^#{1,3} /m.test(text)) return `<pre class="summary-body">${escapeHtml(text)}</pre>`;
+  const inline = s => escapeHtml(s).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
+  const secs = [];
+  let cur = null;
+  for (const raw of text.split("\n")) {
+    const h = raw.match(/^#{1,3}\s+(.+?)\s*$/);
+    if (h) { cur = { name: h[1].replace(/\*/g, ""), lines: [] }; secs.push(cur); continue; }
+    if (!cur) { cur = { name: "", lines: [] }; secs.push(cur); }
+    if (raw.trim()) cur.lines.push(raw.trim());
+  }
+  let title = data.title || "";
+  const out = [];
+  for (const sec of secs) {
+    if (sec.name === "제목") { title = title || sec.lines.join(" "); continue; }
+    const todo = /할 일|액션 아이템/.test(sec.name);
+    const bullets = sec.lines.filter(l => /^[-*•]\s+/.test(l)).map(l => l.replace(/^[-*•]\s+/, ""));
+    const paras = sec.lines.filter(l => !/^[-*•]\s+/.test(l));
+    const item = l => {
+      if (/^(없음|내용이 거의 없음)\.?$/.test(l)) return `<span class="sum-none">${escapeHtml(l)}</span>`;
+      if (!todo) return inline(l);
+      // [담당자] 할 일 (기한)
+      const m = l.match(/^\[([^\]]{1,30})\]\s*(.*)$/);
+      let who = m ? m[1] : "", rest = m ? m[2] : l;
+      const d = rest.match(/^(.*?)\s*\(([^()]{1,30})\)\s*$/);
+      const due = d ? d[2] : "";
+      if (d) rest = d[1];
+      return `${who ? `<span class="sum-who">${escapeHtml(who)}</span>` : ""}<span>${inline(rest)}</span>${due ? `<span class="sum-due">${escapeHtml(due)}</span>` : ""}`;
+    };
+    out.push(`<div class="sum-sec${todo ? " todo" : ""}">${sec.name ? `<div class="sum-h">${escapeHtml(sec.name)}</div>` : ""}
+      ${paras.map(l => `<p>${item(l)}</p>`).join("")}${bullets.length ? `<ul>${bullets.map(l => `<li>${item(l)}</li>`).join("")}</ul>` : ""}</div>`);
+  }
+  return (title ? `<h2 class="sum-title">${escapeHtml(title)}</h2>` : "") +
+    (data.brief ? `<p class="sum-brief">${escapeHtml(data.brief)}</p>` : "") + out.join("");
+}
+
 async function remakeSummary(id) {
   try {
     await safeFetchJson(`/api/recordings/${id}/summary`, { method: "POST" }, 0);
@@ -1316,34 +1356,237 @@ async function restoreRecording(id) {
 const PENDING = new Set(["transcribing", "summarizing", "queued", "converting"]);  // recording은 비정상 종료로 남을 수 있어 넣지 않는다
 let historyTimer = null;
 
-async function loadHistory() {
-  clearTimeout(historyTimer);
-  historyTimer = null;
-  let items;
-  try {
-    items = await safeFetchJson("/api/recordings");
-  } catch (e) {
-    historyTimer = setTimeout(loadHistory, 5000);
+// ---------------------------------------------------------------------------
+// 지난 기록 목록: 이름 바꾸기·목록으로 옮기기·휴지통(⋯ 메뉴, 폰도 같은 메뉴), 사용자 목록 필터(전체 / 각 목록 / 휴지통),
+// 데스크톱은 녹음을 왼쪽 목록에 끌어다 놓기, 마우스를 올리면 짧은 요약(brief) 툴팁
+// ---------------------------------------------------------------------------
+const BUSY = new Set(["recording", ...PENDING]);
+let allItems = [];
+let userLists = [];
+let listFilter = localStorage.getItem("vn.list") || "all";  // all | trash | 목록 id
+const listRowsEl = document.querySelector(".list-rows");
+const listSelectMobile = document.querySelector(".list-select-mobile");
+const trashNoteEl = document.querySelector(".trash-note");
+const popMenu = document.querySelector(".pop-menu");
+const briefTip = document.querySelector(".brief-tip");
+
+function postForm(url, fields, method = "POST") {
+  const form = new FormData();
+  Object.entries(fields || {}).forEach(([k, v]) => form.append(k, v));
+  return safeFetchJson(url, { method, body: form }, 0);
+}
+
+// ⋯ 메뉴: items = [{label, run, danger, disabled}] | "-" | {head}. 같은 메뉴를 폰에서도 쓴다
+function openMenu(anchor, items) {
+  popMenu.innerHTML = items.map((it, i) => it === "-" ? "<hr>" : it.head ? `<div class="pm-head">${escapeHtml(it.head)}</div>`
+    : `<button data-i="${i}" class="${it.danger ? "danger" : ""}"${it.disabled ? " disabled" : ""}>${escapeHtml(it.label)}</button>`).join("");
+  popMenu.hidden = false;
+  const r = anchor.getBoundingClientRect();
+  const w = popMenu.offsetWidth, h = popMenu.offsetHeight;
+  popMenu.style.left = Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8)) + "px";
+  popMenu.style.top = (r.bottom + h + 8 > window.innerHeight ? Math.max(8, r.top - h - 4) : r.bottom + 4) + "px";
+  popMenu.querySelectorAll("button[data-i]").forEach(b => b.addEventListener("click", e => {
+    e.stopPropagation();
+    const it = items[Number(b.dataset.i)];
+    if (it.keep) { it.run(); return; }  // 하위 메뉴로 바꾸는 항목
+    closeMenu();
+    it.run();
+  }));
+}
+function closeMenu() { popMenu.hidden = true; }
+document.addEventListener("click", e => { if (!popMenu.hidden && !popMenu.contains(e.target)) closeMenu(); });
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeMenu(); });
+window.addEventListener("resize", closeMenu);
+document.querySelector(".main").addEventListener("scroll", closeMenu, { passive: true });
+document.querySelector(".sidebar").addEventListener("scroll", closeMenu, { passive: true });
+
+async function act(promise, done) {
+  try { await promise; if (done) setStatus(done); } catch (e) { setStatus(e.message); }
+  loadHistory();
+}
+
+function itemMenu(anchor, i) {
+  const busy = BUSY.has(i.status);
+  if (i.deleted_at) {
+    openMenu(anchor, [
+      { label: "되살리기", run: () => act(safeFetchJson(`/api/recordings/${i.id}/untrash`, { method: "POST" }, 0), "되살렸어요") },
+      "-",
+      { label: "완전히 지우기", danger: true, run: () => {
+        if (!confirm(`"${itemName(i)}"을(를) 완전히 지울까요? 녹음 파일과 받아쓴 글, 요약이 모두 지워지고 되돌릴 수 없어요.`)) return;
+        if (viewedId === i.id) renderResult({});
+        act(safeFetchJson(`/api/recordings/${i.id}`, { method: "DELETE" }, 0), "완전히 지웠어요");
+      } },
+    ]);
     return;
   }
-  if (items.some(i => PENDING.has(i.status))) historyTimer = setTimeout(loadHistory, 3000);
+  const moveTo = () => openMenu(anchor, [
+    { head: "목록으로 옮기기" },
+    ...userLists.map(l => ({ label: (i.list_id === l.id ? "✓ " : "") + l.name,
+                             run: () => act(postForm(`/api/recordings/${i.id}/list`, { list_id: l.id }), `'${l.name}'(으)로 옮겼어요`) })),
+    { label: (i.list_id ? "" : "✓ ") + "목록 없음", run: () => act(postForm(`/api/recordings/${i.id}/list`, { list_id: "" }), "목록에서 뺐어요") },
+    "-",
+    { label: "새 목록 만들어 옮기기…", run: async () => {
+      const l = await createList();
+      if (l) act(postForm(`/api/recordings/${i.id}/list`, { list_id: l.id }), `'${l.name}'(으)로 옮겼어요`);
+    } },
+  ]);
+  openMenu(anchor, [
+    { label: "이름 바꾸기…", run: () => {
+      const name = prompt("녹음 이름 (비우면 날짜로 보여요)", i.title || "");
+      if (name === null) return;
+      act(postForm(`/api/recordings/${i.id}/title`, { title: name.trim() }), name.trim() ? "이름을 바꿨어요" : "이름을 지웠어요");
+    } },
+    { label: "목록으로 옮기기 ›", keep: true, run: moveTo },
+    "-",
+    { label: busy ? "휴지통으로 (처리 중이라 못 해요)" : "휴지통으로", danger: true, disabled: busy, run: () => {
+      if (viewedId === i.id) renderResult({});
+      act(safeFetchJson(`/api/recordings/${i.id}/trash`, { method: "POST" }, 0), "휴지통으로 옮겼어요. 휴지통에서 되살릴 수 있어요");
+    } },
+  ]);
+}
+
+async function createList() {
+  const name = prompt("새 목록 이름 (예: 회의, 강의)");
+  if (!name || !name.trim()) return null;
+  try {
+    userLists = await postForm("/api/lists", { name: name.trim() });
+    return userLists.find(l => l.name === name.trim().replace(/\s+/g, " ")) || null;
+  } catch (e) { setStatus(e.message); return null; }
+}
+
+function listMenu(anchor, l) {
+  openMenu(anchor, [
+    { label: "목록 이름 바꾸기…", run: async () => {
+      const name = prompt("목록 이름", l.name);
+      if (!name || !name.trim()) return;
+      act(postForm(`/api/lists/${l.id}`, { name: name.trim() }), "목록 이름을 바꿨어요");
+    } },
+    { label: "목록 지우기", danger: true, run: () => {
+      if (!confirm(`'${l.name}' 목록을 지울까요? 안의 녹음은 지워지지 않고 '목록 없음'으로 가요.`)) return;
+      if (listFilter === l.id) setListFilter("all");
+      act(safeFetchJson(`/api/lists/${l.id}`, { method: "DELETE" }, 0), "목록을 지웠어요");
+    } },
+  ]);
+}
+
+function setListFilter(f) {
+  listFilter = f;
+  localStorage.setItem("vn.list", f);
+  drawHistory();
+}
+
+const itemName = i => i.title || localStamp(i.created_at);
+
+function filtered() {
+  if (listFilter === "trash") return allItems.filter(i => i.deleted_at);
+  const live = allItems.filter(i => !i.deleted_at);
+  return listFilter === "all" ? live : live.filter(i => i.list_id === listFilter);
+}
+
+function drawLists() {
+  const live = allItems.filter(i => !i.deleted_at);
+  const rows = [{ id: "all", name: "전체", n: live.length },
+                ...userLists.map(l => ({ ...l, n: live.filter(i => i.list_id === l.id).length, user: true })),
+                { id: "trash", name: "🗑 휴지통", n: allItems.length - live.length }];
+  listRowsEl.innerHTML = rows.map(r => `<div class="list-row${listFilter === r.id ? " active" : ""}" data-list="${r.id}">
+    <span class="ln">${escapeHtml(r.name)}</span><span class="lc">${r.n}</span>
+    ${r.user ? `<button class="hi-more" data-lmenu="${r.id}" aria-label="목록 메뉴">⋯</button>` : ""}</div>`).join("");
+  listRowsEl.querySelectorAll(".list-row").forEach(el => {
+    el.addEventListener("click", e => {
+      if (e.target.closest("[data-lmenu]")) return;
+      setListFilter(el.dataset.list);
+    });
+    // 녹음을 끌어다 놓기: 목록이면 옮기고, 휴지통이면 휴지통으로 ("전체"에는 놓을 수 없음)
+    if (el.dataset.list === "all") return;
+    el.addEventListener("dragover", e => { if (e.dataTransfer.types.includes("text/vn-id")) { e.preventDefault(); el.classList.add("drop"); } });
+    el.addEventListener("dragleave", () => el.classList.remove("drop"));
+    el.addEventListener("drop", e => {
+      e.preventDefault();
+      el.classList.remove("drop");
+      const i = allItems.find(x => x.id === e.dataTransfer.getData("text/vn-id"));
+      if (!i) return;
+      if (el.dataset.list === "trash") {
+        if (BUSY.has(i.status)) { setStatus("녹음하거나 처리하는 중이라 지울 수 없어요"); return; }
+        if (!i.deleted_at) act(safeFetchJson(`/api/recordings/${i.id}/trash`, { method: "POST" }, 0), "휴지통으로 옮겼어요");
+      } else {
+        const l = userLists.find(x => x.id === el.dataset.list);
+        act(Promise.all([i.deleted_at ? safeFetchJson(`/api/recordings/${i.id}/untrash`, { method: "POST" }, 0) : null,
+                         postForm(`/api/recordings/${i.id}/list`, { list_id: el.dataset.list })]), `'${l ? l.name : ""}'(으)로 옮겼어요`);
+      }
+    });
+  });
+  listRowsEl.querySelectorAll("[data-lmenu]").forEach(b => b.addEventListener("click", e => {
+    e.stopPropagation();
+    listMenu(b, userLists.find(l => l.id === b.dataset.lmenu));
+  }));
+  listSelectMobile.innerHTML = rows.map(r => `<option value="${r.id}"${listFilter === r.id ? " selected" : ""}>${escapeHtml(r.name)} (${r.n})</option>`).join("");
+  trashNoteEl.hidden = listFilter !== "trash";
+}
+document.querySelector(".list-add").addEventListener("click", async () => { const l = await createList(); if (l) setListFilter(l.id); });
+listSelectMobile.addEventListener("change", () => setListFilter(listSelectMobile.value));
+// 폰: 목록 관리 (새 목록, 지금 고른 목록 이름 바꾸기·지우기)
+document.querySelector(".list-more-mobile").addEventListener("click", e => {
+  e.stopPropagation();
+  const l = userLists.find(x => x.id === listFilter);
+  openMenu(e.currentTarget, [
+    { label: "새 목록 만들기…", run: async () => { const n = await createList(); if (n) setListFilter(n.id); } },
+    ...(l ? ["-", { head: l.name },
+             { label: "이 목록 이름 바꾸기…", run: () => { const name = prompt("목록 이름", l.name); if (name && name.trim()) act(postForm(`/api/lists/${l.id}`, { name: name.trim() }), "목록 이름을 바꿨어요"); } },
+             { label: "이 목록 지우기", danger: true, run: () => {
+               if (!confirm(`'${l.name}' 목록을 지울까요? 안의 녹음은 '목록 없음'으로 가요.`)) return;
+               setListFilter("all");
+               act(safeFetchJson(`/api/lists/${l.id}`, { method: "DELETE" }, 0), "목록을 지웠어요");
+             } }] : []),
+  ]);
+});
+
+function showBrief(el, i) {
+  if (!i.brief && !i.summary_title) return;
+  briefTip.innerHTML = (i.summary_title ? `<b>${escapeHtml(i.summary_title)}</b>` : "") + escapeHtml(i.brief || "");
+  briefTip.hidden = false;
+  const r = el.getBoundingClientRect();
+  const h = briefTip.offsetHeight;
+  briefTip.style.left = (r.right + 10) + "px";
+  briefTip.style.top = Math.max(8, Math.min(r.top, window.innerHeight - h - 8)) + "px";
+}
+
+function drawHistory() {
   const label = i => (STATUS_LABEL[i.status] && i.status !== "done") ? STATUS_LABEL[i.status].replace("...", "") : (i.status === "done" ? "완료" : i.status);
   // 올린 파일은 녹음과 구분되게 파일 이름을 함께 보여 준다
-  const when = i => localStamp(i.created_at) +
-    (i.filename ? ` <span class="file-tag" title="${escapeHtml(i.filename)}">📄 ${escapeHtml(i.filename.length > 22 ? i.filename.slice(0, 20) + "…" : i.filename)}</span>` : "");
-  const rowsHtml = items.map(i => `
-    <div class="hist-item-src" data-id="${i.id}">
-      <span>${when(i)}</span>
-      <span class="meta">${i.mode === "translate" ? "번역 · " : ""}${label(i)}${i.speakers ? ` · ${i.speakers}명` : ""}</span>
-    </div>
-  `).join("") || "<div class='empty-hint'>아직 기록이 없어요.</div>";
-
-  histListEl.innerHTML = rowsHtml.replaceAll('class="hist-item-src"', 'class="hist-item"');
-  histListMobileEl.innerHTML = (items.map(i => `
-    <div class="row" data-id="${i.id}"><span>${when(i)}</span><span class="badge">${label(i)}</span></div>
-  `).join("")) || "<div class='empty-hint'>아직 기록이 없어요.</div>";
+  const file = i => i.filename ? ` <span class="file-tag" title="${escapeHtml(i.filename)}">📄 ${escapeHtml(i.filename.length > 22 ? i.filename.slice(0, 20) + "…" : i.filename)}</span>` : "";
+  const title = i => i.title ? escapeHtml(i.title) : localStamp(i.created_at) + file(i);
+  const sub = i => [i.title ? localStamp(i.created_at) : "", i.mode === "translate" ? "번역" : "", label(i), i.speakers ? `${i.speakers}명` : ""]
+    .filter(Boolean).join(" · ");
+  const items = filtered();
+  const empty = listFilter === "trash" ? "휴지통이 비어 있어요." : listFilter === "all" ? "아직 기록이 없어요." : "이 목록에 녹음이 없어요. ⋯ 메뉴나 끌어다 놓기로 넣어요.";
+  histListEl.innerHTML = items.map(i => `
+    <div class="hist-item${i.id === viewedId ? " active" : ""}" data-id="${i.id}"${i.deleted_at ? "" : ` draggable="true"`}>
+      <div class="hi-main"><div class="hi-title">${title(i)}</div><div class="meta">${sub(i)}</div></div>
+      <button class="hi-more" aria-label="메뉴">⋯</button>
+    </div>`).join("") || `<div class="empty-hint">${empty}</div>`;
+  histListMobileEl.innerHTML = items.map(i => `
+    <div class="row" data-id="${i.id}"><div class="hi-main"><div>${title(i)}</div>
+      ${i.brief ? `<div class="row-brief">${escapeHtml(i.brief)}</div>` : ""}</div>
+      <span class="badge">${label(i)}</span><button class="hi-more" aria-label="메뉴">⋯</button></div>`).join("")
+    || `<div class='empty-hint'>${empty}</div>`;
+  drawLists();
 
   [...histListEl.querySelectorAll("[data-id]"), ...histListMobileEl.querySelectorAll("[data-id]")].forEach(el => {
+    const i = allItems.find(x => x.id === el.dataset.id);
+    el.querySelector(".hi-more").addEventListener("click", e => {
+      e.stopPropagation();
+      briefTip.hidden = true;
+      itemMenu(e.currentTarget, i);
+    });
+    el.addEventListener("mouseenter", () => showBrief(el, i));
+    el.addEventListener("mouseleave", () => { briefTip.hidden = true; });
+    el.addEventListener("dragstart", e => {
+      briefTip.hidden = true;
+      e.dataTransfer.setData("text/vn-id", i.id);
+      e.dataTransfer.effectAllowed = "move";
+      el.classList.add("dragging");
+    });
+    el.addEventListener("dragend", () => el.classList.remove("dragging"));
     el.addEventListener("click", async () => {
       if (rec) return; // 녹음 중에는 화면을 바꾸지 않는다
       showTab("notes");  // 결과는 녹음·요약 탭에 보인다 (번역 녹음도 원문 아래 번역을 같이 보여 줌)
@@ -1352,6 +1595,7 @@ async function loadHistory() {
       if (activeViewId !== el.dataset.id) return; // 그 사이 또 다른 항목을 클릭했으면 무시
       setStatus(statusLabel(data));
       renderResult(data);
+      drawHistory();
       if (data.status === "transcribing" || data.status === "summarizing") {
         pollRecording(el.dataset.id);
       }
@@ -1359,6 +1603,23 @@ async function loadHistory() {
       document.querySelector(".main").scrollTo({ top: 0, behavior: "smooth" });
     });
   });
+}
+
+async function loadHistory() {
+  clearTimeout(historyTimer);
+  historyTimer = null;
+  let items, lists;
+  try {
+    [items, lists] = await Promise.all([safeFetchJson("/api/recordings"), safeFetchJson("/api/lists")]);
+  } catch (e) {
+    historyTimer = setTimeout(loadHistory, 5000);
+    return;
+  }
+  if (items.some(i => PENDING.has(i.status))) historyTimer = setTimeout(loadHistory, 3000);
+  allItems = items;
+  userLists = lists;
+  if (!["all", "trash", ...lists.map(l => l.id)].includes(listFilter)) listFilter = "all";
+  drawHistory();
 }
 
 // 기능 탭 전환. 녹음 중에도 바꿀 수 있고, 탭을 바꿔도 녹음과 화면 갱신은 계속된다.
