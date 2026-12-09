@@ -114,21 +114,24 @@ usage() {
   cat <<'USAGE'
 사용법: ./vn.sh <command>
 
-  up        워커 기동 -> 이미지 빌드 -> 컨테이너 기동 -> cloudflared 터널 + 터널 감시 시작 (전체 스택)
+  start     워커 기동 -> 이미지 빌드 -> 컨테이너 기동 -> cloudflared 터널 + 터널 감시 시작 (전체 스택)
             --local 을 붙이면 터널 없이 로컬(http://localhost:포트)에서만 띄운다
-  down      터널 감시·터널 종료 + 컨테이너 정지 + 워커 종료 (데이터 볼륨은 유지)
-  restart   설정(.env) 변경 반영 후 재기동 (컨테이너 재생성) + 터널 확인·감시 + 접속 URL 출력
-  rebuild   소스 변경 반영 후 재빌드 + 재기동 + 터널 확인·감시 + 접속 URL 출력
-            둘 다 --local 을 붙이면 터널은 건드리지 않는다. 터널이 이미 떠 있으면 주소를 그대로 유지한다
-  status    워커 + 컨테이너 + 터널 + 터널 감시 상태
+  stop      터널 감시·터널 종료 + 컨테이너 정지 + 워커 종료 (데이터 볼륨은 유지)
+  restart   설정(.env) 변경 반영 후 재기동 (컨테이너 재생성, 워커가 꺼져 있으면 켬) + 터널 확인·감시
+  rebuild   소스 변경 반영 후 재빌드 + 재기동 + 터널 확인·감시
+            restart/rebuild 모두 --local 을 붙이면 터널은 건드리지 않는다. 터널이 살아 있으면 주소를 유지한다
+  status    워커 + 컨테이너 + 접속 주소(로컬·터널) + 터널 감시 상태
   logs      voice-notes 로그 팔로우
   health    워커/웹 /health 확인 (로컬)
   worker    워커만 관리: worker start|stop|restart|logs
-  tunnel    터널만 켜기: 주소가 죽어 있으면 새로 띄우고, 감시를 켜고, 접속 URL 출력
-            tunnel stop: 터널 감시와 터널을 끈다 (웹·워커는 그대로)
-            감시는 30초마다 주소를 확인해 두 번 연속 응답이 없으면 새로 띄우고 알림을 띄운다
+  tunnel    터널만 관리: tunnel start|stop|restart|status|logs (그냥 tunnel 은 start)
+            start   죽어 있으면 새로 띄우고 감시를 켠다 (살아 있으면 주소 유지)
+            restart 주소를 새로 받는다 (주소가 바뀐다)
+            감시는 30초마다 주소를 확인해 두 번 연속 응답이 없으면 새로 띄우고 macOS 알림을 띄운다
             (웹 서버가 꺼져 있는 동안에는 건드리지 않음, 기록: /tmp/vn_cf_watch.log)
-  url       현재 터널 HTTPS 주소 출력
+  url       현재 터널 HTTPS 주소만 출력
+
+  예전 이름 up/down 도 start/stop 과 같게 동작한다.
 USAGE
 }
 
@@ -176,17 +179,53 @@ ensure_tunnel() {
 
 # restart/rebuild 뒤 접속 주소를 보여 준다. --local이면 터널은 건드리지 않는다.
 after_restart() {
-  echo "로컬 접속: http://localhost:${PORT}"
   if [ "${1:-}" != "--local" ]; then
-    ensure_tunnel
-    start_watch
+    ensure_tunnel >/dev/null
+    start_watch >/dev/null
   fi
+  show_access
 }
 
 stop_tunnel() {
   if [ -f "$TUNNEL_PID_FILE" ]; then
     kill "$(cat "$TUNNEL_PID_FILE")" 2>/dev/null || true
     rm -f "$TUNNEL_PID_FILE"
+  fi
+}
+
+tunnel_url() {
+  grep -o 'https://[a-zA-Z0-9.-]*\.trycloudflare\.com' "$TUNNEL_LOG" 2>/dev/null | head -1
+}
+
+# 접속 주소와 터널·감시 상태를 한눈에 보여 준다 (status, start/restart 뒤, tunnel status).
+show_access() {
+  local url since age last
+  echo "--- 접속 주소 ---"
+  if curl -s -m 3 -o /dev/null "http://127.0.0.1:${PORT}/health"; then
+    echo "로컬:  http://localhost:${PORT}"
+  else
+    echo "로컬:  http://localhost:${PORT} (웹 서버 응답 없음)"
+  fi
+  if tunnel_running; then
+    url=$(tunnel_url)
+    since=$(ps -o etime= -p "$(cat "$TUNNEL_PID_FILE")" 2>/dev/null | tr -d ' ')
+    age=$(ps -o etimes= -p "$(cat "$TUNNEL_PID_FILE")" 2>/dev/null | tr -d ' ')
+    if tunnel_alive; then
+      echo "터널:  ${url:-주소 확인 중} (응답 OK, pid $(cat "$TUNNEL_PID_FILE"), 켜진 지 ${since:-?})"
+    elif [ "${age:-0}" -lt 90 ]; then
+      echo "터널:  ${url:-주소 받는 중} (방금 띄움: 주소가 퍼지는 데 1분쯤 걸릴 수 있어요, pid $(cat "$TUNNEL_PID_FILE"))"
+    else
+      echo "터널:  ${url:-주소 없음} (응답 없음, pid $(cat "$TUNNEL_PID_FILE"), 켜진 지 ${since:-?})"
+      echo "       감시가 켜져 있으면 곧 새로 띄워요. 바로 하려면 ./vn.sh tunnel restart"
+    fi
+  else
+    echo "터널:  꺼짐 (켜려면 ./vn.sh tunnel start)"
+  fi
+  if watch_running; then
+    last=$(tail -1 "$WATCH_LOG" 2>/dev/null || true)
+    echo "감시:  실행 중 (pid $(cat "$WATCH_PID_FILE"), 마지막 기록: ${last:-없음})"
+  else
+    echo "감시:  꺼짐"
   fi
 }
 
@@ -258,20 +297,21 @@ watch_loop() {
 }
 
 case "${1:-}" in
-  up)
+  start|up)
     echo "[1/3] 추론 워커 기동..."
     start_worker
     echo "[2/3] 컨테이너 기동..."
     docker compose up -d --build
     if [ "${2:-}" = "--local" ]; then
-      echo "[3/3] 터널 생략 (--local). 접속: http://localhost:${PORT}"
+      echo "[3/3] 터널 생략 (--local)"
     else
       echo "[3/3] cloudflared 터널 확인..."
-      ensure_tunnel
-      start_watch
+      ensure_tunnel >/dev/null
+      start_watch >/dev/null
     fi
+    show_access
     ;;
-  down)
+  stop|down)
     echo "[1/3] 터널 감시·터널 종료..."
     stop_watch
     stop_tunnel
@@ -281,40 +321,26 @@ case "${1:-}" in
     stop_worker
     ;;
   restart)
+    worker_running || start_worker
     docker compose up -d --force-recreate voice-notes
     after_restart "${2:-}"
     ;;
   rebuild)
+    worker_running || start_worker
     docker compose build voice-notes
     docker compose up -d --force-recreate voice-notes
     after_restart "${2:-}"
     ;;
   status)
-    echo "--- 워커 상태 ---"
+    echo "--- 워커 ---"
     if worker_running; then
       echo "실행 중 (pid $(cat "$WORKER_PID_FILE"), $(curl -s "http://127.0.0.1:${WORKER_PORT}/health" || echo '응답 없음'))"
     else
       echo "꺼짐"
     fi
-    echo "--- 컨테이너 상태 ---"
+    echo "--- 컨테이너 ---"
     docker compose ps
-    echo "--- 터널 상태 ---"
-    if tunnel_running; then
-      url=$(grep -o 'https://[a-zA-Z0-9.-]*\.trycloudflare\.com' "$TUNNEL_LOG" 2>/dev/null | head -1)
-      if tunnel_alive; then
-        echo "실행 중 (${url:-주소 확인 중})"
-      else
-        echo "주소가 응답하지 않음 (${url:-주소 없음}) -> ./vn.sh tunnel 로 새로 띄우세요"
-      fi
-    else
-      echo "꺼짐"
-    fi
-    echo "--- 터널 감시 ---"
-    if watch_running; then
-      echo "실행 중 (pid $(cat "$WATCH_PID_FILE"), 기록: $WATCH_LOG)"
-    else
-      echo "꺼짐"
-    fi
+    show_access
     ;;
   logs) docker compose logs -f -t voice-notes ;;
   health)
@@ -331,18 +357,22 @@ case "${1:-}" in
     esac
     ;;
   tunnel)
-    if [ "${2:-}" = "stop" ]; then
-      stop_watch
-      stop_tunnel
-      echo "터널 감시와 터널을 껐어요"
-    else
-      ensure_tunnel
-      start_watch
-    fi
+    case "${2:-start}" in
+      start) ensure_tunnel >/dev/null; start_watch >/dev/null; show_access ;;
+      stop) stop_watch; stop_tunnel; echo "터널 감시와 터널을 껐어요 (웹·워커는 그대로)" ;;
+      restart)
+        stop_tunnel
+        echo "터널을 새로 띄워요 (주소가 바뀌어요)..."
+        start_tunnel >/dev/null
+        start_watch >/dev/null
+        show_access
+        ;;
+      status) show_access ;;
+      logs) tail -f "$WATCH_LOG" ;;
+      *) echo "사용법: ./vn.sh tunnel start|stop|restart|status|logs"; exit 1 ;;
+    esac
     ;;
   _watch) watch_loop ;;
-  url)
-    grep -o 'https://[a-zA-Z0-9.-]*\.trycloudflare\.com' "$TUNNEL_LOG" 2>/dev/null | head -1
-    ;;
+  url) tunnel_url ;;
   *) usage; exit 1 ;;
 esac

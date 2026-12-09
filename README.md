@@ -127,7 +127,7 @@ cp .env.example .env
 요약 없이 전사만 쓰고 싶다면 `SUMMARY_BACKEND=off`로 둡니다.
 
 ```bash
-./vn.sh up
+./vn.sh start
 ```
 
 - 워커용 가상환경(`worker/.venv`)을 만들어 패키지를 설치하고 워커를 띄운 뒤, 이미지를 빌드해
@@ -135,7 +135,7 @@ cp .env.example .env
 - 최초 실행 시 Whisper 모델(약 1.6GB)과 화자 임베딩 모델(약 80MB)을 내려받습니다. Whisper는
   Hugging Face 기본 캐시(`~/.cache/huggingface`, `.env`의 `WORKER_HF_HOME`으로 변경 가능),
   화자 모델은 `./data/worker/models`에 캐시됩니다.
-- 이 PC에서만 쓴다면 `./vn.sh up --local` — 터널 없이 `http://localhost:8095`로만 띄웁니다.
+- 이 PC에서만 쓴다면 `./vn.sh start --local` — 터널 없이 `http://localhost:8095`로만 띄웁니다.
 - 출력된 `https://xxxx.trycloudflare.com` 주소를 폰/PC 브라우저로 열면 됩니다.
   (로컬 PC에서만 쓴다면 `http://localhost:8095`도 가능하지만, **폰에서는 반드시 HTTPS 주소로
   접속해야 마이크 권한이 동작합니다** — 브라우저가 비보안 origin에서 마이크 접근을 막기 때문.)
@@ -192,18 +192,19 @@ cp .env.example .env
 ## `vn.sh` 명령어
 
 ```
-./vn.sh up          워커 기동 → 이미지 빌드 → 컨테이너 기동 → cloudflared 터널 + 터널 감시 시작 (전체 스택)
-./vn.sh up --local  위와 같지만 터널 없이 로컬에서만
-./vn.sh down        터널 감시·터널 종료 + 컨테이너 정지 + 워커 종료 (데이터는 유지)
-./vn.sh restart     .env 등 설정 변경 반영 후 컨테이너 재기동 (+ 터널 확인·감시, --local이면 생략)
-./vn.sh rebuild     소스(server/, Dockerfile, requirements.txt) 변경 반영 후 재빌드 + 재기동 (+ 터널 확인·감시)
-./vn.sh status      워커 + 컨테이너 + 터널 + 터널 감시 상태
-./vn.sh logs        웹 서버 로그 팔로우
-./vn.sh health      워커/웹 /health 확인 (로컬)
-./vn.sh tunnel      터널만 켜기 (죽어 있으면 새로 띄움) + 터널 감시 시작
-./vn.sh tunnel stop 터널 감시와 터널만 끄기 (웹·워커는 그대로)
-./vn.sh url         현재 터널 HTTPS 주소 출력
-./vn.sh worker start|stop|restart|logs   워커만 관리 (worker/ 코드 변경 시 restart)
+./vn.sh start          워커 기동 → 이미지 빌드 → 컨테이너 기동 → cloudflared 터널 + 터널 감시 시작 (전체 스택)
+./vn.sh start --local  위와 같지만 터널 없이 로컬에서만
+./vn.sh stop           터널 감시·터널 종료 + 컨테이너 정지 + 워커 종료 (데이터는 유지)
+./vn.sh restart        .env 등 설정 변경 반영 후 컨테이너 재기동 (+ 터널 확인·감시, --local이면 생략)
+./vn.sh rebuild        소스(server/, Dockerfile, requirements.txt) 변경 반영 후 재빌드 + 재기동 (+ 터널 확인·감시)
+./vn.sh status         워커 + 컨테이너 + 접속 주소(로컬·터널 URL) + 터널 감시 상태
+./vn.sh logs           웹 서버 로그 팔로우
+./vn.sh health         워커/웹 /health 확인 (로컬)
+./vn.sh tunnel start|stop|restart|status|logs
+                       터널만 관리. start는 죽어 있으면 새로 띄우고 감시를 켬, restart는 새 주소를 받음
+./vn.sh url            현재 터널 HTTPS 주소만 출력
+./vn.sh worker start|stop|restart|logs
+                       워커만 관리 (worker/ 코드 변경 시 restart)
 ```
 
 `public/` 폴더(프론트엔드 HTML/JS)는 볼륨 마운트되어 있어서, 수정 후 `restart`/`rebuild` 없이
