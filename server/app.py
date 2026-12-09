@@ -287,6 +287,16 @@ def remove_misheard(term: str, text: str):
     return get_glossary()
 
 
+@app.delete("/api/glossary/terms/{term}/keep/{form}")
+def remove_keep_form(term: str, form: str):
+    """"바꾸지 않는 표기"에서 빼서 다시 자동으로 바꾸게 한다"""
+    try:
+        GLOSSARY.set_keep(term, form, False)
+    except KeyError:
+        raise HTTPException(404, "용어집에 없는 용어예요")
+    return get_glossary()
+
+
 @app.delete("/api/glossary/terms/{term}")
 def remove_glossary_term(term: str):
     GLOSSARY.remove(term)
@@ -938,6 +948,28 @@ def set_line_speaker(rec_id: str, idx: int, speaker: int = Form(...)):
     json_path.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
     (TRANSCRIPTS_DIR / f"{rec_id}.txt").write_text(format_transcript(result, names), encoding="utf-8")
     upsert_meta({**entry, "speakers": result["speakers"], "speaker_names": names or None, "speaker_anchors": anchors or None})
+    return get_recording(rec_id)
+
+
+@app.post("/api/recordings/{rec_id}/termfix")
+def fix_term(rec_id: str, line: int = Form(...), src: str = Form(...), dst: str = Form(...), action: str = Form(...)):
+    """대화 줄의 용어 바꾸기를 화면에서 고친다. revert: 바꾼 용어를 원래 표기로 되돌리고 앞으로 바꾸지 않음으로 기억,
+    apply: 제안대로 바꾸기, ignore: 제안을 지우고 앞으로 제안하지 않음. 요약은 그대로다 ("요약 다시 만들기"로 반영)"""
+    if action not in ("revert", "apply", "ignore"):
+        raise HTTPException(400, "bad action")
+    entry, result, json_path = _load_result(rec_id)
+    if not 0 <= line < len(result.get("lines") or []):
+        raise HTTPException(404, "그런 줄이 없어요")
+    if not glossary_fix.relabel(result, line, src, dst, action):
+        raise HTTPException(409, "이미 바뀌었거나 없는 바꾸기예요. 화면을 새로 고쳐 주세요")
+    json_path.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+    names = entry.get("speaker_names") or {}
+    (TRANSCRIPTS_DIR / f"{rec_id}.txt").write_text(format_transcript(result, names), encoding="utf-8")
+    if action in ("revert", "ignore"):
+        try:
+            GLOSSARY.set_keep(dst, src, True)
+        except KeyError:
+            pass  # 그 사이 용어집에서 지운 용어: 기억할 곳이 없다
     return get_recording(rec_id)
 
 

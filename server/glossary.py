@@ -145,6 +145,19 @@ class Glossary:
             self.save(data)
             return data
 
+    def set_keep(self, term: str, form: str, keep: bool) -> dict:
+        """이 표기는 term으로 바꾸지 않는다 (화면에서 되돌리거나 제안을 지웠을 때). keep=False면 다시 바꾸게 한다"""
+        form = form.strip()
+        with _lock:
+            data = self.load()
+            t = _find(data["terms"], term)
+            if t is None:
+                raise KeyError(term)
+            forms = [f for f in t.get("keep_forms") or [] if f != form]
+            t["keep_forms"] = forms + [form] if keep and form else forms
+            self.save(data)
+            return data
+
     def remove(self, term: str) -> dict:
         with _lock:
             data = self.load()
