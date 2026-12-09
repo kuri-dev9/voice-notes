@@ -206,7 +206,7 @@ stop_tunnel() {
 }
 
 tunnel_url() {
-  grep -o 'https://[a-zA-Z0-9.-]*\.trycloudflare\.com' "$TUNNEL_LOG" 2>/dev/null | head -1
+  grep -o 'https://[a-zA-Z0-9.-]*\.trycloudflare\.com' "$TUNNEL_LOG" 2>/dev/null | head -1 || true
 }
 
 # 접속 주소와 터널·감시 상태를 한눈에 보여 준다 (status, start/restart 뒤, tunnel status).
@@ -220,8 +220,8 @@ show_access() {
   fi
   if tunnel_running; then
     url=$(tunnel_url)
-    since=$(ps -o etime= -p "$(cat "$TUNNEL_PID_FILE")" 2>/dev/null | tr -d ' ')
-    age=$(ps -o etimes= -p "$(cat "$TUNNEL_PID_FILE")" 2>/dev/null | tr -d ' ')
+    since=$(ps -o etime= -p "$(cat "$TUNNEL_PID_FILE")" 2>/dev/null | tr -d ' ' || true)
+    age=$(ps -o etimes= -p "$(cat "$TUNNEL_PID_FILE")" 2>/dev/null | tr -d ' ' || true)
     if tunnel_alive; then
       echo "터널:  ${url:-주소 확인 중} (응답 OK, pid $(cat "$TUNNEL_PID_FILE"), 켜진 지 ${since:-?})"
     elif [ "${age:-0}" -lt 90 ]; then
