@@ -14,7 +14,8 @@
 - 말 끝 → 확정: 정답 차례마다, 그 차례의 마지막 6글자가 확정된 줄(임시 글자 말고)에 처음 나타나기까지
 
 사용법: python stream_sim.py <wav> <정답 json> [속도배수=1.0] [--disconnect 초] [--speakers 녹음전인원] [--translate ko,en]
-                             [--engine apple|whisper] [--out 결과.json]
+                             [--engine apple|whisper] [--no-post] [--out 결과.json]
+- --no-post: 멈춘 뒤 정밀 처리·요약을 하지 않는다 (서버 post=0). 실시간 결과만 재고 정밀 결과는 비운다
 """
 import asyncio
 import json
@@ -49,7 +50,10 @@ out_path = opt("--out", None)
 spk_sim = opt("--spk-sim", None, float)
 speakers = opt("--speakers", 0, int)  # 녹음 전에 고른 화자 수 (0이면 자동)
 translate = opt("--translate", None)  # 실시간 번역 녹음 언어 쌍 (예: ko,en)
-engine = opt("--engine", None)        # 번역 녹음의 받아쓰기 엔진 (apple|whisper, 없으면 서버가 고름)
+engine = opt("--engine", None)        # 받아쓰기 엔진 (apple|whisper, 없으면 서버가 고름)
+no_post = "--no-post" in argv
+if no_post:
+    argv.remove("--no-post")
 wav, ref_path = Path(argv[0]), Path(argv[1])
 speed = float(argv[2]) if len(argv) > 2 else 1.0
 turns = json.loads(ref_path.read_text(encoding="utf-8"))
@@ -187,7 +191,7 @@ async def main():
     url = f"ws://{WEB}/ws/stream"
     q = "&".join(x for x in (f"spk_sim={spk_sim}" if spk_sim else "", f"num_speakers={speakers}" if speakers else "",
                              f"mode=translate&langs={translate}" if translate else "",
-                             f"engine={engine}" if engine else "") if x)
+                             f"engine={engine}" if engine else "", "post=0" if no_post else "") if x)
     ws = await websockets.connect(url + (f"?{q}" if q else ""), max_size=None)
     rx = asyncio.create_task(receiver(ws))
     t0 = time.perf_counter()
@@ -224,7 +228,8 @@ async def main():
     done_sec = time.perf_counter() - stop_at
 
     live = state["final"]
-    refined = json.loads((DATA / "transcripts" / f"{rec_id}.json").read_text(encoding="utf-8"))
+    refined_path = DATA / "transcripts" / f"{rec_id}.json"
+    refined = json.loads(refined_path.read_text(encoding="utf-8")) if refined_path.exists() else None
     q = lambda xs, p: round(float(np.percentile(xs, p)), 2) if xs else None
     # 정답 차례 시작마다 그 뒤 처음으로 화면 글자가 늘어난 시각까지 (차례가 1초보다 짧으면 뺀다)
     respond = [next((g for g in growth if g >= t["start"]), None) for t in turns if t["end"] - t["start"] >= 1.0]
@@ -247,7 +252,9 @@ async def main():
                  "speaker_acc": round(speaker_acc(live["lines"]), 4),
                  "speakers": len({l["speaker"] for l in live["lines"]})},
         "refined": {"status": meta["status"], "cer": round(cer(refined["text"]), 4),
-                    "speaker_acc": round(speaker_acc(refined["lines"]), 4), "speakers": refined["speakers"]},
+                    "speaker_acc": round(speaker_acc(refined["lines"]), 4), "speakers": refined["speakers"]}
+        if refined else {"status": meta["status"], "skipped": True},
+        "stt_engine": meta.get("stt_engine"),
         "live_stats": meta.get("live_stats"), "warnings": state["warnings"], "commit_timeline": timeline,
     }
     if translate:
