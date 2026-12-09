@@ -180,8 +180,30 @@ modeSelects.forEach(sel => {
   sel.addEventListener("change", () => {
     modeSelects.forEach(o => o.value = sel.value);
     localStorage.setItem("vn.mode", sel.value);
+    drawNotesEngine();
   });
 });
+// 녹음·요약 탭의 실시간 받아쓰기 엔진 표시: Apple(한국어, 이 Mac 안에서, GPU 안 씀) | Whisper(까닭).
+// 녹음 중에 Apple이 실패해 Whisper로 바뀌면 update 메시지로 바뀐 엔진과 까닭이 온다. 저전력(녹음만)이면 숨긴다
+const notesEngineEls = document.querySelectorAll(".notes-engine");
+let notesEngine = null;
+function drawNotesEngine() {
+  const e = notesEngine;
+  notesEngineEls.forEach(el => {
+    el.hidden = !e || recMode() === "record";
+    el.textContent = !e ? "" : e.engine === "apple" ? "받아쓰기: Apple (이 Mac 안에서)"
+      : `받아쓰기: Whisper${e.note ? ` (${e.note})` : ""}`;
+    el.title = e && e.engine === "apple" ? "녹음 중에는 Apple 받아쓰기(한국어)로 가볍게 보여 주고, 멈춘 뒤 정밀 처리가 다시 받아써요" : "";
+  });
+}
+async function refreshNotesEngine() {
+  try {
+    const st = await (await fetch("/api/stt/status?notes=1")).json();
+    notesEngine = { engine: st.engine, note: st.reason };
+  } catch (e) { notesEngine = null; }
+  drawNotesEngine();
+}
+refreshNotesEngine();
 // 서버 시각(UTC, 예전 기록은 시간대 없이 저장됨)을 이 기기의 현지 시각 "MM-DD HH:mm"으로 보여 준다
 function localStamp(iso) {
   if (!iso) return "";
@@ -597,8 +619,14 @@ function connect(params, first) {
         if (m.lang) rec.lang = m.lang;
         rec.draft = m.draft || "";
         if (m.engine && (m.engine !== rec.engine || m.engine_note !== rec.engineNote)) {
+          const changed = rec.engine && m.engine !== rec.engine;
           rec.engine = m.engine; rec.engineNote = m.engine_note;
-          showEngine(m.engine, m.engine_note);
+          if (rec.translate) showEngine(m.engine, m.engine_note);
+          else {
+            notesEngine = { engine: m.engine, note: m.engine_note };
+            drawNotesEngine();
+            if (changed) setStatus(`녹음 중 · Whisper로 받아쓰기를 이어 가요 (${m.engine_note || "Apple 받아쓰기 오류"})`);
+          }
         }
         renderLive();
       } else if (m.type === "state") {

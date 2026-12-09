@@ -222,6 +222,8 @@
   .gl-form input { flex: 1; min-width: 0; border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; font-family: inherit; font-size: 0.85em; }
   .gl-meta { color: var(--muted); font-size: 0.78em; line-height: 1.6; }
   .gl-added { font-size: 0.82em; color: #047857; margin-top: 8px; }
+  .notes-engine { margin: -6px 0 12px; font-size: 0.75em; color: var(--muted); }
+  .notes-engine-mobile { margin: 6px 0 0; }
   .spk-row { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; font-size: 0.82em; color: var(--muted); }
 
   .retry-btn {
@@ -331,6 +333,7 @@
       <option value="8">8명</option><option value="9">9명</option><option value="10">10명</option>
     </select></div>
     <div class="spk-row">녹음 방식 <select class="mode-select" title="저전력: 녹음만 하고 멈춘 뒤 한 번에 받아써요 (밖에서 오래 녹음할 때)"><option value="live">실시간 받아쓰기</option><option value="record">저전력(녹음만)</option></select></div>
+    <div class="notes-engine" hidden></div>
     <button class="new-btn rec-btn">녹음 시작</button>
     <button class="btn btn-ghost upload-btn" title="휴대폰 녹음(m4a·3gp·amr), 음원(mp3·wav·flac·ogg), 동영상(mp4·mov·mkv·webm)을 올리면 받아써요. 여기에 끌어다 놓아도 돼요">파일 올리기</button>
     <div class="upload-box" hidden><div class="upload-name"></div><div class="progress"><i></i></div><div class="upload-text progress-text"></div><div class="resume-btns"><button class="btn btn-ghost upload-retry" hidden>이어 올리기</button><button class="btn btn-ghost upload-cancel">취소</button></div></div>
@@ -382,6 +385,7 @@
           <button class="btn btn-primary rec-btn">녹음 시작</button>
           <button class="btn btn-ghost upload-btn" title="녹음·음원·동영상 파일을 올리면 받아써요">파일 올리기</button>
         </div>
+        <div class="notes-engine notes-engine-mobile" hidden></div>
       </div>
 
       <!-- 끝난 녹음을 볼 때만 보인다: 기본은 요약, 대화 줄은 "대화 내용"으로 들어가서 본다 (녹음 중에는 숨김) -->
