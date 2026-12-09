@@ -682,14 +682,19 @@ function renderMapping(g) {
   box.hidden = !t;
   if (!t) return;
   const auto = t.auto_forms || [];
-  const chip = (f, del) => `<span class="gl-form-chip${del ? "" : " auto"}">${escapeHtml(f)}${del ? `<button data-form="${escapeHtml(f)}" title="이 표기 지우기">×</button>` : ""}</span>`;
+  const keep = new Set(t.keep_forms || []);  // 화면에서 되돌려 "바꾸지 않음"이 된 표기: 줄을 그어 보인다
+  const chip = (f, del) => `<span class="gl-form-chip${del ? "" : " auto"}${keep.has(f) ? " kept" : ""}">${escapeHtml(f)}${del ? `<button data-form="${escapeHtml(f)}" title="이 표기 지우기">×</button>` : ""}</span>`;
   box.innerHTML = `
-    <div class="gl-map-head">${escapeHtml([...auto, ...t.misheard_as].join(", ") || "(표기 없음)")} → <b>${escapeHtml(t.term)}</b></div>
+    <div class="gl-map-head">${escapeHtml([...auto, ...t.misheard_as].filter(f => !keep.has(f)).join(", ") || "(표기 없음)")} → <b>${escapeHtml(t.term)}</b></div>
     <div class="gl-map-row"><span class="gl-map-label">자동 표기</span>${auto.map(f => chip(f, false)).join("") || `<span class="gl-map-none">없음 (약어·발음 표에 없는 용어)</span>`}</div>
     <div class="gl-map-row"><span class="gl-map-label">저장된 표기</span>${t.misheard_as.map(f => chip(f, true)).join("") || `<span class="gl-map-none">없음</span>`}</div>
+    ${(t.keep_forms || []).length ? `<div class="gl-map-row"><span class="gl-map-label">바꾸지 않음</span>${t.keep_forms.map(f => `<span class="gl-form-chip">${escapeHtml(f)}<button data-keep="${escapeHtml(f)}" title="다시 바꾸게 하기">×</button></span>`).join("")}</div>` : ""}
     <form class="gl-map-form"><input name="form" placeholder="이렇게 잘못 받아써요 (예: 핸도버)" autocomplete="off" maxlength="40"><button class="btn btn-ghost" type="submit">표기 추가</button></form>
     <div class="gl-map-note">${g.fix_enabled ? "정밀 처리 뒤 이 표기들을 용어로 바꿔요. 이미 끝난 녹음은 '다시 처리'를 눌러야 바뀌어요." : "용어 고치기가 꺼져 있어요 (GLOSSARY_FIX=0)."} 한글이 들어간 표기만 바꾸는 데 써요.</div>`;
   const path = `/api/glossary/terms/${encodeURIComponent(t.term)}/misheard`;
+  box.querySelectorAll("button[data-keep]").forEach(b => b.addEventListener("click", async () => {
+    renderGlossary(await safeFetchJson(`/api/glossary/terms/${encodeURIComponent(t.term)}/keep/${encodeURIComponent(b.dataset.keep)}`, { method: "DELETE" }, 0));
+  }));
   box.querySelectorAll("button[data-form]").forEach(b => b.addEventListener("click", async () => {
     renderGlossary(await safeFetchJson(`${path}/${encodeURIComponent(b.dataset.form)}`, { method: "DELETE" }, 0));
   }));
@@ -1065,14 +1070,26 @@ function speakerColor(name) {
 }
 
 // 용어 고치기가 바꾼 단어를 글 안에서 살짝 표시한다. fixes: [{line, from, to}] (line은 결과 줄 번호, 없으면 전체 글)
-function markFixed(html, fixes) {
+// 용어 바꾸기 표시: 바꾼 용어는 노란 표시(누르면 원래 표기로 되돌리기), 흔한 한국어 단어라 바꾸지 않고 제안만 한 것은
+// 점선 밑줄과 "용어?"(누르면 바꾸기 / 바꾸지 않기). line이 있으면 누를 수 있다
+function markFixed(html, fixes, line) {
   if (!fixes.length) return html;
-  // 긴 용어부터 한 번에 찾는다 ("VoLTE" 안의 "LTE"를 따로 감싸지 않게)
-  const from = new Map();
-  fixes.forEach(f => from.has(escapeHtml(f.to)) || from.set(escapeHtml(f.to), f.from));
-  const re = new RegExp([...from.keys()].sort((a, b) => b.length - a.length)
+  // 긴 것부터 한 번에 찾는다 ("VoLTE" 안의 "LTE"를 따로 감싸지 않게). 바꾼 것은 용어(to)를, 제안은 원래 표기(from)를 찾는다
+  const found = new Map();
+  fixes.forEach(f => {
+    const key = escapeHtml(f.suggest ? f.from : f.to);
+    if (!found.has(key)) found.set(key, f);
+  });
+  const re = new RegExp([...found.keys()].sort((a, b) => b.length - a.length)
     .map(t => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g");
-  return html.replace(re, m => `<mark class="fixed" title="원래 받아쓴 표기: ${escapeHtml(from.get(m)).replace(/"/g, "&quot;")}">${m}</mark>`);
+  const q = s => escapeHtml(s).replace(/"/g, "&quot;");
+  return html.replace(re, m => {
+    const f = found.get(m);
+    const data = line == null ? "" : ` data-line="${line}" data-from="${q(f.from)}" data-to="${q(f.to)}" role="button" tabindex="0"`;
+    return f.suggest
+      ? `<mark class="suggest"${data} title="${q(f.to)}일 수 있어요. 누르면 바꾸거나 그대로 둬요">${m}<small>${escapeHtml(f.to)}?</small></mark>`
+      : `<mark class="fixed"${data} title="원래 받아쓴 표기: ${q(f.from)}${line == null ? "" : ". 누르면 되돌려요"}">${m}</mark>`;
+  });
 }
 
 function renderTranscript(text, fixes) {
@@ -1096,15 +1113,19 @@ function renderTranscript(text, fixes) {
 
 // "이번 녹음에서 고친 용어 N곳": 펼치면 원래 표기 → 바꾼 표기 (같은 것은 묶어서 횟수)
 function glossaryFixHtml(data) {
-  const fx = data.glossary_fix || [];
-  if (!fx.length) return "";
+  const all = data.glossary_fix || [];
+  const fx = all.filter(f => !f.suggest);
+  const sug = all.filter(f => f.suggest).length;
+  const sugNote = sug ? `<div class="gl-meta">흔한 낱말이라 바꾸지 않고 제안만 한 곳 ${sug}곳: "대화 내용"에서 점선 밑줄을 눌러 바꿀 수 있어요.</div>` : "";
+  if (!fx.length) return sugNote;
   const groups = new Map();
   fx.forEach(f => { const k = `${f.from}\u0000${f.to}`; groups.set(k, (groups.get(k) || 0) + 1); });
   const rows = [...groups].sort((a, b) => b[1] - a[1]).map(([k, n]) => {
     const [from, to] = k.split("\u0000");
     return `<li>${escapeHtml(from)} → <b>${escapeHtml(to)}</b>${n > 1 ? ` <span class="muted">${n}번</span>` : ""}</li>`;
   }).join("");
-  return `<details class="gl-fixed"><summary>이번 녹음에서 고친 용어 ${fx.length}곳</summary><ul>${rows}</ul></details>`;
+  return `<details class="gl-fixed"><summary>이번 녹음에서 고친 용어 ${fx.length}곳</summary><ul>${rows}</ul>
+    <div class="gl-meta">잘못 바뀐 곳은 "대화 내용"에서 노란 표시를 눌러 되돌려요.</div></details>` + sugNote;
 }
 
 // 끝난 녹음의 대화 줄: 이름(누르면 이름 붙이기)과 아바타(누르면 이 줄의 화자 바꾸기)
@@ -1126,12 +1147,40 @@ function renderLines(data) {
           <select class="line-spk" data-i="${i}" aria-label="이 줄의 화자">${opts}</select></label>
         <div><div class="name"><button class="name-btn" data-spk="${l.speaker}" style="color:${color}" title="이름 붙이기">${escapeHtml(label(l.speaker))}</button>
           <span class="line-time">${fmtClock(l.start)}${l.edited ? " · 바꿈" : ""}</span></div>
-          <div class="text">${markFixed(escapeHtml(l.text), fixes.filter(f => f.line === i))}${l.tr ? `<span class="tr-under">${escapeHtml(l.tr)}</span>` : ""}</div></div>
+          <div class="text">${markFixed(escapeHtml(l.text), fixes.filter(f => f.line === i), i)}${l.tr ? `<span class="tr-under">${escapeHtml(l.tr)}</span>` : ""}</div></div>
       </div>`;
     }).join("");
 }
 
 function bindLines(data) {
+  // 용어 바꾸기 고치기: 바꾼 용어는 되돌리고(앞으로 이 표기는 안 바꿈), 제안은 바꾸거나 그대로 둔다(앞으로 제안 안 함)
+  const termfix = async (m, action, done) => {
+    const form = new FormData();
+    form.append("line", m.dataset.line);
+    form.append("src", m.dataset.from);
+    form.append("dst", m.dataset.to);
+    form.append("action", action);
+    try {
+      renderResult(await safeFetchJson(`/api/recordings/${data.id}/termfix`, { method: "POST", body: form }, 0));
+      setStatus(done + " 요약에도 반영하려면 '요약 다시 만들기'를 눌러 주세요.");
+    } catch (e) { setStatus("용어 고치기 실패: " + e.message); }
+  };
+  transcriptEl.querySelectorAll("mark[data-line]").forEach(m => {
+    const open = e => {
+      e.stopPropagation();
+      const { from, to } = m.dataset;
+      openMenu(m, m.classList.contains("suggest") ? [
+        { head: `"${from}" → ${to}?` },
+        { label: `${to}(으)로 바꾸기`, run: () => termfix(m, "apply", `${to}(으)로 바꿨어요.`) },
+        { label: `"${from}" 그대로 두기 (다시 제안 안 함)`, run: () => termfix(m, "ignore", `"${from}"은(는) 앞으로 ${to}(으)로 제안하지 않아요.`) },
+      ] : [
+        { head: `받아쓴 표기 "${from}" → ${to}` },
+        { label: `"${from}"(으)로 되돌리기`, run: () => termfix(m, "revert", `되돌렸어요. 앞으로 "${from}"은(는) ${to}(으)로 바꾸지 않아요.`) },
+      ]);
+    };
+    m.addEventListener("click", open);
+    m.addEventListener("keydown", e => { if (e.key === "Enter") open(e); });
+  });
   transcriptEl.querySelectorAll(".name-btn").forEach(b => b.addEventListener("click", async () => {
     const n = b.dataset.spk;
     const cur = (data.speaker_names || {})[n] || "";
