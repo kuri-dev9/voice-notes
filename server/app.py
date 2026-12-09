@@ -1,7 +1,9 @@
 import asyncio
 import json
+import re
 import shutil
 import os
+import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -11,7 +13,8 @@ import requests
 from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
 
-from server.glossary import Glossary, ai_update
+from server import glossary as glossary_ai
+from server.glossary import Glossary
 from server import glossary_fix, summary
 from server.stream import StreamSession, pcm_to_wav
 
@@ -23,7 +26,7 @@ SUMMARIES_DIR = DATA_DIR / "summaries"
 TRANSLATIONS_DIR = DATA_DIR / "translations"
 META_FILE = DATA_DIR / "meta.json"
 # 용어집: 업무 용어(영어 약어 등)를 Whisper 힌트로 넣어 "볼트"→"VoLTE"처럼 바르게 받아쓰게 한다.
-# 녹음이 끝날 때마다 AI가 전사본을 읽고 갱신한다 (server/glossary.py). 처음 만들 때 glossary.txt가 있으면 기본값으로 쓴다.
+# 녹음이 끝날 때마다 이 Mac의 gemma4(Ollama)가 전사본을 읽고 갱신한다 (server/glossary.py). 처음 만들 때 glossary.txt가 있으면 기본값으로 쓴다.
 GLOSSARY = Glossary(DATA_DIR / "glossary.json", seed_txt=DATA_DIR / "glossary.txt")
 
 # 올린 녹음·동영상 파일: 원본은 originals/에 보관하고, 워커가 소리만 뽑아 recordings/{id}.wav로 바꾼다
@@ -40,7 +43,6 @@ for d in (RECORDINGS_DIR, TRANSCRIPTS_DIR, SUMMARIES_DIR, ORIGINALS_DIR, UPLOADS
 # 전사/화자 분리는 macOS에서 직접 실행하는 추론 워커(worker/app.py)가 맡는다.
 # Docker 컨테이너는 Mac GPU에 접근할 수 없기 때문. 컨테이너에서는 host.docker.internal로 호스트에 닿는다.
 WORKER_URL = os.environ.get("WORKER_URL", "http://host.docker.internal:8096").rstrip("/")
-ANTHROPIC_MODEL = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-5")
 # 정밀 처리 결과에서 한글로 적힌 영어 용어("틸트", "볼트")를 용어집 표기로 고친다 (server/glossary_fix.py). 기본 꺼짐
 GLOSSARY_FIX = os.environ.get("GLOSSARY_FIX", "1").lower() in ("1", "true", "on")
 
@@ -175,6 +177,16 @@ def remap_names(anchors: dict, new_lines: list[dict]) -> tuple[dict, list[str]]:
             used.add(name)
     return out, [n for n in anchors if n not in used]
 
+# meta.json은 요청 처리와 뒤에서 도는 처리(받아쓰기·요약)가 같이 읽고 쓴다. 읽고-고치고-쓰기를 이 잠금 안에서 한다
+_meta_lock = threading.RLock()
+# 사용자가 화면에서 바꾸는 값과 요약이 만든 값. 뒤에서 도는 처리는 시작할 때 읽어 둔 entry를 끝에 통째로 쓰는데,
+# 그 사이 바꾼 이름·목록·휴지통이 옛 값으로 돌아가지 않게 저장할 때 늘 지금 저장된 값을 유지한다
+# (이 값들은 patch_meta로만 바꾼다)
+STICKY_FIELDS = ("title", "list_id", "deleted_at", "brief", "summary_title")
+# 처리 중이라 지울 수 없는 상태
+BUSY_STATUSES = {"recording", "transcribing", "summarizing", "queued", "converting"}
+
+
 def read_meta() -> list[dict]:
     if not META_FILE.exists():
         return []
@@ -192,12 +204,32 @@ def get_meta(rec_id: str) -> dict | None:
     return next((i for i in read_meta() if i["id"] == rec_id), None)
 
 
-def upsert_meta(entry: dict) -> None:
-    items = read_meta()
-    items = [i for i in items if i["id"] != entry["id"]]
-    items.append(entry)
-    items.sort(key=lambda i: i["created_at"], reverse=True)
-    write_meta(items)
+def upsert_meta(entry: dict, keep_sticky: bool = True) -> None:
+    with _meta_lock:
+        items = read_meta()
+        old = next((i for i in items if i["id"] == entry["id"]), None)
+        if old is not None and keep_sticky:
+            entry = {k: v for k, v in entry.items() if k not in STICKY_FIELDS}
+            entry.update({k: old[k] for k in STICKY_FIELDS if k in old})
+        items = [i for i in items if i["id"] != entry["id"]]
+        items.append(entry)
+        items.sort(key=lambda i: i["created_at"], reverse=True)
+        write_meta(items)
+
+
+def patch_meta(rec_id: str, **fields) -> dict | None:
+    """지금 저장된 entry에 fields만 바꿔 쓴다 (값이 None이면 지운다). 이름·목록·휴지통·짧은 요약은 이걸로만 바꾼다"""
+    with _meta_lock:
+        entry = get_meta(rec_id)
+        if entry is None:
+            return None
+        for k, v in fields.items():
+            if v is None:
+                entry.pop(k, None)
+            else:
+                entry[k] = v
+        upsert_meta(entry, keep_sticky=False)
+        return entry
 
 
 @app.get("/health")
@@ -218,8 +250,10 @@ def get_glossary():
         # auto_forms: 정밀 처리 뒤 용어 고치기(glossary_fix)가 자동으로 만들어 쓰는 한글 표기. misheard_as는 저장된 표기
         "terms": [{**t, "score": round(score(t), 2), "auto_forms": glossary_fix.auto_forms(t["term"])} for t in ranked(data["terms"])],
         "fix_enabled": GLOSSARY_FIX,
-        "history": data["history"][-10:][::-1],
-        "ai_enabled": bool(os.environ.get("ANTHROPIC_API_KEY")),
+        # 예전에 Claude 키가 없어 건너뛴 기록은 지금 설정과 상관없어 보이지 않는다 (파일에는 남아 있다)
+        "history": [h for h in data["history"] if "ANTHROPIC_API_KEY" not in (h.get("note") or "")][-10:][::-1],
+        "ai_enabled": glossary_ai.enabled(),
+        "ai_model": summary.OLLAMA_MODEL,
     }
 
 
@@ -265,13 +299,148 @@ def refresh_glossary_from(rec_id: str, background_tasks: BackgroundTasks):
     txt = TRANSCRIPTS_DIR / f"{rec_id}.txt"
     if get_meta(rec_id) is None or not txt.exists():
         raise HTTPException(404, "전사본이 없어요")
-    background_tasks.add_task(ai_update, GLOSSARY, rec_id, txt.read_text(encoding="utf-8"), ANTHROPIC_MODEL)
+    background_tasks.add_task(update_glossary, rec_id, txt.read_text(encoding="utf-8"))
     return {"ok": True}
 
 
 @app.get("/api/recordings")
 def list_recordings():
+    """휴지통에 넣은 것(deleted_at)까지 모두 준다. 화면이 목록·휴지통으로 나눠 보여 준다"""
     return read_meta()
+
+
+# ---------- 녹음 이름·목록·휴지통 ----------
+# 사용자 목록 data/lists.json: [{id, name, created_at}]. 녹음은 meta.list_id로 목록 하나에만 들어간다
+LISTS_FILE = DATA_DIR / "lists.json"
+TITLE_MAX = 80
+
+
+def read_lists() -> list[dict]:
+    return json.loads(LISTS_FILE.read_text(encoding="utf-8")) if LISTS_FILE.exists() else []
+
+
+def write_lists(lists: list[dict]) -> None:
+    tmp = LISTS_FILE.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(lists, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(LISTS_FILE)
+
+
+def _clean_name(name: str, limit: int) -> str:
+    return " ".join(name.split())[:limit]
+
+
+def _must_meta(rec_id: str) -> dict:
+    entry = get_meta(rec_id)
+    if entry is None:
+        raise HTTPException(404, "녹음이 없어요")
+    return entry
+
+
+def _busy(entry: dict) -> bool:
+    return entry.get("status") in BUSY_STATUSES or entry["id"] in SESSIONS
+
+
+@app.post("/api/recordings/{rec_id}/title")
+def set_title(rec_id: str, title: str = Form("")):
+    """녹음 이름 (빈 이름이면 지워서 날짜로 보인다). 처리 중에도 바꿀 수 있다"""
+    _must_meta(rec_id)
+    return patch_meta(rec_id, title=_clean_name(title, TITLE_MAX) or None)
+
+
+@app.post("/api/recordings/{rec_id}/list")
+def set_list(rec_id: str, list_id: str = Form("")):
+    """녹음을 목록으로 옮긴다 (빈 값이면 목록에서 뺀다)"""
+    _must_meta(rec_id)
+    if list_id and not any(x["id"] == list_id for x in read_lists()):
+        raise HTTPException(404, "목록이 없어요")
+    return patch_meta(rec_id, list_id=list_id or None)
+
+
+@app.post("/api/recordings/{rec_id}/trash")
+def trash_recording(rec_id: str):
+    """휴지통으로 보낸다 (파일은 그대로). 녹음·처리 중인 것은 막는다"""
+    entry = _must_meta(rec_id)
+    if _busy(entry):
+        raise HTTPException(409, "녹음하거나 처리하는 중이라 지울 수 없어요. 끝난 뒤에 지워 주세요.")
+    return patch_meta(rec_id, deleted_at=utc_now("seconds"))
+
+
+@app.post("/api/recordings/{rec_id}/untrash")
+def untrash_recording(rec_id: str):
+    _must_meta(rec_id)
+    return patch_meta(rec_id, deleted_at=None)
+
+
+@app.delete("/api/recordings/{rec_id}")
+def delete_recording(rec_id: str):
+    """완전 삭제: 휴지통에 있는 녹음만, 녹음·받아쓴 글·요약·번역 파일까지 지운다 (되돌릴 수 없음)"""
+    entry = _must_meta(rec_id)
+    if not entry.get("deleted_at"):
+        raise HTTPException(409, "휴지통에 넣은 녹음만 완전히 지울 수 있어요")
+    if _busy(entry):
+        raise HTTPException(409, "처리하는 중이라 지울 수 없어요")
+    if not re.fullmatch(r"[0-9A-Za-z_]+", rec_id):
+        raise HTTPException(400, "bad id")
+    removed = 0
+    for d in (RECORDINGS_DIR, ORIGINALS_DIR, TRANSCRIPTS_DIR, SUMMARIES_DIR, TRANSLATIONS_DIR):
+        for f in d.glob(f"{rec_id}.*"):
+            f.unlink(missing_ok=True)
+            removed += 1
+    with _meta_lock:
+        write_meta([i for i in read_meta() if i["id"] != rec_id])
+    return {"id": rec_id, "removed_files": removed}
+
+
+@app.get("/api/lists")
+def get_lists():
+    return read_lists()
+
+
+@app.post("/api/lists")
+def create_list(name: str = Form(...)):
+    name = _clean_name(name, 40)
+    if not name:
+        raise HTTPException(400, "목록 이름을 적어 주세요")
+    with _meta_lock:
+        lists = read_lists()
+        if any(x["name"] == name for x in lists):
+            raise HTTPException(409, f"'{name}' 목록이 이미 있어요")
+        lists.append({"id": uuid.uuid4().hex[:8], "name": name, "created_at": utc_now("seconds")})
+        write_lists(lists)
+    return lists
+
+
+@app.post("/api/lists/{list_id}")
+def rename_list(list_id: str, name: str = Form(...)):
+    name = _clean_name(name, 40)
+    if not name:
+        raise HTTPException(400, "목록 이름을 적어 주세요")
+    with _meta_lock:
+        lists = read_lists()
+        item = next((x for x in lists if x["id"] == list_id), None)
+        if item is None:
+            raise HTTPException(404, "목록이 없어요")
+        if any(x["name"] == name and x["id"] != list_id for x in lists):
+            raise HTTPException(409, f"'{name}' 목록이 이미 있어요")
+        item["name"] = name
+        write_lists(lists)
+    return lists
+
+
+@app.delete("/api/lists/{list_id}")
+def delete_list(list_id: str):
+    """목록만 지운다. 안의 녹음은 "목록 없음"으로 간다"""
+    with _meta_lock:
+        lists = read_lists()
+        if not any(x["id"] == list_id for x in lists):
+            raise HTTPException(404, "목록이 없어요")
+        write_lists([x for x in lists if x["id"] != list_id])
+        items = read_meta()
+        for i in items:
+            if i.get("list_id") == list_id:
+                i.pop("list_id")
+        write_meta(items)
+    return read_lists()
 
 
 @app.get("/api/recordings/{rec_id}")
@@ -350,9 +519,24 @@ def process_recording(rec_id: str, audio_path: Path, attempt: int = 1) -> None:
         process_failed(rec_id, audio_path, attempt, entry, e)
         return
     # 다음 녹음부터 더 정확히 받아쓰도록 이번 전사본으로 용어집을 갱신한다 (실패해도 녹음 처리에는 영향 없음)
+    update_glossary(rec_id, transcript)
+
+
+def wait_live_done(rec_id: str | None = None) -> None:
+    """Ollama(요약·용어집)는 Whisper와 같은 GPU를 쓴다: 실시간 받아쓰기가 밀리지 않게 실시간 녹음이 끝날 때까지 미룬다"""
+    waited = 0
+    while live_recording_active():
+        if not waited and rec_id:
+            patch_meta(rec_id, summary_wait=True)
+        time.sleep(5)
+        waited += 5
+
+
+def update_glossary(rec_id: str, transcript: str) -> None:
     try:
-        result = ai_update(GLOSSARY, rec_id, transcript, ANTHROPIC_MODEL)
-        upsert_meta({**(get_meta(rec_id) or entry), "glossary_update": {k: result.get(k) for k in ("status", "added", "confirmed")}})
+        wait_live_done()
+        result = glossary_ai.ai_update(GLOSSARY, rec_id, transcript)
+        patch_meta(rec_id, glossary_update={k: result.get(k) for k in ("status", "added", "confirmed")})
     except Exception as e:
         print(f"[voice-notes] {rec_id} 용어집 갱신 실패: {e}")
         GLOSSARY.record_error(rec_id, str(e)[:300])
@@ -362,25 +546,27 @@ def write_summary(rec_id: str, transcript: str) -> None:
     """요약을 만들어 저장하고 meta에 출처(summary_info)나 실패 이유(summary_error)를 남긴다. 실패해도 예외를 내지 않는다
     (요약이 안 돼도 받아쓰기 결과는 정상으로 끝나야 한다)"""
     if summary.backend() == "ollama":
-        # 로컬 요약은 Whisper와 같은 GPU를 쓴다: 실시간 받아쓰기가 밀리지 않게 실시간 녹음이 끝날 때까지 미룬다
-        waited = 0
-        while live_recording_active():
-            if not waited:
-                upsert_meta({**(get_meta(rec_id) or {}), "summary_wait": True})
-            time.sleep(5)
-            waited += 5
+        wait_live_done(rec_id)
     try:
         res = summary.summarize(transcript) if transcript else None
     except Exception as e:  # 연결 실패·시간 초과·빈 응답
         print(f"[voice-notes] {rec_id} 요약 실패: {e}")
         upsert_meta({**(get_meta(rec_id) or {}), "summary_error": str(e)[:300], "summary_wait": None})
         return
-    entry = {**(get_meta(rec_id) or {}), "summary_error": None, "summary_wait": None}
+    fields = {"summary_error": None, "summary_wait": None}
     if res:
         text, info = res
+        text, title, brief = summary.split(text)
         (SUMMARIES_DIR / f"{rec_id}.txt").write_text(text, encoding="utf-8")
-        entry["summary_info"] = {**info, "label": summary.label(info), "at": utc_now("seconds")}
-    upsert_meta(entry)
+        fields.update(summary_info={**info, "label": summary.label(info), "at": utc_now("seconds")},
+                      summary_title=title or None, brief=brief or None)
+        if not brief:
+            # 예전 형식으로 답했거나 짧은 요약을 빠뜨렸다: 요약으로 따로 만든다 (실패해도 요약은 그대로)
+            try:
+                fields["brief"] = summary.brief_from_summary(text) or None
+            except Exception as e:
+                print(f"[voice-notes] {rec_id} 짧은 요약 실패: {e}")
+    patch_meta(rec_id, **fields)
 
 
 def resummarize(rec_id: str, transcript: str) -> None:
@@ -569,7 +755,8 @@ def transcribe_partial(
 
 # ---------- 다시 처리 / 되돌리기 ----------
 # 끝난 녹음을 지금 용어집·거르기·VAD 건너뛰기로 처음부터 다시 받아쓴다. 덮어쓰기 전 결과를 직전 1개 보관한다.
-RESULT_FIELDS = ("speakers", "voices", "timing", "processed_at", "glossary_update", "summary_info", "summary_error", "speaker_names", "speaker_anchors")
+RESULT_FIELDS = ("speakers", "voices", "timing", "processed_at", "glossary_update", "summary_info", "summary_error", "speaker_names", "speaker_anchors",
+                 "brief", "summary_title")
 
 
 def _result_files(rec_id: str, suffix: str = "") -> list[tuple[Path, Path]]:
@@ -630,7 +817,7 @@ def restore_recording(rec_id: str):
     entry = {**entry, **entry["prev"], "status": "done"}
     entry.pop("prev")
     entry.pop("error", None)
-    upsert_meta(entry)
+    upsert_meta(entry, keep_sticky=False)  # 짧은 요약·제목도 보관해 둔 것으로 (이름·목록은 entry에 지금 값 그대로)
     return get_recording(rec_id)
 
 
@@ -783,12 +970,15 @@ def export_recording(rec_id: str, fmt: str = "md", tz: int = 0):
     else:
         summ = (data.get("summary") or "요약이 없어요.").strip()
         summ = "\n".join("#" + l if l.startswith("#") else l for l in summ.splitlines())  # 요약의 ## → ###
-        title = f"# 녹음 {when}" + (f" · {data['filename']}" if data.get("filename") else "")
+        title = (f"# {data['title']} ({when})" if data.get("title") else f"# 녹음 {when}") + \
+            (f" · {data['filename']}" if data.get("filename") else "")
         convo_md = "\n\n".join(f"**{who}** `{ts.strip()[1:-1]}`  \n{text}" if who else text for ts, who, text in convo)
         body = f"{title}\n\n## 요약\n\n{summ}\n\n## 대화\n\n{convo_md}\n"
         media = "text/markdown; charset=utf-8"
         fmt = "md"
-    fname = f"음성노트_{local.strftime('%Y%m%d_%H%M')}.{fmt}"
+    # 이름을 붙였으면 파일 이름에도 (파일 이름에 못 쓰는 글자는 _로)
+    safe = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", data.get("title") or "").strip(" ._")[:60]
+    fname = f"{safe}_{local.strftime('%Y%m%d_%H%M')}.{fmt}" if safe else f"음성노트_{local.strftime('%Y%m%d_%H%M')}.{fmt}"
     return Response(body, media_type=media, headers={
         "Content-Disposition": f"attachment; filename=\"voice-note.{fmt}\"; filename*=UTF-8''{quote(fname)}"})
 
