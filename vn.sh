@@ -3,12 +3,17 @@
 set -euo pipefail
 
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SELF="$(pwd)/$(basename "${BASH_SOURCE[0]}")"
 
 PORT="$(grep -E '^VOICE_NOTES_PORT=' .env 2>/dev/null | cut -d= -f2 || true)"
 PORT="${PORT:-8095}"
 
 TUNNEL_LOG=/tmp/vn_cf_tunnel.log
 TUNNEL_PID_FILE=/tmp/vn_cf_tunnel.pid
+# 터널 감시: 주소가 죽으면 새로 띄운다 (임시 터널이라 주소가 바뀐다)
+WATCH_LOG=/tmp/vn_cf_watch.log
+WATCH_PID_FILE=/tmp/vn_cf_watch.pid
+WATCH_SEC="${VN_WATCH_SEC:-30}"  # 확인 간격(초). 시험할 때만 줄인다
 
 # 추론 워커: Docker는 Mac GPU에 접근할 수 없어서 모델 추론만 macOS에서 직접 실행한다.
 # 127.0.0.1에만 열고, 컨테이너는 host.docker.internal로 접근한다.
@@ -109,17 +114,20 @@ usage() {
   cat <<'USAGE'
 사용법: ./vn.sh <command>
 
-  up        워커 기동 -> 이미지 빌드 -> 컨테이너 기동 -> cloudflared 터널 시작 (전체 스택)
+  up        워커 기동 -> 이미지 빌드 -> 컨테이너 기동 -> cloudflared 터널 + 터널 감시 시작 (전체 스택)
             --local 을 붙이면 터널 없이 로컬(http://localhost:포트)에서만 띄운다
-  down      터널 종료 + 컨테이너 정지 + 워커 종료 (데이터 볼륨은 유지)
-  restart   설정(.env) 변경 반영 후 재기동 (컨테이너 재생성) + 터널 확인 + 접속 URL 출력
-  rebuild   소스 변경 반영 후 재빌드 + 재기동 + 터널 확인 + 접속 URL 출력
+  down      터널 감시·터널 종료 + 컨테이너 정지 + 워커 종료 (데이터 볼륨은 유지)
+  restart   설정(.env) 변경 반영 후 재기동 (컨테이너 재생성) + 터널 확인·감시 + 접속 URL 출력
+  rebuild   소스 변경 반영 후 재빌드 + 재기동 + 터널 확인·감시 + 접속 URL 출력
             둘 다 --local 을 붙이면 터널은 건드리지 않는다. 터널이 이미 떠 있으면 주소를 그대로 유지한다
-  status    워커 + 컨테이너 + 터널 상태
+  status    워커 + 컨테이너 + 터널 + 터널 감시 상태
   logs      voice-notes 로그 팔로우
   health    워커/웹 /health 확인 (로컬)
   worker    워커만 관리: worker start|stop|restart|logs
-  tunnel    터널만 확인: 주소가 죽어 있으면 새로 띄우고 접속 URL 출력
+  tunnel    터널만 켜기: 주소가 죽어 있으면 새로 띄우고, 감시를 켜고, 접속 URL 출력
+            tunnel stop: 터널 감시와 터널을 끈다 (웹·워커는 그대로)
+            감시는 30초마다 주소를 확인해 두 번 연속 응답이 없으면 새로 띄우고 알림을 띄운다
+            (웹 서버가 꺼져 있는 동안에는 건드리지 않음, 기록: /tmp/vn_cf_watch.log)
   url       현재 터널 HTTPS 주소 출력
 USAGE
 }
@@ -171,6 +179,7 @@ after_restart() {
   echo "로컬 접속: http://localhost:${PORT}"
   if [ "${1:-}" != "--local" ]; then
     ensure_tunnel
+    start_watch
   fi
 }
 
@@ -179,6 +188,73 @@ stop_tunnel() {
     kill "$(cat "$TUNNEL_PID_FILE")" 2>/dev/null || true
     rm -f "$TUNNEL_PID_FILE"
   fi
+}
+
+watch_running() {
+  [ -f "$WATCH_PID_FILE" ] && kill -0 "$(cat "$WATCH_PID_FILE")" 2>/dev/null
+}
+
+start_watch() {
+  if watch_running; then
+    return 0
+  fi
+  nohup "$SELF" _watch >> "$WATCH_LOG" 2>&1 &
+  echo $! > "$WATCH_PID_FILE"
+  echo "터널 감시 시작: 주소가 죽으면 새로 띄워요 (기록: $WATCH_LOG)"
+}
+
+stop_watch() {
+  if watch_running; then
+    kill "$(cat "$WATCH_PID_FILE")" 2>/dev/null || true
+  fi
+  rm -f "$WATCH_PID_FILE"
+}
+
+notify() {
+  [ "$(uname)" = "Darwin" ] || return 0
+  osascript -e "display notification \"$1\" with title \"voice-notes\"" >/dev/null 2>&1 || true
+}
+
+# 터널 감시 루프 (start_watch가 백그라운드로 띄운다).
+# - 웹 서버가 꺼져 있으면(down, 재빌드 중) 터널을 건드리지 않는다.
+# - 잠깐의 네트워크 흔들림에 주소가 바뀌지 않게, 두 번 연속 응답이 없을 때만 새로 띄운다.
+# - 새로 띄우기에 실패하면(인터넷 끊김, Cloudflare 429 등) 60초부터 최대 10분까지 늘려 가며 다시 한다.
+watch_loop() {
+  local fails=0 wait=$WATCH_SEC backoff=60 restarts=0 url
+  echo "$(date '+%F %T') 감시 시작 (pid $$)"
+  while true; do
+    sleep "$wait"
+    if ! curl -s -m 5 -o /dev/null "http://127.0.0.1:${PORT}/health"; then
+      fails=0; wait=$WATCH_SEC
+      continue
+    fi
+    if tunnel_alive; then
+      fails=0; wait=$WATCH_SEC; backoff=60; restarts=0
+      continue
+    fi
+    fails=$((fails + 1))
+    if [ "$fails" -lt 2 ]; then
+      wait=$(( WATCH_SEC / 3 > 0 ? WATCH_SEC / 3 : 1 ))
+      continue
+    fi
+    echo "$(date '+%F %T') 터널 주소 응답 없음 -> 새로 띄움"
+    stop_tunnel
+    url=$(start_tunnel 2>&1 | grep -o 'https://[a-zA-Z0-9.-]*\.trycloudflare\.com' | head -1 || true)
+    if [ -n "$url" ]; then
+      echo "$(date '+%F %T') 새 주소: $url"
+      notify "터널 주소가 바뀌었어요: $url"
+      # 새 주소는 DNS에 퍼지기까지 잠깐 걸려서, 첫 확인은 넉넉히 기다린다.
+      # 새로 띄운 주소도 계속 응답이 없으면(인터넷 불안정 등) 주소를 너무 자주 바꾸지 않게 간격을 늘린다.
+      restarts=$((restarts + 1))
+      fails=0; backoff=60
+      wait=$(( WATCH_SEC * 3 * (1 << (restarts - 1)) ))
+      [ "$wait" -gt 600 ] && wait=600
+    else
+      echo "$(date '+%F %T') 새로 띄우기 실패, ${backoff}초 뒤 다시 (로그: $TUNNEL_LOG)"
+      wait=$backoff
+      backoff=$((backoff * 2 > 600 ? 600 : backoff * 2))
+    fi
+  done
 }
 
 case "${1:-}" in
@@ -190,12 +266,14 @@ case "${1:-}" in
     if [ "${2:-}" = "--local" ]; then
       echo "[3/3] 터널 생략 (--local). 접속: http://localhost:${PORT}"
     else
-      echo "[3/3] cloudflared 터널 시작..."
-      start_tunnel
+      echo "[3/3] cloudflared 터널 확인..."
+      ensure_tunnel
+      start_watch
     fi
     ;;
   down)
-    echo "[1/3] 터널 종료..."
+    echo "[1/3] 터널 감시·터널 종료..."
+    stop_watch
     stop_tunnel
     echo "[2/3] 컨테이너 정지..."
     docker compose down
@@ -231,6 +309,12 @@ case "${1:-}" in
     else
       echo "꺼짐"
     fi
+    echo "--- 터널 감시 ---"
+    if watch_running; then
+      echo "실행 중 (pid $(cat "$WATCH_PID_FILE"), 기록: $WATCH_LOG)"
+    else
+      echo "꺼짐"
+    fi
     ;;
   logs) docker compose logs -f -t voice-notes ;;
   health)
@@ -247,8 +331,16 @@ case "${1:-}" in
     esac
     ;;
   tunnel)
-    ensure_tunnel
+    if [ "${2:-}" = "stop" ]; then
+      stop_watch
+      stop_tunnel
+      echo "터널 감시와 터널을 껐어요"
+    else
+      ensure_tunnel
+      start_watch
+    fi
     ;;
+  _watch) watch_loop ;;
   url)
     grep -o 'https://[a-zA-Z0-9.-]*\.trycloudflare\.com' "$TUNNEL_LOG" 2>/dev/null | head -1
     ;;

@@ -192,14 +192,16 @@ cp .env.example .env
 ## `vn.sh` 명령어
 
 ```
-./vn.sh up          워커 기동 → 이미지 빌드 → 컨테이너 기동 → cloudflared 터널 시작 (전체 스택)
+./vn.sh up          워커 기동 → 이미지 빌드 → 컨테이너 기동 → cloudflared 터널 + 터널 감시 시작 (전체 스택)
 ./vn.sh up --local  위와 같지만 터널 없이 로컬에서만
-./vn.sh down        터널 종료 + 컨테이너 정지 + 워커 종료 (데이터는 유지)
-./vn.sh restart     .env 등 설정 변경 반영 후 컨테이너 재기동
-./vn.sh rebuild     소스(server/, Dockerfile, requirements.txt) 변경 반영 후 재빌드 + 재기동
-./vn.sh status      워커 + 컨테이너 + 터널 상태
+./vn.sh down        터널 감시·터널 종료 + 컨테이너 정지 + 워커 종료 (데이터는 유지)
+./vn.sh restart     .env 등 설정 변경 반영 후 컨테이너 재기동 (+ 터널 확인·감시, --local이면 생략)
+./vn.sh rebuild     소스(server/, Dockerfile, requirements.txt) 변경 반영 후 재빌드 + 재기동 (+ 터널 확인·감시)
+./vn.sh status      워커 + 컨테이너 + 터널 + 터널 감시 상태
 ./vn.sh logs        웹 서버 로그 팔로우
 ./vn.sh health      워커/웹 /health 확인 (로컬)
+./vn.sh tunnel      터널만 켜기 (죽어 있으면 새로 띄움) + 터널 감시 시작
+./vn.sh tunnel stop 터널 감시와 터널만 끄기 (웹·워커는 그대로)
 ./vn.sh url         현재 터널 HTTPS 주소 출력
 ./vn.sh worker start|stop|restart|logs   워커만 관리 (worker/ 코드 변경 시 restart)
 ```
@@ -216,8 +218,12 @@ cp .env.example .env
 - **마이크 에코 캔슬링**: 스피커로 재생 중인 소리(라디오 등)까지 녹음해야 하는 용도라서,
   브라우저의 에코 캔슬링/잡음 억제를 꺼둔 상태로 마이크를 엽니다 (`public/index.html`의
   `getUserMedia` 호출 참고). 기본값(켜짐)이었다면 "내 스피커에서 나는 소리"로 인식해 지워버립니다.
-- **무료 Cloudflare 터널**: `vn.sh up`을 할 때마다 주소가 바뀝니다. 고정 주소가 필요하면
+- **무료 Cloudflare 터널**: 터널을 새로 띄울 때마다 주소가 바뀝니다. 고정 주소가 필요하면
   Cloudflare 계정에 터널을 등록하는 방식으로 바꿔야 합니다 (현재는 미지원).
+- **터널 감시**: 터널을 켜면 감시도 같이 켜집니다. 30초마다 주소에 실제로 접속해 보고, 두 번 연속
+  응답이 없으면(네트워크가 끊겼다 돌아온 경우 등) 터널을 새로 띄운 뒤 macOS 알림으로 새 주소를
+  알려 줍니다. 웹 서버가 꺼져 있는 동안에는 건드리지 않고, 새 주소도 계속 응답이 없으면 간격을
+  최대 10분까지 늘립니다. 기록은 `/tmp/vn_cf_watch.log`, 현재 주소는 `./vn.sh url`.
 - **처리 중 컨테이너가 재시작되면**: 진행 중이던 작업은 끊기지만, 다음 기동 시 자동으로
   "실패" 상태로 전환되어 "다시 시도" 버튼이 뜹니다 (서버 쪽 원본 음성 파일은 보존됨).
 - **스피커로 튼 영상 받아쓰기**: 노트북 마이크로 스피커 소리를 받으면 여러 사람이 겹쳐 말하고 배경음이 섞인
