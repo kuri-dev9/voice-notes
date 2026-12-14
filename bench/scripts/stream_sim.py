@@ -16,6 +16,7 @@
 사용법: python stream_sim.py <wav> <정답 json> [속도배수=1.0] [--disconnect 초] [--speakers 녹음전인원] [--translate ko,en]
                              [--engine apple|whisper] [--no-post] [--out 결과.json]
 - --no-post: 멈춘 뒤 정밀 처리·요약을 하지 않는다 (서버 post=0). 실시간 결과만 재고 정밀 결과는 비운다
+- --light: 번역 녹음 '가볍게(번역 속도 우선)'를 켜고 시작한다 (서버 light=1)
 """
 import asyncio
 import json
@@ -52,6 +53,9 @@ speakers = opt("--speakers", 0, int)  # 녹음 전에 고른 화자 수 (0이면
 translate = opt("--translate", None)  # 실시간 번역 녹음 언어 쌍 (예: ko,en)
 engine = opt("--engine", None)        # 받아쓰기 엔진 (apple|whisper, 없으면 서버가 고름)
 no_post = "--no-post" in argv
+light = "--light" in argv
+if light:
+    argv.remove("--light")
 if no_post:
     argv.remove("--no-post")
 wav, ref_path = Path(argv[0]), Path(argv[1])
@@ -196,7 +200,7 @@ async def main():
     url = f"ws://{WEB}/ws/stream"
     q = "&".join(x for x in (f"spk_sim={spk_sim}" if spk_sim else "", f"num_speakers={speakers}" if speakers else "",
                              f"mode=translate&langs={translate}" if translate else "",
-                             f"engine={engine}" if engine else "", "post=0" if no_post else "") if x)
+                             f"engine={engine}" if engine else "", "post=0" if no_post else "", "light=1" if light else "") if x)
     ws = await websockets.connect(url + (f"?{q}" if q else ""), max_size=None)
     rx = asyncio.create_task(receiver(ws))
     t0 = time.perf_counter()
