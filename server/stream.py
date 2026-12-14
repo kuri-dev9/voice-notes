@@ -297,6 +297,9 @@ class StreamSession:
         self.after_tasks: set[asyncio.Task] = set()  # Apple 글로 먼저 번역한 발화의 Whisper 결과를 기다리는 일
         self.draft_sec = FAST_DRAFT_SEC if self.fast_tr else DRAFT_SEC
         self.deferred: list[int] = []  # 밀려서 미룬 발화 (초벌을 보여 두고 나중에 정식 번역)
+        # 가볍게(번역 속도 우선, 한·일(+영어)만, 녹음 중에도 켜고 끔): Whisper 다시 받아쓰기·빈 구간 채우기·늘어진 단어 떼기와
+        # 말하는 중 초벌(NLLB)을 끄고 Apple 글만으로 번역한다. gemma가 GPU를 혼자 쓴다. 밀림 방지가 미룬 줄의 초벌만 만든다
+        self.light = False
         # 저전력 모드: 오디오만 저장하고 받아쓰기·화자 판별은 전혀 하지 않는다 (멈춘 뒤 정밀 처리만)
         self.record_only = record_only
         self.glossary_off_until = 0.0  # 용어집 힌트가 대화와 맞지 않아 잠시 끈 경우, 다시 써 볼 시각(초)
@@ -681,9 +684,9 @@ class StreamSession:
         n = sum(k for _, k in confs)
         if n:
             u["conf"] = round(sum(c * k for c, k in confs) / n, 3)
-        if not self.draft_off and u.get("conf", 1.0) >= DRAFT_MIN_CONF and not fill:
+        if not self.draft_off and not self.light and u.get("conf", 1.0) >= DRAFT_MIN_CONF and not fill:
             self._draft_utterance(u)
-        if self.engine == "apple" and self.refine and u["end"] - u["start"] >= REFINE_MIN_SEC:
+        if self.engine == "apple" and self.refine and not self.light and u["end"] - u["start"] >= REFINE_MIN_SEC:
             # 말이 끝나자마자 시작해서, 번역(gemma)보다 먼저 GPU를 쓰게 한다. 번역은 이 결과를 기다렸다가 한다
             u["stt_task"] = asyncio.create_task(self._refine(u))
         self.draft = {"src": "", "tr": ""}
@@ -756,6 +759,16 @@ class StreamSession:
                 self.tr_dirty = True
                 continue
             await self._do_translate(i)
+
+    def set_light(self, on) -> bool:
+        light = bool(on) and self.fast_tr
+        if light != self.light:
+            self.light = light
+            self.tr_stats["light_toggles"] = self.tr_stats.get("light_toggles", 0) + 1
+            if light and self.draft["src"]:
+                self.draft = {"src": "", "tr": ""}  # 말하는 중 초벌을 바로 지운다
+                self.tr_dirty = True
+        return self.light
 
     def _behind(self, i: int) -> bool:
         """밀림 방지: 정식 번역이 말 끝보다 BACKLOG_SEC 넘게 밀렸고 뒤에 기다리는 발화가 있다 (한·일(+영어)만)"""
@@ -1041,7 +1054,7 @@ class StreamSession:
                 "first_lag_median": med(s.get("first_lags", [])), "first_lag_p90": p90(s.get("first_lags", [])),
                 "fast": self.fast_tr, "retranslates": s.get("retranslates", 0), "early_kept": s.get("early_kept", 0),
                 "fallbacks": s.get("fallbacks", 0), "first_token_median": med(s.get("firsts", [])),
-                "deferred": s.get("deferred", 0), "backlog_done": s.get("backlog_done", 0), "draft_left": s.get("draft_left", 0),
+                "light": self.light, "light_toggles": s.get("light_toggles", 0), "deferred": s.get("deferred", 0), "backlog_done": s.get("backlog_done", 0), "draft_left": s.get("draft_left", 0),
                 "sec_median": med(s["secs"]), "wait_median": med(s["waits"]),
                 "gpu_sec": round(sum(s["runs"]), 2),  # Ollama가 GPU를 쓴 시간 합
                 "backend": getattr(self.translator, "name", None), "model": getattr(self.translator, "model", None)}
@@ -1119,12 +1132,14 @@ class StreamSession:
     def _stretched(self, w: dict) -> bool:
         """한·일 Apple 번역 녹음: 다른 언어 말을 덮은 듯한 늘어진 저신뢰 단어인가 (STRETCH_SEC)"""
         dur = w["end"] - w["start"]
-        return (self.engine == "apple" and self.refine and bool(self.langs) and "ja" in self.langs and dur >= STRETCH_SEC
+        return (self.engine == "apple" and self.refine and not self.light and bool(self.langs) and "ja" in self.langs and dur >= STRETCH_SEC
                 and (w.get("conf", 1.0) < STRETCH_CONF or len(norm_word(w.get("word", ""))) / dur < STRETCH_RATE))
 
     async def _fill_gap(self, start: float) -> None:
         """한·일 Apple: 지난 확정 단어 끝에서 start까지 두 엔진이 모두 아무것도 안 냈는데 말소리가 있으면 그 구간을 따로 한
         발화로 닫는다 (Whisper가 다시 받아쓴다, FILL_GAP)"""
+        if self.light:
+            return  # 가볍게: Whisper를 안 쓰니 채울 수 없다
         a = self.committed_end
         if not (self.engine == "apple" and self.refine and self.langs and "ja" in self.langs) \
                 or a <= 0 or start - a < FILL_GAP:
@@ -1268,7 +1283,7 @@ class StreamSession:
     async def tick(self, force: bool = False) -> bool:
         """새 오디오를 반영한다. 화면에 보낼 변화가 있으면 True."""
         changed = await self._tick(force)
-        if not force and not self.draft_off:
+        if not force and not self.draft_off and not self.light:
             self._maybe_draft()
         return changed
 
@@ -1583,7 +1598,7 @@ class StreamSession:
             "open": {"speaker": self.open_speaker, "text": "".join(w["word"] for w in self.open_utt).strip()},
             "tentative": self.tentative,
             "engine": self.engine, "engine_note": self.engine_note,
-            **({"lang": self._live_lang(), "draft": self.draft["tr"]} if self.langs else {}),
+            **({"lang": self._live_lang(), "draft": self.draft["tr"], "light": self.light} if self.langs else {}),
             "audio_sec": round(self.now, 2),
             "committed_end": round(self.committed_end, 2),
         }

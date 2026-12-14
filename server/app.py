@@ -1240,7 +1240,7 @@ async def ticker(sess: StreamSession) -> None:
 @app.websocket("/ws/stream")
 async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_sim: float = 0.0, mode: str = "",
                     reload: int = 0, langs: str = "ko,en", engine: str = "", glossary_on: int = 0, refine: int = -1,
-                    post: int = 1):
+                    post: int = 1, light: int = 0):
     await ws.accept()
     sess = SESSIONS.get(resume) if resume else None
     if resume and sess is None:
@@ -1274,6 +1274,7 @@ async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_
                              refine=None if refine < 0 else bool(refine))
         # post=0: 시험용. 녹음을 멈춘 뒤 정밀 처리·요약을 하지 않는다 (실시간 결과만 재고 바로 지울 때 whisper·gemma가 안 돌게)
         sess.post = bool(post)
+        sess.set_light(light)  # 가볍게 (번역 속도 우선): 한·일(+영어)만, 녹음 중에도 {"type": "light"}로 바꾼다
         SESSIONS[rec_id] = sess
         upsert_meta({"id": rec_id, "created_at": utc_now(), "status": "recording",
                      "live": not record_only, "record_only": record_only or None,
@@ -1301,7 +1302,9 @@ async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_
                 sess.feed(msg["bytes"])
             elif msg.get("text"):
                 data = json.loads(msg["text"])
-                if data.get("type") == "stop":
+                if data.get("type") == "light":
+                    await ws.send_json({"type": "light", "on": sess.set_light(data.get("on"))})
+                elif data.get("type") == "stop":
                     sess.ws = None
                     await finalize_stream(sess)
                     await ws.send_json({"type": "final", "id": sess.id, "lines": sess.lines,
