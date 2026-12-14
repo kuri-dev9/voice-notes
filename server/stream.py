@@ -101,6 +101,7 @@ DRAFT_GROW = 12          # 늘어난 글자가 이보다 적으면(영어 3단�
 # 한·일(+영어) 회의: 말하는 중 초벌을 더 자주. 글자가 이만큼만 늘어도, 이 간격마다 새로 번역한다 (초벌은 CPU NLLB라 GPU와 안 겹친다)
 FAST_DRAFT_SEC = float(os.environ.get("STREAM_FAST_DRAFT_SEC", "0.7"))
 FAST_DRAFT_GROW = 2
+RETR_RATIO = 0.9  # 먼저 번역한 Apple 글과 Whisper 글이 이보다 덜 닮았을 때만(또는 숫자가 다를 때) 다시 번역해 바꾼다
 _CJK_LANGS = {"ko", "ja", "zh"}
 # 다시 받아쓰지 않은 짧은 Apple 조각(REFINE_MIN_SEC 미만)이 신뢰도가 이보다 낮으면 지운다. 다른 언어 말 끝을 억지로
 # 받아쓴 것이었다 ("…Thursday instead." 뒤의 "tad"). 진짜 짧은 말은 높았다 ("알겠습니다." 1.0, "One more thing." 0.91)
@@ -744,10 +745,19 @@ class StreamSession:
             print(f"[voice-notes] {self.id} 발화 다시 받아쓰기 오류: {e}")
         if "apple_text" not in u:
             return  # Whisper가 실패했거나 비었다: Apple 글 번역을 그대로 둔다
-        if norm_word(u["text"]) == norm_word(u["early_src"]) and u["lang"] == u["early_lang"]:
+        if not self._meaningful_change(u["early_src"], u["text"]) and u["lang"] == u["early_lang"]:
+            # 띄어쓰기·문장부호·한두 글자만 다르면 먼저 한 번역을 그대로 둔다 (화면이 출렁이지 않게)
             self.tr_stats["early_kept"] = self.tr_stats.get("early_kept", 0) + 1
             return
         self.tr_queue.put_nowait(("re", i))
+
+    @staticmethod
+    def _meaningful_change(a: str, b: str) -> bool:
+        """Whisper 글이 Apple 글과 뜻이 달라질 만큼 다른가: 숫자가 바뀌었거나 글자가 RETR_RATIO보다 덜 닮았을 때"""
+        na, nb = norm_word(a), norm_word(b)
+        if re.findall(r"\d+", na) != re.findall(r"\d+", nb):
+            return True
+        return difflib.SequenceMatcher(None, na, nb, autojunk=False).ratio() < RETR_RATIO
 
     async def _do_translate(self, i: int, retr: bool = False) -> None:
         u = self.utts[i]
