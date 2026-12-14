@@ -111,6 +111,13 @@ FRAG_MIN_CONF = 0.5
 TRANSLATE_TICK_SEC = float(os.environ.get("STREAM_TRANSLATE_TICK_SEC", "2.0"))
 SCRIPT_SPLIT_GAP = 0.25  # 번역 녹음: 이만큼 쉬고 글자(한글/라틴)가 바뀌면 발화를 나눈다
 TR_FINISH_WAIT = 30.0  # 녹음을 멈출 때 남은 번역을 기다리는 최대 시간(초)
+# 밀림 방지 (한·일(+영어)만): 정식 번역 차례가 말 끝보다 이만큼 넘게 밀렸고 뒤에 새 발화가 기다리면, 그 발화는 초벌(NLLB)을
+# 보여 둔 채 미뤄 두고 가장 최근 발화부터 정식 번역한다. 미룬 발화는 번역이 다시 빨라지면(최근 BACKLOG_OK_SEC 안쪽) 최근 것부터,
+# 아니면 녹음이 끝난 뒤 모두 정식 번역으로 채운다 (끝낼 때는 미룬 발화 하나에 BACKLOG_FINISH_PER초씩 더 기다린다)
+BACKLOG_SEC = float(os.environ.get("STREAM_BACKLOG_SEC", "15"))
+BACKLOG_OK_SEC = 4.0
+BACKLOG_FINISH_PER = 8.0
+BACKLOG_FINISH_MAX = 240.0
 # 받아쓰기 엔진: apple(워커의 Apple SpeechAnalyzer, Neural Engine) | whisper(rolling, GPU). 고르는 건 app.py.
 # 일반 녹음(녹음·요약 탭)도 apple을 쓸 수 있다: 한국어(ko-KR) 하나만 돌리고, 다시 받아쓰기(혼합 방식)는 하지 않는다
 # (녹음 뒤 정밀 처리가 whisper로 다시 받아쓰므로). 화자 판별(임베딩)과 말 끝 감지는 번역 녹음과 같다.
@@ -289,6 +296,7 @@ class StreamSession:
         self.fast_tr = bool(translate) and "ja" in translate
         self.after_tasks: set[asyncio.Task] = set()  # Apple 글로 먼저 번역한 발화의 Whisper 결과를 기다리는 일
         self.draft_sec = FAST_DRAFT_SEC if self.fast_tr else DRAFT_SEC
+        self.deferred: list[int] = []  # 밀려서 미룬 발화 (초벌을 보여 두고 나중에 정식 번역)
         # 저전력 모드: 오디오만 저장하고 받아쓰기·화자 판별은 전혀 하지 않는다 (멈춘 뒤 정밀 처리만)
         self.record_only = record_only
         self.glossary_off_until = 0.0  # 용어집 힌트가 대화와 맞지 않아 잠시 끈 경우, 다시 써 볼 시각(초)
@@ -686,14 +694,37 @@ class StreamSession:
 
     async def _translate_loop(self) -> None:
         # 한 번에 하나씩, 확정된 순서대로 번역한다. 받아쓰기(틱)와는 따로 돌아서 번역이 늦어도 받아쓰기는 밀리지 않는다
+        finishing = False
         while True:
-            i = await self.tr_queue.get()
-            if i is None:
+            if self.deferred and (finishing or self.tr_queue.empty() and self._tr_fast()):
+                # 미룬 발화: 녹음 중에는 번역이 다시 빨라졌고 기다리는 새 발화가 없을 때만, 최근 것부터
+                i = self.deferred.pop()
+                self.tr_stats["backlog_done"] = self.tr_stats.get("backlog_done", 0) + 1
+            elif finishing:
                 return
+            elif self.deferred:
+                try:  # 미룬 발화가 있으면 가끔 깨어나 다시 볼 수 있게
+                    i = await asyncio.wait_for(self.tr_queue.get(), 1.0)
+                except asyncio.TimeoutError:
+                    continue
+            else:
+                i = await self.tr_queue.get()
+            if i is None:
+                finishing = True  # 녹음 끝: 미룬 발화를 모두 정식 번역으로 채우고 끝낸다
+                continue
             if isinstance(i, tuple):  # ("re", i): Whisper 글이 Apple 글과 달라 다시 번역한다
+                if not finishing and self._behind(i[1]):
+                    continue  # 밀린 중이면 먼저 한 번역을 그대로 둔다
                 await self._do_translate(i[1], retr=True)
                 continue
             u = self.utts[i]
+            if not finishing and self._behind(i):
+                # 밀렸다: 이 발화는 초벌을 보여 둔 채 미루고 다음(더 최근) 발화로
+                self.deferred.append(i)
+                self.tr_stats["deferred"] = self.tr_stats.get("deferred", 0) + 1
+                if not u.get("draft") and not self.draft_off and u["text"] != FILL_TEXT and norm_word(u["text"]):
+                    self._draft_utterance(u)
+                continue
             if self._early_ok(u):
                 # Whisper를 기다리지 않고 Apple 글로 먼저 번역한다. Whisper 결과는 따로 기다렸다가 다르면 다시 번역 차례에 넣는다
                 task = u.pop("stt_task")
@@ -726,10 +757,20 @@ class StreamSession:
                 continue
             await self._do_translate(i)
 
+    def _behind(self, i: int) -> bool:
+        """밀림 방지: 정식 번역이 말 끝보다 BACKLOG_SEC 넘게 밀렸고 뒤에 기다리는 발화가 있다 (한·일(+영어)만)"""
+        return self.fast_tr and not self.tr_queue.empty() and self.now - self.utts[i]["end"] > BACKLOG_SEC
+
+    def _tr_fast(self) -> bool:
+        """최근 정식 번역 셋이 모두 BACKLOG_OK_SEC 안에 끝났다 (미룬 발화를 녹음 중에 채워도 새 발화가 덜 밀린다)"""
+        secs = self.tr_stats["secs"][-3:]
+        return bool(secs) and max(secs) < BACKLOG_OK_SEC
+
     def _early_ok(self, u: dict) -> bool:
         """Apple 글로 먼저 번역해도 될까. Apple을 믿기 어려운 경우(놓친 구간 채우기, 늘어진 단어로 뗀 조각, 영어,
         신뢰도가 낮은 글)는 예전처럼 Whisper를 기다린다"""
-        if not self.fast_tr or u.get("stt_task") is None or u["text"] == FILL_TEXT:
+        # 다시 받아쓰기가 이미 끝났으면(미뤘다가 나중에 번역하는 발화) 먼저 번역할 까닭이 없다: Whisper 글로 바로 번역한다
+        if not self.fast_tr or u.get("stt_task") is None or u["stt_task"].done() or u["text"] == FILL_TEXT:
             return False
         if u["lang"] not in self.apple_langs or u.get("conf", 1.0) < DRAFT_MIN_CONF:
             return False  # 한·일+영어의 영어: Apple에 영어 엔진이 없다
@@ -968,16 +1009,21 @@ class StreamSession:
             if self.after_tasks:  # 먼저 번역한 발화의 Whisper 결과가 다시 번역 차례를 넣고 나서 끝낸다
                 await asyncio.wait(set(self.after_tasks), timeout=TR_FINISH_WAIT / 2)
             self.tr_queue.put_nowait(None)
+            # 미룬 발화가 있으면 그만큼 더 기다린다 (녹음이 끝나면 받아쓰기가 GPU를 안 써서 번역이 빨라진다)
+            wait = min(BACKLOG_FINISH_MAX, TR_FINISH_WAIT + BACKLOG_FINISH_PER * (len(self.deferred) + self.tr_queue.qsize()))
             try:
-                await asyncio.wait_for(self.tr_task, TR_FINISH_WAIT)
+                await asyncio.wait_for(self.tr_task, wait)
             except asyncio.TimeoutError:
-                print(f"[voice-notes] {self.id} 남은 번역을 {TR_FINISH_WAIT:.0f}초 안에 끝내지 못했어요")
+                print(f"[voice-notes] {self.id} 남은 번역을 {wait:.0f}초 안에 끝내지 못했어요")
                 self.tr_task.cancel()
         if self.translator is not None:
             await self.translator.aclose()
-        for u in self.utts:  # 끝내 번역하지 못한 발화
+        for u in self.utts:  # 끝내 번역하지 못한 발화: 초벌이라도 있으면 그것을 (비워 두는 것보다 낫다)
             if u.get("tr") is None:
-                u["tr"], u["tr_error"] = "", True
+                u["tr"], u["tr_error"] = u.get("draft") or "", True
+                if u["tr"]:
+                    u["tr_from_draft"] = True
+                    self.tr_stats["draft_left"] = self.tr_stats.get("draft_left", 0) + 1
         self._rebuild_lines()
 
     def translation_summary(self) -> dict:
@@ -995,6 +1041,7 @@ class StreamSession:
                 "first_lag_median": med(s.get("first_lags", [])), "first_lag_p90": p90(s.get("first_lags", [])),
                 "fast": self.fast_tr, "retranslates": s.get("retranslates", 0), "early_kept": s.get("early_kept", 0),
                 "fallbacks": s.get("fallbacks", 0), "first_token_median": med(s.get("firsts", [])),
+                "deferred": s.get("deferred", 0), "backlog_done": s.get("backlog_done", 0), "draft_left": s.get("draft_left", 0),
                 "sec_median": med(s["secs"]), "wait_median": med(s["waits"]),
                 "gpu_sec": round(sum(s["runs"]), 2),  # Ollama가 GPU를 쓴 시간 합
                 "backend": getattr(self.translator, "name", None), "model": getattr(self.translator, "model", None)}
