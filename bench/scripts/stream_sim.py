@@ -281,6 +281,17 @@ async def main():
             dl = [u["draft_lag"] for u in utts if u.get("draft_lag") is not None]
             # 말 끝 → 확정된 발화의 초벌 번역(CPU)이 붙기까지 (서버 기준, 오디오 초)
             report["translate"]["말끝_초벌_중앙값"], report["translate"]["말끝_초벌_p90"] = q(dl, 50), q(dl, 90)
+            # 발화별 (서버 기준, 오디오 초): 첫 번역(gemma·클라우드, Apple 글로 먼저 한 것 포함) / 확정 번역(다시 번역했으면 그것) /
+            # 첫 표시(초벌 포함, 둘 중 빠른 것)
+            tu = [u for u in utts if u.get("tr_lag") is not None and (u.get("text") or "").strip()]
+            fl = [u.get("tr_first_lag", u["tr_lag"]) for u in tu]
+            sl = [min(x for x in (u.get("draft_lag"), u.get("tr_first_lag", u["tr_lag"])) if x is not None) for u in tu]
+            report["translate"].update({
+                "발화_말끝_첫번역_중앙값": q(fl, 50), "발화_말끝_첫번역_p90": q(fl, 90),
+                "발화_말끝_확정번역_중앙값": q([u["tr_lag"] for u in tu], 50), "발화_말끝_확정번역_p90": q([u["tr_lag"] for u in tu], 90),
+                "발화_말끝_첫표시_중앙값": q(sl, 50), "발화_말끝_첫표시_p90": q(sl, 90),
+                "발화_수": len(tu), "먼저번역": sum(1 for u in tu if u.get("early_src")), "다시번역": sum(1 for u in tu if u.get("retr")),
+            })
     print(json.dumps(report, ensure_ascii=False, indent=1))
     if out_path:
         Path(out_path).write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
