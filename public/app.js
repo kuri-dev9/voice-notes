@@ -859,9 +859,16 @@ const trStatusEl = document.querySelector(".tr-status");
 const trGlChk = document.querySelector(".tr-gl-chk");
 const trEngineEl = document.querySelector(".tr-engine");
 const trInstallBtn = document.querySelector(".tr-install");
-const LANG_NAME = { ko: "한국어", en: "영어" };
+const LANG_NAME = { ko: "한국어", en: "영어", ja: "일본어" };
 let nextTranslate = null;  // 다음에 시작할 녹음이 번역 녹음이면 언어 쌍
-const LANG_TAG = { ko: "KO", en: "EN" };
+const LANG_TAG = { ko: "KO", en: "EN", ja: "JA" };
+// 언어 쌍은 마지막에 고른 것을 기억한다 (일본어 회의가 이어질 때 매번 고르지 않게)
+if ([...trLangsSel.options].some(o => o.value === localStorage.getItem("vn.trlangs"))) trLangsSel.value = localStorage.getItem("vn.trlangs");
+trLangsSel.addEventListener("change", () => localStorage.setItem("vn.trlangs", trLangsSel.value));
+// 녹음·요약 탭의 "외국어 회의는 번역하며 녹음": 번역 탭으로 옮긴다 (번역 녹음도 같은 목록에 요약과 함께 저장된다)
+document.querySelectorAll(".go-translate").forEach(b => b.addEventListener("click", () => {
+  document.querySelector('.tab[data-tab="translate"]')?.click();
+}));
 
 trRecBtn.addEventListener("click", async () => {
   if (rec) {

@@ -224,6 +224,8 @@
   .gl-added { font-size: 0.82em; color: #047857; margin-top: 8px; }
   .notes-engine { margin: -6px 0 12px; font-size: 0.75em; color: var(--muted); }
   .notes-engine-mobile { margin: 6px 0 0; }
+  .go-translate { display: block; background: none; border: none; padding: 0; margin: -4px 0 12px; font: inherit; font-size: 0.78em; color: var(--accent); cursor: pointer; text-align: left; }
+  .go-translate-mobile { margin: 8px 0 0; }
   .spk-row { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; font-size: 0.82em; color: var(--muted); }
 
   .retry-btn {
@@ -334,6 +336,7 @@
     </select></div>
     <div class="spk-row">녹음 방식 <select class="mode-select" title="저전력: 녹음만 하고 멈춘 뒤 한 번에 받아써요 (밖에서 오래 녹음할 때)"><option value="live">실시간 받아쓰기</option><option value="record">저전력(녹음만)</option></select></div>
     <div class="notes-engine" hidden></div>
+    <button class="go-translate" title="일본어·영어를 쓰는 사람과 회의할 때: 실시간 번역하며 녹음하고, 끝나면 이 목록에 요약과 함께 저장돼요">외국어 회의는 번역하며 녹음 →</button>
     <button class="new-btn rec-btn">녹음 시작</button>
     <button class="btn btn-ghost upload-btn" title="휴대폰 녹음(m4a·3gp·amr), 음원(mp3·wav·flac·ogg), 동영상(mp4·mov·mkv·webm)을 올리면 받아써요. 여기에 끌어다 놓아도 돼요">파일 올리기</button>
     <div class="upload-box" hidden><div class="upload-name"></div><div class="progress"><i></i></div><div class="upload-text progress-text"></div><div class="resume-btns"><button class="btn btn-ghost upload-retry" hidden>이어 올리기</button><button class="btn btn-ghost upload-cancel">취소</button></div></div>
@@ -386,6 +389,7 @@
           <button class="btn btn-ghost upload-btn" title="녹음·음원·동영상 파일을 올리면 받아써요">파일 올리기</button>
         </div>
         <div class="notes-engine notes-engine-mobile" hidden></div>
+        <button class="go-translate go-translate-mobile">외국어 회의는 번역하며 녹음 →</button>
       </div>
 
       <!-- 끝난 녹음을 볼 때만 보인다: 기본은 요약, 대화 줄은 "대화 내용"으로 들어가서 본다 (녹음 중에는 숨김) -->
@@ -435,6 +439,7 @@
           <div class="tr-bar">
             <select class="tr-langs" title="말하는 언어를 둘 중에서 알아서 찾아 다른 쪽 언어로 옮겨요">
               <option value="ko,en">한국어 ↔ 영어</option>
+              <option value="ko,ja">한국어 ↔ 일본어</option>
             </select>
             <button class="btn btn-primary tr-rec-btn">번역 녹음 시작</button>
             <button class="btn btn-ghost tr-full-btn" title="한 화면을 같이 볼 때: 글자를 크게, 화면을 꽉 채워요">전체 화면</button>
@@ -443,8 +448,9 @@
           </div>
           <div class="tr-engine-bar"><span class="tr-engine"></span><button class="btn btn-ghost tr-install" hidden></button></div>
           <div class="tr-view"><div class="tr-hint">같은 자리에 앉은 사람들이 이 화면을 함께 봐요.<br>
-            녹음을 시작하면 말하는 언어(한국어·영어)를 알아서 찾아, 한 마디가 끝날 때마다 다른 언어로 크게 보여 줘요.<br>
-            번역은 이 컴퓨터 안에서 해요. 끝난 녹음은 지난 기록에서 원문과 번역을 같이 볼 수 있어요.</div></div>
+            녹음을 시작하면 말하는 언어(고른 두 언어 중)를 알아서 찾아, 한 마디가 끝날 때마다 다른 언어로 크게 보여 줘요.<br>
+            번역은 이 컴퓨터 안에서 해요. 회의 녹음처럼 목록에 저장되고, 멈추면 한국어 요약이 만들어져요.<br>
+            끝난 녹음은 목록에서 원문과 번역을 같이 보고, 내보내기로 원문·번역을 함께 받을 수 있어요.</div></div>
         </div>
       </div>
     </div>
