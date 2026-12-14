@@ -1,5 +1,6 @@
 """한·일 회의 번역 시험용: 한국어(Yuna)·일본어(Kyoko) 2인 대화 녹음을 macOS say(TTS)로 만든다.
-사용법: python make_kojp.py <출력.wav>   (같은 이름의 .json에 정답 줄 {speaker, start, end, text, lang}을 쓴다)
+사용법: python make_kojp.py <출력.wav> [--en]   (같은 이름의 .json에 정답 줄 {speaker, start, end, text, lang}을 쓴다)
+--en: 영어 말(Samantha, 화자 3) 4차례를 사이사이에 섞는다 (한·일 회의에 영어가 섞일 때 시험)
 만드는 방식은 make_mixed.py(한·영)와 같다.
 """
 import json
@@ -13,7 +14,7 @@ import soundfile as sf
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from make_mixed import GAPS, SR, tts  # noqa: E402
 
-VOICES = {1: ("Yuna", "ko"), 2: ("Kyoko", "ja")}
+VOICES = {1: ("Yuna", "ko"), 2: ("Kyoko", "ja"), 3: ("Samantha", "en")}
 SCRIPT = [
     (1, "안녕하세요, 오늘 회의에 와 주셔서 감사합니다. 먼저 이번 분기 일정부터 이야기해 볼게요."),
     (2, "よろしくお願いします。先週いただいたスケジュールを拝見しました。"),
@@ -34,14 +35,26 @@ SCRIPT = [
     (1, "알겠습니다. 오늘 이야기한 내용은 제가 정리해서 오후에 공유하겠습니다."),
     (2, "よろしくお願いします。では金曜日にお会いしましょう。"),
 ]
+# --en: 이 차례 번호 뒤에 영어 말을 끼운다
+EN_AFTER = {
+    3: "Sorry to jump in. The lab report says the battery drains mostly in standby mode.",
+    9: "I can share the updated firmware schedule with both teams by tomorrow.",
+    13: "Please send me the cost sheet too, I need it for the budget review.",
+    16: "Thanks everyone. I will join the demo on Friday as well.",
+}
 
 
 def main() -> None:
     out = Path(sys.argv[1])
+    script = []
+    for i, turn in enumerate(SCRIPT):
+        script.append(turn)
+        if "--en" in sys.argv and i in EN_AFTER:
+            script.append((3, EN_AFTER[i]))
     parts, turns, t = [np.zeros(int(0.8 * SR), dtype=np.float32)], [], 0.8
     rng = np.random.default_rng(0)
     with tempfile.TemporaryDirectory() as d:
-        for i, (spk, text) in enumerate(SCRIPT):
+        for i, (spk, text) in enumerate(script):
             voice, lang = VOICES[spk]
             x = tts(text, voice, Path(d)) * 0.6
             turns.append({"speaker": spk, "start": round(t, 3), "end": round(t + len(x) / SR, 3), "text": text, "lang": lang})
