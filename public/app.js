@@ -517,7 +517,8 @@ async function startStream(stream, ctx, resume) {
 
   setStatus("서버에 연결하는 중...");
   await connect(resume ? { resume: resume.id, reload: 1 }
-    : translate ? { num_speakers: numSpeakers(), mode: "translate", langs: translate.join(","), glossary_on: trGlChk.checked ? 1 : 0 }
+    : translate ? { num_speakers: numSpeakers(), mode: "translate", langs: translate.join(","), glossary_on: trGlChk.checked ? 1 : 0,
+                    light: trLightChk.checked && translate.includes("ja") ? 1 : 0 }
     : recordOnly ? { num_speakers: numSpeakers(), mode: "record" } : { num_speakers: numSpeakers() }, true);
   // 페이지가 다시 불러와져도 이어 붙일 수 있게 진행 중인 녹음을 기억한다 (멈추거나 마무리되면 지움)
   localStorage.setItem("vn.active", JSON.stringify({ id: rec.id, record_only: recordOnly, translate }));
@@ -903,6 +904,25 @@ trTabChk.checked = localStorage.getItem("vn.tabaudio") === "1";
 const drawTabNote = () => { trTabNote.hidden = !trTabChk.checked; };
 trTabChk.addEventListener("change", () => { localStorage.setItem("vn.tabaudio", trTabChk.checked ? "1" : "0"); drawTabNote(); });
 drawTabNote();
+
+// ---------- 가볍게 (번역 속도 우선, 한·일(+영어)만) ----------
+// 켜면 서버가 Whisper 다시 받아쓰기·말하는 중 초벌을 끄고 Apple 글만으로 번역한다. 녹음 중에도 바꿀 수 있다
+const trLightChk = document.querySelector(".tr-light-chk");
+const trLightNote = document.querySelector(".tr-light-note");
+trLightChk.checked = localStorage.getItem("vn.trlight") === "1";
+const drawLight = () => {
+  const ja = trLangsSel.value.includes("ja");
+  document.querySelector(".tr-light").hidden = !ja;
+  trLightNote.hidden = !(ja && trLightChk.checked);
+};
+trLightChk.addEventListener("change", () => {
+  localStorage.setItem("vn.trlight", trLightChk.checked ? "1" : "0");
+  drawLight();
+  if (rec && rec.translate && rec.ws && rec.ws.readyState === WebSocket.OPEN)
+    rec.ws.send(JSON.stringify({ type: "light", on: trLightChk.checked }));
+});
+trLangsSel.addEventListener("change", drawLight);
+drawLight();
 
 function askTabAudio() {
   if (!navigator.mediaDevices?.getDisplayMedia) return Promise.resolve(null);

@@ -252,6 +252,7 @@
   .tr-langs { border: 1px solid var(--border); border-radius: 8px; padding: 9px 8px; font-size: 0.88em; background: var(--card); color: var(--text); font-family: inherit; }
   .tr-rec-btn { white-space: nowrap; }
   .tr-gl { font-size: 0.82em; color: var(--muted); display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+  .tr-gl[hidden] { display: none; }
   .tr-engine-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: -4px 0 10px; font-size: 0.78em; color: var(--muted); }
   .tr-tab-note { font-size: 0.78em; color: #b45309; margin: -4px 0 8px; }
   .tr-card.full .tr-tab-note, .tr-card:fullscreen .tr-tab-note { display: none; }
@@ -448,9 +449,11 @@
             <button class="btn btn-ghost tr-full-btn" title="한 화면을 같이 볼 때: 글자를 크게, 화면을 꽉 채워요">전체 화면</button>
             <label class="tr-gl" title="용어집의 용어를 번역과 받아쓰기 보정에 참고해요. 이 녹음의 주제와 맞을 때만 켜세요"><input type="checkbox" class="tr-gl-chk"> 용어집 참고</label>
             <label class="tr-gl" title="Google Meet 같은 화상 회의를 이 컴퓨터 Chrome에서 할 때: 상대 목소리를 회의 탭에서 직접 받아 마이크 소리와 합쳐요"><input type="checkbox" class="tr-tab-chk"> 화상 회의 소리도 함께 받기</label>
+            <label class="tr-gl tr-light" title="한국어↔일본어에서 번역이 늦게 뜰 때 켜세요 (녹음 중에도 바꿀 수 있어요). Apple 받아쓰기만으로 바로 번역하고, Whisper 다시 받아쓰기와 말하는 중 흐린 초벌 번역을 꺼서 노트북 부담을 줄여요"><input type="checkbox" class="tr-light-chk"> 가볍게 (번역 속도 우선)</label>
             <span class="status-text tr-status"></span>
           </div>
           <div class="tr-tab-note" hidden>이어폰 사용 권장 (스피커로 들으면 같은 소리가 두 번 들어가요). 녹음을 시작하면 뜨는 공유 창에서 <b>Chrome 탭</b> → 회의 탭을 고르고 <b>'탭 오디오도 공유'</b>를 켜 주세요.</div>
+          <div class="tr-tab-note tr-light-note" hidden>가볍게: 번역이 빨라지는 대신 일본어 말을 놓치거나 영어를 못 알아들을 수 있어요. 말하는 중 흐린 번역도 안 보여요.</div>
           <div class="tr-engine-bar"><span class="tr-engine"></span><button class="btn btn-ghost tr-install" hidden></button></div>
           <div class="tr-view"><div class="tr-hint">같은 자리에 앉은 사람들이 이 화면을 함께 봐요.<br>
             녹음을 시작하면 말하는 언어(고른 두 언어 중)를 알아서 찾아, 한 마디가 끝날 때마다 다른 언어로 크게 보여 줘요.<br>
