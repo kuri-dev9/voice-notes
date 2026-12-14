@@ -156,6 +156,11 @@ class LiveSession:
         self.committed = 0.0           # 여기(오디오 초)까지 고르기를 마쳤다
         self.lead: list[tuple] = []    # (벽시계, 그때 가장 앞선 언어의 확정 시각) 기록: 늦은 언어를 기다리는 한도
         self.cur = langs[0]            # 마지막으로 확정한 구간의 언어 (임시 글자를 어느 쪽 것으로 보여 줄지)
+        # 늦게 오는 확정 조각을 위해 고르기를 마친 지점을 마지막으로 고른 단어 끝까지만 옮긴다 (일본어가 든 쌍만).
+        # 한·일 시험에서 한국어 엔진이 일본어 말 구간을 곧바로 "말 없음"으로 확정하고 일본어 엔진은 1초 넘게 늦게 확정해서,
+        # 그 구간이 이미 지나간 것으로 처리돼 일본어 한 차례가 통째로(78.8~84.5초), 또는 앞부분이 사라졌다.
+        # 한·영은 시험으로 맞춰 둔 지금 동작을 그대로 둔다
+        self.hold_late = "ja" in langs
         self.touched = time.monotonic()
         self.fed = 0                   # 넣은 샘플 수
 
@@ -238,11 +243,15 @@ class LiveSession:
         ws = {lg: [w for w in s[0] if lo <= (w[1] + w[2]) / 2 < horizon] for lg, s in snap.items()}
         allw = [w for v in ws.values() for w in v]
         if not allw:
-            if horizon != float("inf"):
+            if horizon != float("inf") and not self.hold_late:
                 self.committed = max(self.committed, horizon)
             return []
         hi = max(w[2] for w in allw) if horizon == float("inf") else horizon
-        self.committed = max(self.committed, hi)
+        if self.hold_late and horizon != float("inf"):
+            # 고른 데까지만 (그 뒤 소리는 늦은 언어의 조각이 와도 받는다)
+            self.committed = max(self.committed, max(w[2] for w in allw))
+        else:
+            self.committed = max(self.committed, hi)
         if len(self.langs) == 1:
             lg = self.langs[0]
             return self._segments([(lg, ws[lg])])

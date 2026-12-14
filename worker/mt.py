@@ -42,7 +42,8 @@ def _load():
 def translate(text: str, src: str, dst: str) -> str:
     """text를 src → dst로. 작은 모델은 여러 문장을 한 번에 주면 뒤 문장을 빠뜨려서 문장마다 나눠 한 번에(batch) 번역한다"""
     tr, tok = _load()
-    parts = [p for p in re.split(r"(?<=[.?!。])\s+", text.strip()) if p]
+    # 일본어 문장 끝(。？！)은 뒤에 띄어쓰기가 없다
+    parts = [p.strip() for p in re.split(r"(?<=[.?!])\s+|(?<=[。？！])", text.strip()) if p.strip()]
     if not parts:
         return ""
     if NAME.startswith("nllb"):
