@@ -94,7 +94,7 @@ def cut_report(utts):
 
 
 def lang_report(lines):
-    """줄 언어 정확도(정답 차례와 겹치는 시간 기준)와 언어별 오류율 (한국어 CER, 영어 WER)"""
+    """줄 언어 정확도(정답 차례와 겹치는 시간 기준)와 언어별 오류율 (한국어·일본어 CER, 영어 WER)"""
     ok = tot = 0.0
     for l in lines:
         for t in turns:
@@ -112,6 +112,11 @@ def lang_report(lines):
         out["ko_cer"] = round(jiwer.cer(ref_ko, hyp_ko or "-"), 4)
     if ref_en:
         out["en_wer"] = round(jiwer.wer(ref_en, hyp_en or "-"), 4)
+    # 일본어는 띄어쓰기가 없어 한국어처럼 글자 단위(CER). 숫자 표기(二十 / 20)·한자/가나 차이도 오류로 센다
+    ref_ja = "".join(norm(t["text"]) for t in turns if t.get("lang") == "ja")
+    hyp_ja = "".join(norm(l["text"]) for l in lines if l.get("lang") == "ja")
+    if ref_ja:
+        out["ja_cer"] = round(jiwer.cer(ref_ja, hyp_ja or "-"), 4)
     return out
 
 
