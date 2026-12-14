@@ -127,6 +127,20 @@ REFINE_PAD = 0.3
 REFINE_MIN_SEC = 1.0   # 이보다 짧은 발화는 다시 받아쓰지 않고 Apple 글을 그대로 쓴다
 REFINE_SWITCH = 0.95
 LANG_PART_SEC = 1.0    # 혼합 방식: 발화 안에서 다른 언어가 이만큼 이어지면 발화를 나눈다
+# 한·일 번역: 신뢰도가 낮은 단어 하나가 이만큼 넘게 늘어져 있으면 그 자리는 다른 언어 말을 놓친 것으로 보고 발화를 따로 떼어
+# Whisper로 다시 받아쓴다 (언어도 다시 고른다). 한·일 시험에서 Apple 일본어 엔진이 한국어 사이의 일본어 한 차례
+# ("海外の注文は約15%上がりました")를 아예 내지 않고, 한국어 엔진이 그 5.7초를 "알"(신뢰도 0.42) 한 단어로 덮었다.
+# 그대로 두면 앞뒤 한국어와 한 발화가 되어 한국어로 다시 받아쓰면서 일본어가 사라졌다
+STRETCH_SEC = 2.0
+STRETCH_CONF = 0.7  # 실제로 한국어 말 3.8초를 "보다"(0.6) 한 단어로 덮은 적도 있었다
+# 신뢰도와 상관없이 글자가 초당 이보다 적으면 늘어진 것으로 본다 ("오늘"(0.71)이 일본어 말 6.2초를 덮었다. 보통 말은 초당 4~7자)
+STRETCH_RATE = 1.0
+# 한·일 번역: 앞뒤 확정 단어 사이가 이만큼 비었는데 그 사이에 말소리가 FILL_MIN_SPEECH초 넘게 있으면, 두 엔진이 모두
+# 놓친 말이다 (일본어 엔진이 한국어 바로 뒤 일본어 한 차례를 아예 안 내고, 한국어 엔진도 아무것도 안 낸 적이 있었다).
+# 그 구간을 FILL_TEXT 한 단어의 발화로 만들어 Whisper가 언어부터 다시 받아쓰게 한다. 못 받아쓰면 지운다
+FILL_GAP = 2.0
+FILL_MIN_SPEECH = 1.0
+FILL_TEXT = "…"
 
 
 def norm_word(w: str) -> str:
@@ -137,10 +151,21 @@ _HANGUL = re.compile(r"[가-힣]")
 _LATIN = re.compile(r"[A-Za-z]")
 
 
-def script_lang(text: str) -> str | None:
-    """글자로 본 언어 (한국어·영어 쌍 전용). 한글이 글자의 30% 이상이면 ko, 라틴 문자만 있으면 en, 글자가 없으면 None.
+_KANA_KANJI = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
+SCRIPT_PAIRS = ({"ko", "en"}, {"ko", "ja"})  # 글자로 언어를 가릴 수 있는 쌍
+
+
+def script_lang(text: str, pair: list[str] | None = None) -> str | None:
+    """글자로 본 언어. 한국어·영어: 한글이 글자의 30% 이상이면 ko, 라틴 문자만 있으면 en. 한국어·일본어: 한글과
+    가나·한자를 비교한다 (일본어 문장 속 영어 약어는 세지 않는다). 글자가 없으면 None.
     Whisper는 한국어로 받아쓰라고 해도 영어 말을 영어로 그대로 적기도 해서, 받아쓸 때 준 언어보다 적힌 글자가 정확하다"""
-    h, l = len(_HANGUL.findall(text)), len(_LATIN.findall(text))
+    h = len(_HANGUL.findall(text))
+    if pair is not None and set(pair) == {"ko", "ja"}:
+        k = len(_KANA_KANJI.findall(text))
+        if h + k == 0:
+            return None
+        return "ko" if h and h >= 0.3 * (h + k) else "ja"
+    l = len(_LATIN.findall(text))
     if h + l == 0:
         return None
     return "ko" if h and h >= 0.3 * (h + l) else "en"
@@ -532,12 +557,12 @@ class StreamSession:
     def _script_changes(self, w: dict) -> bool:
         """번역 녹음: 새 단어의 글자(한글/라틴)가 지금 발화의 마지막 글자 있는 단어와 다른가. 짧은 쉼에서 화자가 바뀌어
         한국어 발화와 영어 발화가 하나로 붙는 것을 막는다 (한국어 문장 속 "API" 같은 용어는 쉼이 없어 나뉘지 않는다)"""
-        if set(self.langs) != {"ko", "en"}:
+        if set(self.langs) not in SCRIPT_PAIRS:
             return False
-        new = script_lang(w["word"])
+        new = script_lang(w["word"], self.langs)
         if new is None:
             return False
-        last = next((x for x in (script_lang(v["word"]) for v in reversed(self.open_utt)) if x), None)
+        last = next((x for x in (script_lang(v["word"], self.langs) for v in reversed(self.open_utt)) if x), None)
         return last is not None and last != new
 
     def _lang_parts(self, utt: list[dict]) -> list[list[dict]]:
@@ -611,13 +636,14 @@ class StreamSession:
     # ---------- 실시간 번역 ----------
     def _queue_translation(self, u: dict, words: list[dict]) -> None:
         """발화의 언어를 정하고(글자 수가 많은 쪽) 번역 차례에 넣는다. 다음 발화는 언어를 새로 감지한다."""
-        by_script = script_lang(u["text"]) if set(self.langs) == {"ko", "en"} else None
+        by_script = script_lang(u["text"], self.langs) if set(self.langs) in SCRIPT_PAIRS else None
         count: dict[str, int] = {}
         for w in words:
             count[w.get("lang", self.lang_cur)] = count.get(w.get("lang", self.lang_cur), 0) + len(norm_word(w["word"]))
         u["lang"] = by_script or (max(count, key=count.get) if count else self.lang_cur)
         u["tr"] = None
-        if self.translator is None or not norm_word(u["text"]):
+        fill = u["text"] == FILL_TEXT
+        if self.translator is None or (not norm_word(u["text"]) and not fill):
             u["tr"] = ""
             return
         # 확정 발화도 Apple 신뢰도가 낮으면(다른 언어 말을 억지로 받아쓴 것 등) 초벌 없이 확정 번역을 기다린다
@@ -625,7 +651,7 @@ class StreamSession:
         n = sum(k for _, k in confs)
         if n:
             u["conf"] = round(sum(c * k for c, k in confs) / n, 3)
-        if not self.draft_off and u.get("conf", 1.0) >= DRAFT_MIN_CONF:
+        if not self.draft_off and u.get("conf", 1.0) >= DRAFT_MIN_CONF and not fill:
             self._draft_utterance(u)
         if self.engine == "apple" and self.refine and u["end"] - u["start"] >= REFINE_MIN_SEC:
             # 말이 끝나자마자 시작해서, 번역(gemma)보다 먼저 GPU를 쓰게 한다. 번역은 이 결과를 기다렸다가 한다
@@ -648,6 +674,14 @@ class StreamSession:
                     await u.pop("stt_task")
                 except Exception as e:  # 다시 받아쓰기가 어떻게 실패하든 Apple 글로 번역은 한다
                     print(f"[voice-notes] {self.id} 발화 다시 받아쓰기 오류: {e}")
+                if "apple_text" not in u and (u["text"] == FILL_TEXT or u.get("conf", 1.0) < FRAG_MIN_CONF
+                                              and self._stretched({"word": u["text"], "start": u["start"], "end": u["end"], "conf": u["conf"]})):
+                    # 늘어진 저신뢰 단어로 뗀 발화를 Whisper도 받아쓰지 못했다 (말이 아니었다): 지우고 번역하지 않는다
+                    u["dup_text"], u["text"], u["tr"] = u["text"], "", ""
+                    self.tr_stats["dropped"] = self.tr_stats.get("dropped", 0) + 1
+                    self._rebuild_lines()
+                    self.tr_dirty = True
+                    continue
             elif self._dup_of_prev(i) or self._weak_fragment(u):
                 # 다시 받아쓰지 않은 짧은 조각이 앞 발화의 다시 받아쓴 글 끝과 같다 (Apple 단어 시각이 늦어 앞 발화의
                 # Whisper 범위에 이미 들어갔다: "causing it?" + "it?"), 또는 신뢰도가 낮다. 지우고 번역하지 않는다
@@ -759,12 +793,15 @@ class StreamSession:
         if not self._draft_ok(text, src_lang):
             return
         self.draft_busy, self.draft_at = True, self.now
+        n_utts = len(self.utts)
 
         async def run(src_lang: str):
             out = await self._mt(text, src_lang)
             self.draft_busy = False
             cur = " ".join(x for x in ("".join(w["word"] for w in self.open_utt).strip(), self.tentative) if x).strip()
-            if out is not None and cur:  # 그 사이 발화가 확정돼 회색 문장이 없어졌으면 버린다
+            # 그 사이 발화가 확정돼 회색 문장이 없어졌거나 다음 발화로 넘어갔으면 버린다 (넘어간 뒤에 붙이면 앞 발화의 초벌이
+            # 새 발화 밑에 떴다: 한국어로 말하는 중인데 앞 일본어 줄의 한국어 초벌이 보였다)
+            if out is not None and cur and len(self.utts) == n_utts:
                 self.draft = {"src": text, "tr": out}
                 self.tr_dirty = True
                 self.tr_stats["drafts"] = self.tr_stats.get("drafts", 0) + 1
@@ -794,7 +831,8 @@ class StreamSession:
         for part in (text, " ".join(text.split()[-3:])):
             hangul = sum(1 for c in part if "\uac00" <= c <= "\ud7a3")
             letters = sum(1 for c in part if c.isalpha())
-            if letters >= 3 and (hangul < 0.3 * letters if lang == "ko" else lang == "en" and hangul > 0.3 * letters):
+            # 일본어: 한국어 엔진이 일본어 말을 한글로 받아쓴 것도 같은 식으로 거른다 (한글이 30% 넘으면)
+            if letters >= 3 and (hangul < 0.3 * letters if lang == "ko" else lang in ("en", "ja") and hangul > 0.3 * letters):
                 return False
         if self.engine == "apple":
             if self.tentative and not self.tentative_sure:
@@ -929,15 +967,48 @@ class StreamSession:
             self._mark_dirty(k)
         self.lines = lines
 
+    def _stretched(self, w: dict) -> bool:
+        """한·일 Apple 번역 녹음: 다른 언어 말을 덮은 듯한 늘어진 저신뢰 단어인가 (STRETCH_SEC)"""
+        dur = w["end"] - w["start"]
+        return (self.engine == "apple" and self.refine and bool(self.langs) and "ja" in self.langs and dur >= STRETCH_SEC
+                and (w.get("conf", 1.0) < STRETCH_CONF or len(norm_word(w.get("word", ""))) / dur < STRETCH_RATE))
+
+    async def _fill_gap(self, start: float) -> None:
+        """한·일 Apple: 지난 확정 단어 끝에서 start까지 두 엔진이 모두 아무것도 안 냈는데 말소리가 있으면 그 구간을 따로 한
+        발화로 닫는다 (Whisper가 다시 받아쓴다, FILL_GAP)"""
+        a = self.committed_end
+        if not (self.engine == "apple" and self.refine and self.langs and "ja" in self.langs) \
+                or a <= 0 or start - a < FILL_GAP:
+            return
+        spans = await self._speech_spans(self.read_range(a + 0.1, start - 0.1))
+        if not spans or sum(e - b for b, e in spans) < FILL_MIN_SPEECH:
+            return
+        lo, hi = a + 0.1 + spans[0][0], a + 0.1 + spans[-1][1]
+        if self.open_utt:
+            self.next_start = lo
+            await self._close_utterance()
+        self.open_utt = [{"word": FILL_TEXT, "start": round(lo, 3), "end": round(hi, 3), "lang": self.lang_cur}]
+        self.stats["gap_fills"] = self.stats.get("gap_fills", 0) + 1
+        self.next_start = start
+        await self._close_utterance()
+
     async def _commit(self, words: list[dict]) -> None:
         for w in words:
+            # 단어마다 본다: 앞뒤 한국어가 같은 확정 묶음으로 오면 그 사이 빈 구간을 묶음 첫 단어로는 못 찾았다
+            await self._fill_gap(w["start"])
             gap = w["start"] - self.open_utt[-1]["end"] if self.open_utt else 0.0
-            if self.open_utt and (gap > CHUNK_GAP or (self.langs and gap > SCRIPT_SPLIT_GAP and self._script_changes(w))):
+            stretched = self._stretched(w)
+            if self.open_utt and (stretched or gap > CHUNK_GAP
+                                  or (self.langs and gap > SCRIPT_SPLIT_GAP and self._script_changes(w))):
                 self.next_start = w["start"]  # 혼합 방식의 다시 받아쓰기가 다음 발화 첫 단어까지 넓혀 읽지 않게
                 await self._close_utterance()
             self.open_utt.append(w)
             self.committed.append(w)
             self.committed_end = w["end"]
+            if stretched:
+                # 이 단어만 한 발화로 닫는다: Whisper가 그 구간을 언어부터 다시 받아쓴다 (REFINE_MIN_SEC보다 길다)
+                self.stats["stretch_splits"] = self.stats.get("stretch_splits", 0) + 1
+                await self._close_utterance()
         self.committed = self.committed[-50:]
         # 길어지는 발화는 끝나기 전에 임시 화자를 먼저 보여준다 (군집 중심은 건드리지 않음)
         if self.open_utt and self.open_speaker is None:

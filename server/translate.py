@@ -31,7 +31,7 @@ SYSTEM = """You are a live interpreter for a face-to-face meeting between {a} an
 Each request gives the previous lines for context and one utterance to translate, with the target language.
 - The utterance is speech recognition output and may contain small errors or be cut off. Translate the intended meaning naturally and briefly, and do not add anything that was not said.
 - Keep names, numbers and product terms. Use the glossary spelling when a term appears.
-- Output only the translation, with no quotes, notes or explanations.{glossary}"""
+- Output only the translation, with no quotes, notes or explanations.{polite}{glossary}"""
 
 
 # 받아쓰기 보정 + 번역을 한 번에 (Apple 받아쓰기일 때). 따로 보정만 하면 한국어 CER이 8.3 → 10.3%로 오히려 나빠졌고
@@ -42,7 +42,10 @@ FIX_SYSTEM = """You are a live interpreter for a face-to-face meeting between {a
 Each request gives the previous lines for context and one utterance from speech recognition, with the target language.
 1. Find words in the utterance that were clearly misheard (sound-alike mistakes, names, technical terms, glossary terms, numbers). If unsure, leave them.
 2. Translate the utterance, with those words corrected, naturally and briefly into the target language, without adding anything that was not said. Keep names, numbers and product terms.
-Answer as JSON: {{"fixes": [["<misheard word as written>", "<correct word>"]], "translation": "<translation>"}}. Use an empty list when nothing is misheard.{glossary}"""
+Answer as JSON: {{"fixes": [["<misheard word as written>", "<correct word>"]], "translation": "<translation>"}}. Use an empty list when nothing is misheard.{polite}{glossary}"""
+# 일본어가 들어간 회의: 비즈니스 회의라 정중체를 지킨다. 한·영 프롬프트는 그대로 두려고 일본어 쌍에만 붙인다
+POLITE_JA = """
+- This is a business meeting. Into Japanese, always use polite です/ます style (丁寧語), never plain or casual forms. Into Korean, use polite 존댓말 (-요/-습니다)."""
 class TranslateError(RuntimeError):
     pass
 
@@ -57,7 +60,7 @@ class OllamaBackend:
 
     def _messages(self, text: str, src: str, dst: str, context: list[dict], terms: list[str]) -> list[dict]:
         a, b = sorted([LANG_NAMES.get(src, src), LANG_NAMES.get(dst, dst)])  # 방향과 상관없이 같은 순서
-        sys_prompt = SYSTEM.format(a=a, b=b, glossary=("\nGlossary: " + ", ".join(terms[:MAX_TERMS])) if terms else "")
+        sys_prompt = SYSTEM.format(a=a, b=b, polite=POLITE_JA if "Japanese" in (a, b) else "", glossary=("\nGlossary: " + ", ".join(terms[:MAX_TERMS])) if terms else "")
         parts = []
         if context:  # 직전 문장은 원문만 (번역까지 넣으면 프롬프트가 길어져 매번 느려진다)
             parts.append("Previous lines:\n" + "\n".join(f"[{c['speaker']}] {c['text']}" for c in context))
@@ -66,7 +69,7 @@ class OllamaBackend:
 
     def _fix_messages(self, text: str, src: str, dst: str, context: list[dict], terms: list[str]) -> list[dict]:
         a, b = sorted([LANG_NAMES.get(src, src), LANG_NAMES.get(dst, dst)])
-        sys_prompt = FIX_SYSTEM.format(a=a, b=b, glossary=("\nGlossary: " + ", ".join(terms[:MAX_TERMS])) if terms else "")
+        sys_prompt = FIX_SYSTEM.format(a=a, b=b, polite=POLITE_JA if "Japanese" in (a, b) else "", glossary=("\nGlossary: " + ", ".join(terms[:MAX_TERMS])) if terms else "")
         parts = []
         if context:
             parts.append("Previous lines:\n" + "\n".join(f"[{c['speaker']}] {c['text']}" for c in context))

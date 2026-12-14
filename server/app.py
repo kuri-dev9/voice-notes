@@ -1024,6 +1024,22 @@ def get_translation(rec_id: str):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def summary_input(result: dict) -> str:
+    """번역 녹음의 요약에 넣을 글: 한국어가 아닌 줄은 한국어 번역을 같이 붙인다 (요약은 한국어로 쓰고, 일본어 원문만 주면
+    gemma가 뜻을 덜 잡는다). 한국어 줄은 원문 그대로"""
+    lines = result.get("lines") or []
+    if not lines:
+        return result.get("text", "")
+    multi = result.get("speakers", 0) >= 2
+    out = []
+    for ln in lines:
+        text = ln["text"]
+        if ln.get("lang") not in (None, "ko") and ln.get("tr") and ln.get("tr_lang", "ko") == "ko":
+            text = f"{text} (한국어: {ln['tr']})"
+        out.append(f"[{speaker_label(ln['speaker'], None)}] {text}" if multi else text)
+    return "\n".join(out)
+
+
 def finish_translate_recording(rec_id: str, transcript: str) -> None:
     """번역 녹음 마무리: 실시간 결과(원문·번역)를 그대로 최종 결과로 두고 요약만 한다 (한국어 정밀 처리를 하면 영어 줄이 망가진다)"""
     try:
@@ -1037,7 +1053,7 @@ def finish_translate_recording(rec_id: str, transcript: str) -> None:
 # 같은 id로 다시 붙으면 서버가 받은 지점부터 이어 받는다. 그 안에 안 돌아오면 받은 데까지로 마무리한다.
 SESSIONS: dict[str, StreamSession] = {}
 RESUME_SEC = int(os.environ.get("STREAM_RESUME_SEC", "120"))
-TRANSLATE_LANGS = {"ko", "en"}  # 실시간 번역 탭에서 고를 수 있는 언어 (1차: 한국어↔영어)
+TRANSLATE_LANGS = {"ko", "en", "ja"}  # 실시간 번역 탭에서 고를 수 있는 언어 (한국어↔영어, 한국어↔일본어)
 # 저전력(녹음만): 밖에서 오래 쓰다 화면이 꺼지거나 탭이 정리될 수 있어 더 오래 기다린다
 RECORD_RESUME_SEC = int(os.environ.get("STREAM_RECORD_RESUME_SEC", "600"))
 
@@ -1173,7 +1189,7 @@ async def finalize_translate(sess: StreamSession) -> None:
                              "recluster_sec": round(sess.stats["recluster_sec"], 2),
                              "recluster_max_sec": round(sess.stats["recluster_max_sec"], 3), "speakers": speakers})
     upsert_meta(entry)
-    asyncio.get_running_loop().run_in_executor(None, finish_translate_recording, sess.id, transcript)
+    asyncio.get_running_loop().run_in_executor(None, finish_translate_recording, sess.id, summary_input(result))
 
 
 async def expire_if_abandoned(sess: StreamSession, seq: int) -> None:
