@@ -1054,6 +1054,8 @@ def finish_translate_recording(rec_id: str, transcript: str) -> None:
 SESSIONS: dict[str, StreamSession] = {}
 RESUME_SEC = int(os.environ.get("STREAM_RESUME_SEC", "120"))
 TRANSLATE_LANGS = {"ko", "en", "ja"}  # 실시간 번역 탭에서 고를 수 있는 언어 (한국어↔영어, 한국어↔일본어)
+# 둘이 아닌 언어 묶음은 이것만: 한·일 회의에 영어가 섞일 때 (영어 말도 한국어로, 한국어 말은 일본어로)
+TRANSLATE_MULTI = (["ko", "ja", "en"],)
 # 저전력(녹음만): 밖에서 오래 쓰다 화면이 꺼지거나 탭이 정리될 수 있어 더 오래 기다린다
 RECORD_RESUME_SEC = int(os.environ.get("STREAM_RECORD_RESUME_SEC", "600"))
 
@@ -1251,8 +1253,10 @@ async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_
         # mode=record: 저전력(녹음만). 오디오만 저장하고 멈춘 뒤 정밀 처리만 한다
         record_only = mode == "record"
         # mode=translate: 실시간 번역 탭의 녹음. 언어 쌍 안에서 언어를 감지하고 확정된 발화를 반대 언어로 번역한다
-        pair = [x for x in langs.split(",") if x in TRANSLATE_LANGS][:2] if mode == "translate" else None
-        if mode == "translate" and (len(pair) != 2 or pair[0] == pair[1]):
+        pair = [x for x in langs.split(",") if x in TRANSLATE_LANGS][:3] if mode == "translate" else None
+        if pair is not None and len(pair) == 3 and pair not in TRANSLATE_MULTI:
+            pair = pair[:2]
+        if mode == "translate" and (len(pair) not in (2, 3) or len(set(pair)) != len(pair)):
             await ws.send_json({"type": "error", "message": "번역할 언어 쌍이 올바르지 않아요."})
             await ws.close()
             return
@@ -1261,7 +1265,7 @@ async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_
         if engine in ("apple", "whisper"):
             eng = engine
         elif pair:
-            eng = (await asyncio.to_thread(stt_status, pair))["engine"]
+            eng = (await asyncio.to_thread(stt_status, pair[:2]))["engine"]  # Apple은 앞 두 언어만 띄운다
         elif not record_only:
             eng = (await asyncio.to_thread(stt_status, ["ko"], True))["engine"]
         sess = StreamSession(rec_id, RECORDINGS_DIR / f"{rec_id}.pcm", WORKER_URL, num_speakers, spk_sim,

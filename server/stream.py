@@ -152,7 +152,7 @@ _LATIN = re.compile(r"[A-Za-z]")
 
 
 _KANA_KANJI = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
-SCRIPT_PAIRS = ({"ko", "en"}, {"ko", "ja"})  # 글자로 언어를 가릴 수 있는 쌍
+SCRIPT_PAIRS = ({"ko", "en"}, {"ko", "ja"}, {"ko", "ja", "en"})  # 글자로 언어를 가릴 수 있는 쌍
 
 
 def script_lang(text: str, pair: list[str] | None = None) -> str | None:
@@ -160,6 +160,16 @@ def script_lang(text: str, pair: list[str] | None = None) -> str | None:
     가나·한자를 비교한다 (일본어 문장 속 영어 약어는 세지 않는다). 글자가 없으면 None.
     Whisper는 한국어로 받아쓰라고 해도 영어 말을 영어로 그대로 적기도 해서, 받아쓸 때 준 언어보다 적힌 글자가 정확하다"""
     h = len(_HANGUL.findall(text))
+    if pair is not None and set(pair) == {"ko", "ja", "en"}:
+        # 한·일(+영어): 한글 → ko, 가나·한자 → ja, 둘 다 적고 로마자뿐이면 en (일본어·한국어 속 영어 약어는 30% 기준으로 넘긴다)
+        k, l = len(_KANA_KANJI.findall(text)), len(_LATIN.findall(text))
+        if h + k + l == 0:
+            return None
+        if h and h >= 0.3 * (h + k + l) and h >= k:
+            return "ko"
+        if k and k >= 0.3 * (h + k + l):
+            return "ja"
+        return "en" if l else ("ko" if h else "ja")
     if pair is not None and set(pair) == {"ko", "ja"}:
         k = len(_KANA_KANJI.findall(text))
         if h + k == 0:
@@ -238,7 +248,10 @@ class StreamSession:
         # 받아쓰기 엔진. apple이 실패하면 녹음 중에 whisper(rolling)로 바꾸고 engine_note에 까닭을 남긴다.
         # 저전력(녹음만)은 받아쓰기를 하지 않으니 언제나 whisper로 둔다 (정밀 처리만)
         self.engine = "whisper" if record_only else engine
-        self.apple_langs = translate or ["ko"]  # Apple 받아쓰기에 띄울 언어: 일반 녹음은 한국어 하나
+        # Apple 받아쓰기에 띄울 언어: 일반 녹음은 한국어 하나. 한·일(+영어)는 ko·ja 두 엔진만 띄우고 영어는 발화마다 하는
+        # Whisper 다시 받아쓰기(언어를 ko/ja/en에서 고름)와 빈 구간 채우기로 알아듣는다. Apple 엔진은 언어마다 도우미가 녹음
+        # 내내 소리를 듣고 있어 셋째 엔진은 녹음 내내 부담이 늘지만, Whisper는 어차피 발화마다 한 번 돌아 후보만 늘면 된다
+        self.apple_langs = (translate[:2] if translate and len(translate) > 2 else translate) or ["ko"]
         self.engine_note: str | None = None
         self.apple_open = False
         self.apple_done = False            # 녹음 끝에 세션을 닫았다 (그 뒤 늦게 도는 틱이 세션을 다시 열지 않게)

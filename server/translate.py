@@ -129,4 +129,6 @@ def make_backend(worker_url: str):
 
 
 def other_lang(lang: str, pair: list[str]) -> str:
+    """번역할 언어. 쌍이면 반대쪽, 셋 이상(예: 한·일+영어 ["ko", "ja", "en"])이면 첫째 언어는 둘째로, 나머지는 모두 첫째로
+    (사용자 화면은 언제나 한국어로 보이고, 한국어 말은 상대 언어인 일본어로)"""
     return pair[1] if lang == pair[0] else pair[0]
