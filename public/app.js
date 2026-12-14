@@ -151,6 +151,7 @@ function setRecordingUi(isRecording) {
   trRecBtn.disabled = false;
   trLangsSel.disabled = isRecording;
   trGlChk.disabled = isRecording;
+  document.querySelector(".tr-tab-chk").disabled = isRecording;
   if (isRecording) {
     resultSpkEl.style.display = "none";
     viewedId = null;
@@ -289,6 +290,7 @@ async function startRecording(resume) {
       return;
     }
     clog("gum_err", { err: errName(e) });
+    stopTabAudio();
     if (waitingPerm === w) waitingPerm = null;
     if (ctx) ctx.close().catch(() => {});
     recBtns.forEach(b => b.disabled = false);
@@ -352,6 +354,7 @@ async function continueStart(attempt, stream, ctx, resume) {
       return;
     } catch (e) {
       clog("stream_err", { err: errName(e), ctx: ctx.state });
+      stopTabAudio();
       console.warn("실시간 모드를 쓸 수 없어 녹음 후 업로드 방식으로 전환:", e);
       ctx.close().catch(() => {});
       if (rec) { try { rec.ws && rec.ws.close(); rec.audio.ctx.close(); } catch (_) {} rec = null; }
@@ -465,6 +468,7 @@ async function openAudio(stream, ctx) {
   }
   const node = new AudioWorkletNode(ctx, "pcm-capture");
   source.connect(node);
+  await mixTabAudio(ctx, node);
   // 일부 브라우저는 출력에 연결되지 않은 노드를 돌리지 않아서, 무음으로 출력에 붙여둔다
   const mute = ctx.createGain();
   mute.gain.value = 0;
@@ -679,6 +683,7 @@ function releaseAudio() {
   showActivity(false);
   try { rec.audio.node.port.onmessage = null; rec.audio.ctx.close(); } catch (e) {}
   rec.stream.getTracks().forEach(t => t.stop());
+  stopTabAudio();
   if (rec.wakeLock) rec.wakeLock.release().catch(() => {});
 }
 
@@ -881,8 +886,71 @@ trRecBtn.addEventListener("click", async () => {
   if (recBtns[0].disabled) return;
   nextTranslate = trLangsSel.value.split(",");
   trViewEl.innerHTML = `<div class="tr-hint">마이크를 준비하는 중...</div>`;
+  // 화상 회의 소리: 공유 창은 버튼을 누른 그 순간에 열어야 한다 (await 뒤에 부르면 브라우저가 막는다)
+  tabAudioWait = trTabChk.checked ? askTabAudio() : null;
   startRecording(null);
 });
+
+// ---------- 화상 회의 소리 (번역 탭, 켰을 때만) ----------
+// Google Meet 같은 화상 회의를 이 컴퓨터 Chrome에서 할 때, 상대 목소리는 마이크가 아니라 탭에서 나온다 (이어폰을 끼면
+// 마이크에 아예 안 잡힌다). 공유 창에서 회의 탭과 "탭 오디오 공유"를 고르면 그 탭 소리를 마이크 소리와 그냥 더해서
+// 지금과 같은 길로 보낸다. 영상은 받자마자 끈다. 거부하거나 중간에 끊기면 마이크만으로 계속 녹음하고 알려 준다
+const trTabChk = document.querySelector(".tr-tab-chk");
+const trTabNote = document.querySelector(".tr-tab-note");
+let tabAudioWait = null;   // 공유 창 응답(Promise<MediaStream|null>)
+let tabStream = null;      // 지금 섞고 있는 탭 소리
+trTabChk.checked = localStorage.getItem("vn.tabaudio") === "1";
+const drawTabNote = () => { trTabNote.hidden = !trTabChk.checked; };
+trTabChk.addEventListener("change", () => { localStorage.setItem("vn.tabaudio", trTabChk.checked ? "1" : "0"); drawTabNote(); });
+drawTabNote();
+
+function askTabAudio() {
+  if (!navigator.mediaDevices?.getDisplayMedia) return Promise.resolve(null);
+  return navigator.mediaDevices.getDisplayMedia({
+    video: true,  // Chrome은 영상 없이 공유를 못 연다 (받자마자 끈다)
+    audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+    preferCurrentTab: false, selfBrowserSurface: "exclude", surfaceSwitching: "include", systemAudio: "include",
+  }).catch(e => { clog("tab_audio_err", { err: errName(e) }); return null; });
+}
+
+async function mixTabAudio(ctx, node) {
+  const wait = tabAudioWait;
+  tabAudioWait = null;
+  if (!wait) return;
+  setStatus("공유할 회의 탭을 골라 주세요 ('탭 오디오 공유'를 켜 주세요)");
+  const s = await wait;
+  if (!s) { setStatus("화상 회의 소리를 받지 못했어요. 마이크 소리만으로 녹음해요."); return; }
+  s.getVideoTracks().forEach(t => t.stop());
+  const track = s.getAudioTracks()[0];
+  if (!track) {
+    s.getTracks().forEach(t => t.stop());
+    setStatus("공유에 소리가 없어요 (탭을 고르고 '탭 오디오 공유'를 켜야 해요). 마이크 소리만으로 녹음해요.");
+    return;
+  }
+  try {
+    ctx.createMediaStreamSource(new MediaStream([track])).connect(node);
+  } catch (e) {
+    clog("tab_audio_mix_err", { err: errName(e) });
+    s.getTracks().forEach(t => t.stop());
+    setStatus("화상 회의 소리를 섞지 못했어요. 마이크 소리만으로 녹음해요.");
+    return;
+  }
+  tabStream = s;
+  clog("tab_audio_ok", { label: track.label });
+  track.addEventListener("ended", () => {
+    if (tabStream !== s) return;
+    tabStream = null;
+    setStatus("화상 회의 소리 공유가 끊겼어요. 마이크 소리만으로 계속 녹음해요.");
+  });
+  setStatus("녹음 중 · 화상 회의 소리도 함께 받는 중");
+}
+
+function stopTabAudio() {
+  // 시작이 중간에 실패해 아직 섞지 않은 공유도 닫는다 (공유 중 표시가 남지 않게)
+  if (tabAudioWait) tabAudioWait.then(s => s && s.getTracks().forEach(t => t.stop()));
+  tabAudioWait = null;
+  if (tabStream) { tabStream.getTracks().forEach(t => t.stop()); tabStream = null; }
+}
 
 // 받아쓰기 엔진: 이 Mac에 Apple 받아쓰기와 언어팩이 있으면 Apple(기기 안, GPU를 안 씀), 아니면 Whisper.
 // 언어팩이 없으면 "언어팩 받기" 버튼을 보여 주고, 누를 때만 macOS가 받는다
