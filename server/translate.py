@@ -194,7 +194,9 @@ class CloudBackend:
         return out, info
 
     async def warmup(self) -> None:
-        await self.local.warmup()  # 클라우드가 실패할 때를 대비해 gemma도 올려 둔다
+        # gemma는 미리 올리지 않는다: 클라우드를 쓰는 동안 메모리 7.7GB를 비워 두려고. 클라우드가 실패하면 그때 올린다
+        # (처음 한 번은 5초쯤 더 걸린다)
+        return None
 
     async def aclose(self) -> None:
         await self.local.aclose()
