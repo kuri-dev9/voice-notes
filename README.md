@@ -172,7 +172,9 @@ cp .env.example .env
 | 변수 | 설명 | 기본값 |
 |---|---|---|
 | `VOICE_NOTES_PORT` | 호스트에서 쓸 포트 | `8095` |
-| `TRANSLATE_BACKEND` | 실시간 번역 방식: `ollama`(워커 GPU 큐를 거쳐 Ollama) / `off` | `ollama` |
+| `TRANSLATE_BACKEND` | 실시간 번역 방식: `ollama`(이 Mac의 gemma4) / `claude` / `openai` / `off`. `claude`·`openai`는 키가 있을 때만 쓰고(받아쓴 글·직전 몇 줄·용어만 보냄, 소리는 안 보냄) 흘려 받아 바로 보여 줌. 실패하거나 첫 글자가 1.5초 안에 안 오면 gemma로 | `ollama` |
+| `TRANSLATE_CLAUDE_MODEL` / `TRANSLATE_OPENAI_MODEL` | 클라우드 번역 모델 (키는 `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`) | `claude-haiku-5-5` / `gpt-5-mini` |
+| `STREAM_FAST_DRAFT_SEC` | 한·일(+영어) 번역에서 말하는 중 초벌 번역을 새로 하는 최소 간격(초) | `0.7` |
 | `SUMMARY_BACKEND` | 요약 방식: `ollama` / `auto`(키 있으면 Claude, 없으면 Ollama) / `anthropic` / `off` | `ollama` |
 | `OLLAMA_URL` | 요약에 쓸 Ollama 주소 (컨테이너에서 본 주소) | `http://host.docker.internal:11434` |
 | `OLLAMA_MODEL` | 요약 모델 | `gemma4:12b` |

@@ -31,8 +31,12 @@ services:
       - OLLAMA_MODEL=${OLLAMA_MODEL:-gemma4:12b}
       # 요약이 끝나고 이만큼 뒤에 Ollama가 모델(약 8GB)을 메모리에서 내린다
       - OLLAMA_KEEP_ALIVE=${OLLAMA_KEEP_ALIVE:-2m}
-      # 실시간 번역 탭: ollama(기본, 워커 /llm을 거쳐 GPU 큐에서 받아쓰기 다음 차례로) | off
+      # 실시간 번역 탭: ollama(기본, 이 Mac의 gemma4) | claude | openai | off
+      # claude/openai는 키가 있을 때만 쓰고(받아쓴 글만 보냄, 소리는 안 보냄), 실패하거나 1.5초 안에 첫 글자가 안 오면 gemma로
       - TRANSLATE_BACKEND=${TRANSLATE_BACKEND:-ollama}
+      - TRANSLATE_CLAUDE_MODEL=${TRANSLATE_CLAUDE_MODEL:-claude-haiku-5-5}
+      - TRANSLATE_OPENAI_MODEL=${TRANSLATE_OPENAI_MODEL:-gpt-5-mini}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       # 실시간 번역 탭의 받아쓰기: auto(기본: Mac에 Apple 받아쓰기 도우미와 언어팩이 있으면 apple, 아니면 whisper) | apple | whisper
       - STT_ENGINE=${STT_ENGINE:-auto}
       # 녹음·요약 탭의 실시간 받아쓰기 (한국어 ko-KR 하나): auto(기본, 위와 같은 기준) | apple | whisper. 녹음 뒤 정밀 처리는 언제나 whisper
