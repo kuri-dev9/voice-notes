@@ -1403,9 +1403,11 @@ function renderResult(data) {
   } else if (data.status === "done") {
     const err = data.summary_error ? `<p class="error-text">요약을 만들지 못했어요: ${escapeHtml(data.summary_error)}</p>` : "";
     summaryEl.innerHTML = err + (data.summary
-      ? sumSrc + summaryHtml(data)
+      ? `<div class="sum-top">${sumSrc}<button class="btn btn-ghost sum-copy" title="캘린더나 메신저처럼 서식이 없는 칸에 붙여 넣기 좋은 글자로 복사해요">요약 복사</button></div>` + summaryHtml(data)
       : (err ? "" : `<div class="empty-hint">요약이 없어요.</div>`) + openBtn("대화 내용 보기"))
       + glossaryFixHtml(data) + glossaryAddedHtml(data);
+    const cb = summaryEl.querySelector(".sum-copy");
+    if (cb) cb.addEventListener("click", () => copySummary(cb, data));
     loadGlossary();
   } else if (data.status === "error") {
     summaryEl.innerHTML = `
@@ -1486,6 +1488,74 @@ function summaryHtml(data) {
   }
   return (title ? `<h2 class="sum-title">${escapeHtml(title)}</h2>` : "") +
     (data.brief ? `<p class="sum-brief">${escapeHtml(data.brief)}</p>` : "") + out.join("");
+}
+
+// 요약 복사: 서식 없는 칸(캘린더 등)에 붙여도 모양이 남게 기호로 적는다.
+// [제목] / 짧은 요약 / ■ 섹션 / • 항목(하위 항목은 들여쓰기) / □ 할 일 (담당 / 기한)
+function summaryPlain(data) {
+  const names = data.speaker_names || {};
+  // 요약은 이름을 붙이기 전에 만들어졌을 수 있다: "화자 3"을 지금 이름으로
+  const clean = t => t.replace(/\*\*(.+?)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1")
+    .replace(/화자 ?(\d+)/g, (m, n) => names[n] || m).trim();
+  const secs = [];
+  let cur = null;
+  for (const raw of (data.summary || "").split("\n")) {
+    const h = raw.match(/^#{1,6}\s+(.+?)\s*$/);
+    if (h) { cur = { name: clean(h[1]), lines: [] }; secs.push(cur); continue; }
+    if (!raw.trim()) continue;
+    if (!cur) { cur = { name: "", lines: [] }; secs.push(cur); }
+    cur.lines.push(raw.replace(/\t/g, "    ").trimEnd());
+  }
+  let title = data.title || "";
+  const blocks = [];
+  secs.forEach((sec, i) => {
+    if (sec.name === "제목") { title = title || clean(sec.lines.join(" ")); return; }
+    // 모델이 "## 제목" 자리에 제목 글을 바로 쓴 요약: 맨 앞의 내용 없는 섹션이 제목이다
+    if (i === 0 && !sec.lines.length && secs.length > 1) { title = title || sec.name; return; }
+    const todo = /할 일|액션 아이템/.test(sec.name);
+    const out = sec.name ? [`■ ${sec.name}`] : [];
+    for (const raw of sec.lines) {
+      const b = raw.match(/^(\s*)[-*•]\s+(.*)$/);
+      if (!b) { out.push(clean(raw)); continue; }
+      const sub = b[1].length >= 2;
+      if (!todo || sub || /^(없음|내용이 거의 없음)\.?$/.test(b[2].trim())) { out.push(`${sub ? "  - " : "• "}${clean(b[2])}`); continue; }
+      // 새 형식 "[담당] 할 일 (기한)", 예전 형식 "**화자 1/화자 2**: 할 일 (기한)."
+      const m = b[2].match(/^\[([^\]]{1,30})\]\s*(.*)$/) || b[2].match(/^\*\*([^*]{1,30})\*\*\s*:\s*(.*)$/);
+      let rest = m ? m[2] : b[2];
+      const d = rest.match(/^(.*?)\s*\(([^()]{1,30})\)\.?\s*$/);
+      if (d) rest = d[1];
+      const tail = [m && clean(m[1]), d && clean(d[2])].filter(Boolean).join(" / ");
+      out.push(`□ ${tail ? `${clean(rest).replace(/\.$/, "")} (${tail})` : clean(rest)}`);
+    }
+    blocks.push(out.join("\n"));
+  });
+  return [title && `[${title}]`, data.brief && clean(data.brief), ...blocks].filter(Boolean).join("\n\n");
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);  // https나 localhost에서만 있다
+    return true;
+  } catch {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.readOnly = true;
+    ta.style.cssText = "position:fixed;top:0;left:0;opacity:0";
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand("copy"); } catch { /* 아래에서 실패로 알린다 */ }
+    ta.remove();
+    return ok;
+  }
+}
+
+async function copySummary(btn, data) {
+  const ok = await copyText(summaryPlain(data));
+  btn.textContent = ok ? "복사됨" : "복사 실패";
+  if (!ok) setStatus("복사하지 못했어요. 이 브라우저가 클립보드를 막고 있어요. 요약 글을 직접 선택해 복사해 주세요.");
+  clearTimeout(btn.resetTimer);
+  btn.resetTimer = setTimeout(() => { btn.textContent = "요약 복사"; }, 1800);
 }
 
 async function remakeSummary(id) {
