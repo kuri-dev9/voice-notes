@@ -16,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from server import glossary as glossary_ai
 from server.glossary import Glossary
 from server import glossary_fix, summary
+from server import translate as tr
 from server.stream import StreamSession, pcm_to_wav
 
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/app/data"))
@@ -84,6 +85,7 @@ def mark_interrupted():
             item["status"] = "done"
             item["summary_error"] = "서버 재시작으로 요약이 중단됐어요. '요약 다시 만들기'를 눌러 주세요."
             item.pop("summary_wait", None)
+            item.pop("translating", None)
             changed = True
         elif item.get("status") in ("transcribing", "queued", "converting"):
             item["status"] = "error"
@@ -125,6 +127,55 @@ def fix_terms(result: dict) -> dict:
     if GLOSSARY_FIX:
         glossary_fix.apply(result, GLOSSARY.load()["terms"])
     return result
+
+
+# 다시 처리에서 고를 수 있는 언어 묶음. 첫째는 언제나 한국어(기본 언어이자 번역해 보여 줄 언어)
+STT_LANGS = (["ko"], ["ko", "ja"], ["ko", "ja", "en"])
+
+
+def translate_foreign(result: dict, cache: dict[tuple[str, str], str] | None = None, local_only: bool = False) -> int:
+    """여러 언어로 받아쓴 결과의 외국어 줄에 한국어 번역(tr)을 붙인다. 번역하지 못한 줄 수를 돌려준다.
+    cache: {(언어, 원문): 번역} 화자 수만 바꿔 줄을 다시 만들 때 앞서 한 번역을 다시 쓴다. local_only면 cache만 쓴다"""
+    lines = result.get("lines") or []
+    todo = [(i, ln) for i, ln in enumerate(lines) if ln.get("lang") not in (None, "ko") and not ln.get("tr")]
+    for _, ln in todo:
+        ln["tr"], ln["tr_lang"] = (cache or {}).get((ln["lang"], ln["text"]), ""), "ko"
+    todo = [(i, ln) for i, ln in todo if not ln["tr"]]
+    if local_only or not todo:
+        return len(todo)
+
+    async def run() -> int:
+        back, failed = tr.make_backend(WORKER_URL) or tr.OllamaBackend(WORKER_URL), 0
+        try:
+            for i, ln in todo:
+                ctx = [{"speaker": c["speaker"], "text": c["text"][-200:], "tr": c.get("tr")} for c in lines[max(0, i - tr.CONTEXT_LINES):i]]
+                # 한 사람이 오래 말한 줄은 문장 몇 개씩 나눠 번역한다 (번역 하나의 출력 길이에 한도가 있다)
+                parts = [""]
+                for s in re.findall(r".+?(?:[.?!]\s+|[。？！]|$)", ln["text"], re.S):
+                    if parts[-1] and len(parts[-1]) + len(s) > (150 if ln["lang"] == "ja" else 400):
+                        parts.append("")
+                    parts[-1] += s
+                try:
+                    ln["tr"] = " ".join([(await back.translate(p.strip(), ln["lang"], "ko", ctx, []))[0] for p in parts if p.strip()])
+                except Exception as e:
+                    print(f"[voice-notes] 외국어 줄 번역 실패: {e}")
+                failed += not ln["tr"]
+        finally:
+            await back.aclose()
+        return failed
+    return asyncio.run(run())
+
+
+def summary_source(rec_id: str) -> str:
+    """요약에 넣을 글. 번역이 붙은 줄이 있으면 번역을 함께, 아니면 저장된 글(.txt) 그대로"""
+    txt, path = TRANSCRIPTS_DIR / f"{rec_id}.txt", TRANSCRIPTS_DIR / f"{rec_id}.json"
+    try:
+        result = json.loads(path.read_text(encoding="utf-8"))
+        if any(ln.get("tr") for ln in result.get("lines") or []):
+            return summary_input(result, (get_meta(rec_id) or {}).get("speaker_names"))
+    except (OSError, ValueError):
+        pass
+    return txt.read_text(encoding="utf-8") if txt.exists() else ""
 
 
 def speaker_label(n: int, names: dict | None) -> str:
@@ -497,8 +548,10 @@ def process_recording(rec_id: str, audio_path: Path, attempt: int = 1) -> None:
     upsert_meta(entry)
     try:
         started = time.perf_counter()
-        result = call_worker(audio_path, language="ko", diarize=True, initial_prompt=glossary(),
-                             num_speakers=entry.get("num_speakers") or 0, job=rec_id)
+        langs = entry.get("stt_langs") or ["ko"]  # 다시 처리에서 고른 언어. 재시도 때도 그대로
+        result = call_worker(audio_path, language="multi" if len(langs) > 1 else "ko", diarize=True, initial_prompt=glossary(),
+                             num_speakers=entry.get("num_speakers") or 0, job=rec_id,
+                             **({"languages": ",".join(langs)} if len(langs) > 1 else {}))
         fix_terms(result)
         names = entry.get("speaker_names") or {}
         old_json = TRANSCRIPTS_DIR / f"{rec_id}.json"
@@ -519,7 +572,13 @@ def process_recording(rec_id: str, audio_path: Path, attempt: int = 1) -> None:
                      timing={**result.get("timing", {}), "total": round(time.perf_counter() - started, 3)})
         upsert_meta(entry)
 
-        write_summary(rec_id, transcript)
+        if len(langs) > 1:
+            patch_meta(rec_id, translating=True)
+            wait_live_done(rec_id)
+            entry["tr_failed"] = translate_foreign(result) or None
+            (TRANSCRIPTS_DIR / f"{rec_id}.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+            patch_meta(rec_id, translating=None, tr_failed=entry["tr_failed"])
+        write_summary(rec_id, summary_source(rec_id) if len(langs) > 1 else transcript)
         entry = dict(get_meta(rec_id) or entry)  # write_summary가 남긴 summary_info·summary_error를 덮어쓰지 않게 다시 읽는다
 
         entry["status"] = "done"
@@ -579,7 +638,16 @@ def write_summary(rec_id: str, transcript: str) -> None:
     patch_meta(rec_id, **fields)
 
 
-def resummarize(rec_id: str, transcript: str) -> None:
+def resummarize(rec_id: str, transcript: str, translate: bool = False) -> None:
+    if translate:  # 화자 수를 바꿔 새로 생긴 외국어 줄에 번역을 붙인 뒤 요약한다
+        path = TRANSCRIPTS_DIR / f"{rec_id}.json"
+        result = json.loads(path.read_text(encoding="utf-8"))
+        patch_meta(rec_id, translating=True)
+        wait_live_done(rec_id)
+        failed = translate_foreign(result)
+        path.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+        patch_meta(rec_id, translating=None, tr_failed=failed or None)
+        transcript = summary_source(rec_id)
     write_summary(rec_id, transcript)
     entry = get_meta(rec_id)
     if entry and entry.get("status") == "summarizing":
@@ -596,12 +664,12 @@ def remake_summary(rec_id: str, background_tasks: BackgroundTasks):
         raise HTTPException(409, "처리가 끝난 녹음만 요약을 다시 만들 수 있어요")
     if summary.backend() is None:
         raise HTTPException(409, "요약이 꺼져 있어요 (SUMMARY_BACKEND=off)")
-    txt = TRANSCRIPTS_DIR / f"{rec_id}.txt"
-    transcript = txt.read_text(encoding="utf-8") if txt.exists() else ""
+    transcript = summary_source(rec_id)
     if not transcript.strip():
         raise HTTPException(409, "받아쓴 내용이 없어 요약할 수 없어요")
     upsert_meta({**entry, "status": "summarizing"})
-    background_tasks.add_task(resummarize, rec_id, transcript)
+    # 여러 언어로 받아쓴 녹음에 번역이 빠진 줄이 있으면(실패·중단) 먼저 채운다
+    background_tasks.add_task(resummarize, rec_id, transcript, len(entry.get("stt_langs") or []) > 1)
     return {"id": rec_id, "status": "summarizing"}
 
 
@@ -766,7 +834,7 @@ def transcribe_partial(
 # ---------- 다시 처리 / 되돌리기 ----------
 # 끝난 녹음을 지금 용어집·거르기·VAD 건너뛰기로 처음부터 다시 받아쓴다. 덮어쓰기 전 결과를 직전 1개 보관한다.
 RESULT_FIELDS = ("speakers", "voices", "timing", "processed_at", "glossary_update", "summary_info", "summary_error", "speaker_names", "speaker_anchors",
-                 "brief", "summary_title")
+                 "brief", "summary_title", "stt_langs", "tr_failed")
 
 
 def _result_files(rec_id: str, suffix: str = "") -> list[tuple[Path, Path]]:
@@ -788,7 +856,8 @@ def reprocess_when_free(rec_id: str, audio_path: Path) -> None:
 
 
 @app.post("/api/recordings/{rec_id}/reprocess")
-def reprocess_recording(rec_id: str, background_tasks: BackgroundTasks):
+def reprocess_recording(rec_id: str, background_tasks: BackgroundTasks, langs: str = Form("")):
+    """langs: 받아쓸 언어(ko | ko,ja | ko,ja,en). 비우면 지난번에 고른 것(없으면 한국어)"""
     entry = get_meta(rec_id)
     if entry is None:
         raise HTTPException(404, "not found")
@@ -797,6 +866,9 @@ def reprocess_recording(rec_id: str, background_tasks: BackgroundTasks):
     if entry.get("mode") == "translate":
         # 다시 처리는 한국어 정밀 처리라 번역 녹음의 영어 줄과 번역을 덮어쓴다 (언어 감지 정밀 처리는 아직 없음)
         raise HTTPException(409, "실시간 번역 녹음은 아직 다시 처리할 수 없어요")
+    picked = langs.split(",") if langs else entry.get("stt_langs") or ["ko"]
+    if picked not in STT_LANGS:
+        raise HTTPException(400, "받아쓸 언어가 올바르지 않아요")
     audio_path = find_audio_path(rec_id)
     if audio_path is None:
         raise HTTPException(404, "원본 음성 파일을 찾을 수 없어요")
@@ -804,7 +876,8 @@ def reprocess_recording(rec_id: str, background_tasks: BackgroundTasks):
         prev.unlink(missing_ok=True)
         if cur.exists():
             shutil.copyfile(cur, prev)
-    entry = {**entry, "prev": {k: entry.get(k) for k in RESULT_FIELDS}, "status": "queued"}
+    entry = {**entry, "prev": {k: entry.get(k) for k in RESULT_FIELDS}, "status": "queued",
+             "stt_langs": picked if len(picked) > 1 else None}
     entry.pop("error", None)
     upsert_meta(entry)
     background_tasks.add_task(reprocess_when_free, rec_id, audio_path)
@@ -847,9 +920,8 @@ def retry_recording(rec_id: str, background_tasks: BackgroundTasks):
         return {"id": rec_id, "status": "converting"}
 
     if entry.get("mode") == "translate":
-        txt = TRANSCRIPTS_DIR / f"{rec_id}.txt"
         upsert_meta({**entry, "status": "summarizing", "error": None})
-        background_tasks.add_task(resummarize, rec_id, txt.read_text(encoding="utf-8") if txt.exists() else "")
+        background_tasks.add_task(resummarize, rec_id, summary_source(rec_id))
         return {"id": rec_id, "status": "summarizing"}
 
     upsert_meta({**entry, "status": "transcribing"})
@@ -877,11 +949,13 @@ def set_speakers(rec_id: str, background_tasks: BackgroundTasks, num_speakers: i
         raise HTTPException(503, "추론 워커에 연결할 수 없어요. ./vn.sh worker start 로 워커를 켜주세요.") from e
     res.raise_for_status()
     old_lines = result.get("lines") or []
+    cache = {(ln.get("lang"), ln["text"]): ln["tr"] for ln in old_lines if ln.get("tr")}
     result.update(res.json())  # lines를 words로 다시 만들었으므로 용어 고치기도 다시 한다 (줄마다 바꾼 화자도 초기화)
     anchors = name_anchors(entry, old_lines)
     names, dropped = remap_names(anchors, result["lines"])
 
     transcript = format_transcript(fix_terms(result), names)
+    left = translate_foreign(result, cache, local_only=True)  # 앞서 번역한 줄은 다시 쓰고, 새로 생긴 줄은 뒤에서 번역한다
     (TRANSCRIPTS_DIR / f"{rec_id}.txt").write_text(transcript, encoding="utf-8")
     json_path.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
     # 화자 번호가 바뀌었으니 요약도 다시 만든다 (요약을 끈 설정이면 그대로)
@@ -891,7 +965,7 @@ def set_speakers(rec_id: str, background_tasks: BackgroundTasks, num_speakers: i
              "status": "summarizing" if resum else "done"}
     upsert_meta(entry)
     if resum:
-        background_tasks.add_task(resummarize, rec_id, transcript)
+        background_tasks.add_task(resummarize, rec_id, transcript if not cache else summary_source(rec_id), bool(left))
     return get_recording(rec_id)
 
 
@@ -1024,7 +1098,7 @@ def get_translation(rec_id: str):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def summary_input(result: dict) -> str:
+def summary_input(result: dict, names: dict | None = None) -> str:
     """번역 녹음의 요약에 넣을 글: 한국어가 아닌 줄은 한국어 번역을 같이 붙인다 (요약은 한국어로 쓰고, 일본어 원문만 주면
     gemma가 뜻을 덜 잡는다). 한국어 줄은 원문 그대로"""
     lines = result.get("lines") or []
@@ -1036,7 +1110,7 @@ def summary_input(result: dict) -> str:
         text = ln["text"]
         if ln.get("lang") not in (None, "ko") and ln.get("tr") and ln.get("tr_lang", "ko") == "ko":
             text = f"{text} (한국어: {ln['tr']})"
-        out.append(f"[{speaker_label(ln['speaker'], None)}] {text}" if multi else text)
+        out.append(f"[{speaker_label(ln['speaker'], names)}] {text}" if multi or names else text)
     return "\n".join(out)
 
 
