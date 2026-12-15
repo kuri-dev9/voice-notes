@@ -2,7 +2,7 @@
 전사본을 읽고 갱신한다. 모델이 고른 용어는 전사본에 실제로 나온 것만 받아들인다 (keep_seen).
 
 저장 파일 data/glossary.json:
-  terms:   [{term, count, first_seen, last_seen, source(seed|ai|manual), misheard_as[], category}]
+  terms:   [{term, count, first_seen, last_seen, source(seed|ai|manual), misheard_as[], category, keep_forms[]?, user_forms[]?}]
   history: [{at, recording_id, status(ok|skipped|error), added[], confirmed[], note}]
 
 Whisper 힌트 문자열은 PROMPT_MAX_CHARS 안에서 직접 추가한 용어(manual) → 나머지는 점수(등장 횟수 ×
@@ -132,8 +132,29 @@ class Glossary:
                 raise KeyError(term)
             if form != t["term"] and form not in t["misheard_as"]:
                 t["misheard_as"].append(form)
+            _mark_user(t, form)
             self.save(data)
             return data
+
+    def learn(self, form: str, term: str) -> str:
+        """화면에서 줄을 고치며 "앞으로도 이렇게 고치기"를 켰을 때: form을 term으로 바꾸게 기억한다. 용어집에 없는 말이면
+        직접 추가한 용어로 넣는다. 흔한 한국어 낱말이라 제안만 하게 되면 "suggest", 아니면 "fix"를 돌려준다"""
+        form, term = " ".join(form.split()), " ".join(term.split())
+        if not 2 <= len(form.replace(" ", "")) or len(form) > 40 or not 2 <= len(term) <= 40 or form == term:
+            raise ValueError("2~40자인 말만 기억할 수 있어요")
+        with _lock:
+            data = self.load()
+            t = _find(data["terms"], term)
+            if t is None:
+                t = _new_term(term, "manual", datetime.now().isoformat(timespec="seconds"))
+                data["terms"].append(t)
+            if form not in t["misheard_as"]:
+                t["misheard_as"].append(form)
+            _mark_user(t, form)
+            if t.get("keep_forms"):
+                t["keep_forms"] = [k for k in t["keep_forms"] if k.replace(" ", "") != form.replace(" ", "")]
+            self.save(data)
+        return "suggest" if form.replace(" ", "") in glossary_fix.COMMON_KO else "fix"
 
     def remove_misheard(self, term: str, form: str) -> dict:
         with _lock:
@@ -142,6 +163,8 @@ class Glossary:
             if t is None:
                 raise KeyError(term)
             t["misheard_as"] = [m for m in t["misheard_as"] if m != form]
+            if t.get("user_forms"):
+                t["user_forms"] = [m for m in t["user_forms"] if m != form]
             self.save(data)
             return data
 
@@ -310,6 +333,12 @@ def _new_term(term: str, source: str, now: str) -> dict:
             "misheard_as": [], "category": None}
 
 
+def _mark_user(t: dict, form: str) -> None:
+    """사용자가 넣은 표기임을 남긴다 (똑같은 글자를 낱말 단위로만, 외래어여도 바꾼다)"""
+    if form != t["term"] and form not in t.get("user_forms", []):
+        t.setdefault("user_forms", []).append(form)
+
+
 def _find(terms: list[dict], term: str) -> dict | None:
     key = term.strip().lower()
     return next((t for t in terms if t["term"].lower() == key), None)
@@ -335,6 +364,8 @@ def ranked(terms: list[dict]) -> list[dict]:
 def build_prompt(terms: list[dict]) -> str:
     out, length = [], 0
     for t in ranked(terms):
+        if glossary_fix.is_loan(t):
+            continue  # 저절로 들어온 흔한 외래어("demo")를 힌트로 주면 Whisper가 "데모"를 영문으로 적는다
         add = len(t["term"]) + (2 if out else 0)
         if length + add > PROMPT_MAX_CHARS:
             continue  # 긴 용어 하나 때문에 뒤의 짧은 용어까지 빠지지 않게 건너뛰기만 한다

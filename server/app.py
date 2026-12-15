@@ -12,6 +12,7 @@ from pathlib import Path
 import requests
 from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
 from server import glossary as glossary_ai
 from server.glossary import Glossary
@@ -367,7 +368,7 @@ def refresh_glossary_from(rec_id: str, background_tasks: BackgroundTasks):
 @app.get("/api/recordings")
 def list_recordings():
     """휴지통에 넣은 것(deleted_at)까지 모두 준다. 화면이 목록·휴지통으로 나눠 보여 준다"""
-    return read_meta()
+    return [{k: v for k, v in i.items() if k != "summary_orig"} for i in read_meta()]
 
 
 # ---------- 녹음 이름·목록·휴지통 ----------
@@ -514,6 +515,7 @@ def get_recording(rec_id: str):
     entry = dict(entry)
     entry["transcript"] = txt_path.read_text(encoding="utf-8") if txt_path.exists() else None
     entry["summary"] = summary_path.read_text(encoding="utf-8") if summary_path.exists() else None
+    entry["summary_edited"] = bool(entry.pop("summary_orig", None))
     # 이번 녹음에서 용어 고치기가 바꾼 곳 (원래 표기 → 용어집 표기). 결과 화면에 "고친 용어 N곳"으로 보여 준다
     json_path = TRANSCRIPTS_DIR / f"{rec_id}.json"
     if entry.get("status") == "done" and json_path.exists():
@@ -523,6 +525,7 @@ def get_recording(rec_id: str):
             # 줄 단위 화면(이름 붙이기·줄 화자 바꾸기)용. 글자와 시각만 보낸다
             entry["lines"] = [{"speaker": ln["speaker"], "start": ln["start"], "end": ln["end"], "text": ln["text"],
                                **({"edited": True} if ln.get("edited") else {}),
+                               **({"orig": ln["before_edit"]["text"]} if ln.get("before_edit") else {}),
                                **({"lang": ln.get("lang"), "tr": ln.get("tr")} if "tr" in ln else {})}
                               for ln in res.get("lines") or []]
         except ValueError:
@@ -624,6 +627,7 @@ def write_summary(rec_id: str, transcript: str) -> None:
         return
     fields = {"summary_error": None, "summary_wait": None}
     if res:
+        fields["summary_orig"] = None  # 새 요약이 직접 고친 요약을 대신한다
         text, info = res
         text, title, brief = summary.split(text)
         (SUMMARIES_DIR / f"{rec_id}.txt").write_text(text, encoding="utf-8")
@@ -834,7 +838,7 @@ def transcribe_partial(
 # ---------- 다시 처리 / 되돌리기 ----------
 # 끝난 녹음을 지금 용어집·거르기·VAD 건너뛰기로 처음부터 다시 받아쓴다. 덮어쓰기 전 결과를 직전 1개 보관한다.
 RESULT_FIELDS = ("speakers", "voices", "timing", "processed_at", "glossary_update", "summary_info", "summary_error", "speaker_names", "speaker_anchors",
-                 "brief", "summary_title", "stt_langs", "tr_failed")
+                 "brief", "summary_title", "stt_langs", "tr_failed", "summary_orig")
 
 
 def _result_files(rec_id: str, suffix: str = "") -> list[tuple[Path, Path]]:
@@ -948,13 +952,15 @@ def set_speakers(rec_id: str, background_tasks: BackgroundTasks, num_speakers: i
     except requests.ConnectionError as e:
         raise HTTPException(503, "추론 워커에 연결할 수 없어요. ./vn.sh worker start 로 워커를 켜주세요.") from e
     res.raise_for_status()
-    old_lines = result.get("lines") or []
+    old, old_lines = dict(result), result.get("lines") or []
     cache = {(ln.get("lang"), ln["text"]): ln["tr"] for ln in old_lines if ln.get("tr")}
     result.update(res.json())  # lines를 words로 다시 만들었으므로 용어 고치기도 다시 한다 (줄마다 바꾼 화자도 초기화)
     anchors = name_anchors(entry, old_lines)
     names, dropped = remap_names(anchors, result["lines"])
 
-    transcript = format_transcript(fix_terms(result), names)
+    fix_terms(result)
+    glossary_fix.carry_edits(old, result)  # 시각이 그대로인 줄은 직접 고친 글을 이어받는다
+    transcript = format_transcript(result, names)
     left = translate_foreign(result, cache, local_only=True)  # 앞서 번역한 줄은 다시 쓰고, 새로 생긴 줄은 뒤에서 번역한다
     (TRANSCRIPTS_DIR / f"{rec_id}.txt").write_text(transcript, encoding="utf-8")
     json_path.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -1047,6 +1053,126 @@ def fix_term(rec_id: str, line: int = Form(...), src: str = Form(...), dst: str 
     return get_recording(rec_id)
 
 
+# ---------- 끝난 녹음 고치기: 용어집으로 훑기, 줄 글, 요약 글 ----------
+_edit_lock = threading.Lock()  # 결과 json을 읽고-고치고-쓰는 동안
+
+
+class TermPicks(BaseModel):
+    picks: list[tuple[int, str, str]]  # (줄 번호, 원래 표기, 용어)
+
+
+class LineEdit(BaseModel):
+    text: str
+    before: str                        # 화면이 보던 글 (그 사이 바뀌었으면 저장하지 않는다)
+    tr: str | None = None
+    learn: list[tuple[str, str]] = []  # "앞으로도 이렇게 고치기": (잘못 들은 말, 바른 말)
+
+
+class SummaryEdit(BaseModel):
+    summary: str
+    brief: str = ""
+
+
+def _save_result(rec_id: str, entry: dict, result: dict, json_path: Path) -> None:
+    """고친 결과를 .json과 .txt에 함께 쓴다"""
+    json_path.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+    (TRANSCRIPTS_DIR / f"{rec_id}.txt").write_text(format_transcript(result, entry.get("speaker_names") or {}), encoding="utf-8")
+
+
+def _line_result(rec_id: str, idx: int) -> tuple[dict, dict, Path]:
+    entry, result, json_path = _load_result(rec_id)
+    if not 0 <= idx < len(result.get("lines") or []):
+        raise HTTPException(404, "그런 줄이 없어요")
+    return entry, result, json_path
+
+
+@app.get("/api/recordings/{rec_id}/termcheck")
+def term_check(rec_id: str):
+    """지금 용어집으로 바꿀 곳 미리 보기 (아무것도 저장하지 않는다)"""
+    _, result, _ = _load_result(rec_id)
+    lines = result.get("lines") or []
+    return {"items": [{**r, "start": lines[r["line"]]["start"]} for r in glossary_fix.review(result, GLOSSARY.load()["terms"])]}
+
+
+@app.post("/api/recordings/{rec_id}/termcheck")
+def term_check_apply(rec_id: str, body: TermPicks):
+    """미리 보기에서 고른 것만 바꾼다. 요약은 그대로다"""
+    with _edit_lock:
+        entry, result, json_path = _load_result(rec_id)
+        n = glossary_fix.apply_picks(result, set(body.picks), GLOSSARY.load()["terms"])
+        if not n:
+            raise HTTPException(409, "바꿀 곳이 없어요. 글이나 용어집이 그 사이 바뀌었으면 다시 찾아 주세요")
+        _save_result(rec_id, entry, result, json_path)
+    return {**get_recording(rec_id), "changed": n}
+
+
+@app.put("/api/recordings/{rec_id}/lines/{idx}/text")
+def edit_line_text(rec_id: str, idx: int, body: LineEdit):
+    """줄 글을 직접 고친다. 처음 글은 남겨 두어 되돌릴 수 있다. learn이 있으면 용어집에 기억한다"""
+    text = " ".join(body.text.split())
+    tr_text = None if body.tr is None else " ".join(body.tr.split())
+    if not text:
+        raise HTTPException(400, "빈 글로는 저장할 수 없어요")
+    if len(text) > 20000 or len(tr_text or "") > 20000:
+        raise HTTPException(400, "글이 너무 길어요")
+    with _edit_lock:
+        entry, result, json_path = _line_result(rec_id, idx)
+        if result["lines"][idx]["text"] != body.before:
+            raise HTTPException(409, "그 사이 이 줄이 바뀌었어요. 고친 글을 복사해 두고 새로 고친 뒤 다시 고쳐 주세요")
+        glossary_fix.edit_line(result, idx, text, tr_text)
+        _save_result(rec_id, entry, result, json_path)
+    learned = []
+    for form, term in body.learn[:10]:
+        if form in body.before and term in text:
+            try:
+                learned.append({"from": form, "to": term, "mode": GLOSSARY.learn(form, term)})
+            except ValueError:
+                pass
+    return {**get_recording(rec_id), "learned": learned}
+
+
+@app.delete("/api/recordings/{rec_id}/lines/{idx}/text")
+def unedit_line_text(rec_id: str, idx: int):
+    """직접 고친 줄을 처음 글로 되돌린다 (용어집에 기억한 것은 그대로)"""
+    with _edit_lock:
+        entry, result, json_path = _line_result(rec_id, idx)
+        if not glossary_fix.unedit_line(result, idx):
+            raise HTTPException(409, "직접 고친 줄이 아니에요")
+        _save_result(rec_id, entry, result, json_path)
+    return get_recording(rec_id)
+
+
+@app.put("/api/recordings/{rec_id}/summary")
+def edit_summary(rec_id: str, body: SummaryEdit):
+    """요약 글을 직접 고친다. 복사·내보내기에 고친 글이 나간다. 만든 요약은 meta.summary_orig에 남겨 되돌릴 수 있다"""
+    path = SUMMARIES_DIR / f"{rec_id}.txt"
+    text, brief = body.summary.strip(), " ".join(body.brief.split())
+    with _edit_lock:
+        entry = _must_meta(rec_id)
+        if entry.get("status") != "done" or not path.exists():
+            raise HTTPException(409, "요약이 만들어진 녹음만 고칠 수 있어요")
+        if not text or len(text) > 50000 or len(brief) > 2000:
+            raise HTTPException(400, "요약이 비었거나 너무 길어요")
+        orig = entry.get("summary_orig") or {"text": path.read_text(encoding="utf-8"), "brief": entry.get("brief"),
+                                             "title": entry.get("summary_title")}
+        path.write_text(text, encoding="utf-8")
+        patch_meta(rec_id, summary_orig=orig, brief=brief or None, summary_title=summary.split(text)[1] or orig["title"])
+    return get_recording(rec_id)
+
+
+@app.delete("/api/recordings/{rec_id}/summary")
+def unedit_summary(rec_id: str):
+    """직접 고친 요약을 만들었던 요약으로 되돌린다"""
+    with _edit_lock:
+        entry = _must_meta(rec_id)
+        orig = entry.get("summary_orig")
+        if entry.get("status") != "done" or not orig:
+            raise HTTPException(409, "직접 고친 요약이 아니에요")
+        (SUMMARIES_DIR / f"{rec_id}.txt").write_text(orig["text"], encoding="utf-8")
+        patch_meta(rec_id, summary_orig=None, brief=orig.get("brief"), summary_title=orig.get("title"))
+    return get_recording(rec_id)
+
+
 def _fmt_ts(sec: float) -> str:
     sec = int(sec or 0)
     return f"{sec // 3600}:{sec % 3600 // 60:02d}:{sec % 60:02d}" if sec >= 3600 else f"{sec // 60}:{sec % 60:02d}"
@@ -1076,6 +1202,8 @@ def export_recording(rec_id: str, fmt: str = "md", tz: int = 0):
     else:
         summ = (data.get("summary") or "요약이 없어요.").strip()
         summ = "\n".join("#" + l if l.startswith("#") else l for l in summ.splitlines())  # 요약의 ## → ###
+        if data.get("brief") and data.get("summary"):
+            summ = f"{data['brief']}\n\n{summ}"
         title = (f"# {data['title']} ({when})" if data.get("title") else f"# 녹음 {when}") + \
             (f" · {data['filename']}" if data.get("filename") else "")
         convo_md = "\n\n".join(f"**{who}** `{ts.strip()[1:-1]}`  \n{text}" if who else text for ts, who, text in convo)
