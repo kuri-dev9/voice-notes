@@ -259,7 +259,7 @@ def diarize_full(audio: np.ndarray, segments: list[dict], num_speakers: int = 0,
     return {
         "lines": build_lines(words, [int(group[v]) for v in word_voice]),
         "voices": [{"mean": [round(float(x), 5) for x in m], "count": int(c)} for m, c in zip(means, counts)],
-        "words": [{"start": w["start"], "end": w["end"], "word": w["word"], "voice": v, **({"lang": w["lang"]} if w.get("lang") else {})}
+        "words": [{"start": w["start"], "end": w["end"], "word": w["word"], "voice": v, **({"p": w["p"]} if "p" in w else {}), **({"lang": w["lang"]} if w.get("lang") else {})}
                   for w, v in zip(words, word_voice)],
     }
 

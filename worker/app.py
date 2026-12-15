@@ -315,7 +315,9 @@ UNIT_GAP = 0.35        # 이만큼 쉬면 언어가 바뀔 수 있다고 보고 
 UNIT_VAD = 0.7         # 쉼을 찾을 때 쓰는 VAD 기준. 받아쓸 구간의 기준(0.3)은 사람이 바뀌는 0.6초 쉼도 말소리로 잇는다
 UNIT_QUIET = 1.5       # 0.3 기준에서는 말소리인데 0.7 기준에서 이보다 길게 비면 작은 말소리로 보고 남긴다 (초)
 UNIT_MAX = 10.0        # 쉼 없이 이어지면 이 길이쯤에서 가장 조용한 곳을 자른다
-LANG_SURE = 0.8        # 첫 후보가 아닌 언어로 정하는 확률
+LANG_SURE = {"en": 0.95}  # 첫 후보가 아닌 언어로 정하는 확률 (그 밖의 언어는 0.9)
+LANG_SHORT = 2.0       # 이보다 짧은 조각은 한국어도 0.8~0.98로 튄다: 0.95 이상이고 가까이에 확실한 외국어가 있어야 한다
+LANG_ALONE = 0.99      # 가까이에 없으면 이만큼 (외국어 맞장구 한마디)
 LANG_NEAR = 0.5        # 바로 앞뒤 단위가 그 언어로 정해졌으면 이만큼만 넘어도 된다
 
 
@@ -357,11 +359,16 @@ def _lang_units(audio: np.ndarray) -> list[list[float]]:
     return units
 
 
-def _decide_langs(probs: list[dict | None], cands: list[str]) -> list[str]:
-    """단위마다 감지한 확률(너무 짧으면 None)로 언어를 정한다"""
+def _decide_langs(probs: list[dict | None], cands: list[str], secs: list[float]) -> list[str]:
+    """단위마다 감지한 확률(너무 짧으면 None)과 길이(초)로 언어를 정한다"""
     base = cands[0]
     best = [max(p, key=p.get) if p else None for p in probs]
-    out = [b if b and (b == base or p[b] >= LANG_SURE) else None for b, p in zip(best, probs)]
+    out = [b if b and (b == base or (sec >= LANG_SHORT and p[b] >= LANG_SURE.get(b, 0.9))) else None
+           for b, p, sec in zip(best, probs, secs)]
+    long = out[:]
+    for i, b in enumerate(best):
+        if b and out[i] is None and secs[i] < LANG_SHORT and probs[i][b] >= (0.95 if b in long[max(0, i - 4):i + 5] else LANG_ALONE):
+            out[i] = b
     sure = out[:]
     for i, b in enumerate(best):
         if out[i] is None:
@@ -384,7 +391,7 @@ def _transcribe_multi(audio: np.ndarray, cands: list[str], initial_prompt: str, 
         probs.append(_pick_language(audio[int(a * dz.SR):int(b * dz.SR)], cands, "", 0.0, 0.0)[1])
         done += b - a
         _progress(job, done / 2, speech)
-    langs = _decide_langs(probs, cands)
+    langs = _decide_langs(probs, cands, [b - a for a, b in units])
     regions: list[list] = []  # [시작, 끝, 언어]
     for (a, b), lg in zip(units, langs):
         if regions and regions[-1][2] == lg and a - regions[-1][1] < PRECISE_VAD_GAP + 2 * PRECISE_VAD_PAD:
@@ -437,7 +444,8 @@ def _run(audio: np.ndarray, language: str, initial_prompt: str, word_timestamps:
         result = _transcribe_speech(audio, language, initial_prompt, word_timestamps or diarize, job)
     stt_sec = time.perf_counter() - t0
     # 무음에서 지어낸 조각("다음 영상에서 만나요" 등)을 버린다. 화자 구분 전에 버려야 그 조각이 새 화자가 되지 않는다
-    result["segments"], dropped = hallucination.filter_segments(audio, result["segments"], vad_gain)
+    speech: list = []
+    result["segments"], dropped = hallucination.filter_segments(audio, result["segments"], vad_gain, speech)
     if dropped:
         result["text"] = " ".join(s["text"].strip() for s in result["segments"])
 
@@ -451,6 +459,8 @@ def _run(audio: np.ndarray, language: str, initial_prompt: str, word_timestamps:
             "avg_logprob": round(float(s.get("avg_logprob", 0.0)), 3),
             "words": [
                 {"start": round(w["start"], 3), "end": round(w["end"], 3), "word": w["word"],
+                 # 낱말 확신도 (화면의 "이상한 부분" 표시용)
+                 **({"p": round(float(w["probability"]), 2)} if "probability" in w else {}),
                  **({"lang": s["lang"]} if "lang" in s else {})}
                 for w in s.get("words", [])
             ],
@@ -466,6 +476,8 @@ def _run(audio: np.ndarray, language: str, initial_prompt: str, word_timestamps:
     if multi:
         out.update(languages=cands, lang_regions=result["lang_regions"], lang_units=result["lang_units"])
     if diarize:
+        if speech:
+            out["speech"] = [[round(a, 2), round(b, 2)] for a, b in speech]  # 말소리 구간 (화면의 "말소리는 있는데 글자가 없는 곳")
         if job and job in PROGRESS:
             PROGRESS[job]["stage"] = "diarize"
         t1 = time.perf_counter()
@@ -776,6 +788,18 @@ def langcheck(path: str = Form(...), languages: str = Form("ko,ja,en")):
             "at": [[round(units[i][0], 1), round(units[i][1], 1), lg] for i, lg in hits if lg in langs][:20],
             "units": len(units), "checked": len(seen), "hits": {lg: [c, round(sec, 1)] for lg, (c, sec) in stat.items()},
             "vad_sec": round(vad_sec, 1), "elapsed": round(time.perf_counter() - t0, 1)}
+
+
+@app.post("/speech")
+def speech(path: str = Form(...)):
+    """data/ 안 녹음의 말소리 구간 [[시작, 끝], ...] (Silero VAD, GPU 안 씀). 결과에 말소리 구간이 없는 예전 녹음용"""
+    f = _data_path(path)
+    if not f.exists():
+        raise HTTPException(404, "녹음 파일이 없어요")
+    spans = hallucination.speech_spans(load_audio(f.read_bytes(), f.suffix))
+    if spans is None:
+        raise HTTPException(503, "VAD를 쓸 수 없어요")
+    return {"speech": [[round(a, 2), round(b, 2)] for a, b in spans]}
 
 
 @app.post("/embed")

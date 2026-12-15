@@ -129,11 +129,14 @@ def judge(seg: dict, spans) -> str | None:
     return None
 
 
-def filter_segments(audio: np.ndarray, segments: list[dict], gain: float = 0.0) -> tuple[list[dict], list[dict]]:
+def filter_segments(audio: np.ndarray, segments: list[dict], gain: float = 0.0,
+                    speech: list | None = None) -> tuple[list[dict], list[dict]]:
     """(남긴 조각, 버린 기록). segments의 start/end는 audio 기준 초."""
     if not ENABLED or not segments:
         return segments, []
     spans = speech_spans(audio, gain)
+    if speech is not None and spans:
+        speech.extend(spans)  # 부른 쪽이 같은 값을 다시 재지 않게
     keep, dropped = [], []
     for s in segments:
         why = judge(s, spans)
