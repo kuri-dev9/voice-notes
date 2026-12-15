@@ -49,6 +49,7 @@ class GpuQueue:
     def __init__(self):
         self._q: queue.PriorityQueue = queue.PriorityQueue()
         self._seq = itertools.count()
+        self.last_live = 0.0  # 마지막 실시간 작업이 들어온 때 (급하지 않은 확인은 실시간이 도는 동안 쉰다)
         threading.Thread(target=self._loop, name="gpu", daemon=True).start()
 
     def _loop(self):
@@ -63,6 +64,8 @@ class GpuQueue:
 
     def submit(self, fn, *args, priority: str = "batch") -> Future:
         fut: Future = Future()
+        if priority == "live":
+            self.last_live = time.time()
         self._q.put((self.PRIORITY.get(priority, 1), next(self._seq), fut, fn, args))
         return fut
 
@@ -710,6 +713,69 @@ def lang(audio: UploadFile = File(...), languages: str = Form("ko,en"), prev: st
     t0 = time.perf_counter()
     language, probs = gpu.submit(_pick_language, samples, cands, prev, 0.0, switch, priority=priority).result()
     return {"language": language, "probs": probs, "elapsed": round(time.perf_counter() - t0, 3)}
+
+
+# 한국어로만 받아쓴 녹음에 외국어가 이어서 들리는지 (끝난 뒤 "언어를 바꿔 다시 처리할까요?" 제안용). 2초 이상인 말소리 조각을 녹음
+# 전체에서 고르게 뽑아 감지하고, 외국어가 나온 곳은 앞뒤 조각도 본다. 기준은 실제 녹음으로 정했다: 한·일 시험 대화는 외국어 조각이 모두
+# 0.99 이상, 전부 한국어인 81분 회의는 0.9 이상이 한 개도 없음, 멀리서 녹음한 43분 사무실 대화는 한국어가 영어로 0.9~0.99까지 튄 조각이
+# 7개 있었지만 서로 떨어져 있었다 → 영어는 더 높게 보고, 가까이 몰려 있을 때만 외국어로 친다
+CHECK_PROB = {"en": 0.95}  # 외국어로 치는 확률 (그 밖의 언어는 0.9)
+CHECK_MIN_SEC = 2.0    # 이보다 짧은 조각은 보지 않는다
+CHECK_UNITS = 80       # 고르게 뽑는 조각 수
+CHECK_NEAR = 40        # 외국어가 나온 곳 앞뒤로 더 보는 조각 수
+CHECK_WINDOW = 8       # 이어진 조각 이만큼 안에
+CHECK_COUNT, CHECK_SUM = 3, 8.0  # 한 언어가 이만큼(조각 수, 합친 초)은 들려야 제안한다
+
+
+@app.post("/langcheck")
+def langcheck(path: str = Form(...), languages: str = Form("ko,ja,en")):
+    """data/ 안 녹음(path)에 첫 언어가 아닌 말이 충분히 들리는지. langs가 비면 없음, at은 들린 곳 [시작, 끝, 언어] (앞에서부터 20곳)"""
+    if not ready:
+        raise HTTPException(503, "모델 로딩 중")
+    f = _data_path(path)
+    if not f.exists():
+        raise HTTPException(404, "녹음 파일이 없어요")
+    t0 = time.perf_counter()
+    samples = load_audio(f.read_bytes(), f.suffix)
+    cands = [c.strip() for c in languages.split(",") if c.strip()]
+    units = [u for u in _lang_units(samples) if u[1] - u[0] >= CHECK_MIN_SEC]
+    vad_sec = time.perf_counter() - t0
+    seen: dict[int, str | None] = {}
+
+    def look(i: int) -> str | None:
+        if i not in seen:
+            while time.time() - gpu.last_live < 10:  # 실시간 녹음이 시작됐으면 끝날 때까지 쉰다
+                time.sleep(2)
+            a, b = units[i]
+            _, p = gpu.submit(_pick_language, samples[int(a * dz.SR):int(b * dz.SR)], cands, "", 0.0, 0.0).result()
+            best = max(p, key=p.get)
+            seen[i] = best if best != cands[0] and p[best] >= CHECK_PROB.get(best, 0.9) else None
+        return seen[i]
+
+    n = min(CHECK_UNITS, len(units))
+    todo = [i for i in (int((k + 0.5) * len(units) / n) for k in range(n)) if look(i)]
+    left = CHECK_NEAR
+    while todo and left > 0:  # 외국어가 나온 곳에서 양옆으로 넓혀 본다
+        i = todo.pop(0)
+        for j in (i - 1, i + 1, i - 2, i + 2):
+            if 0 <= j < len(units) and j not in seen and left > 0:
+                left -= 1
+                if look(j):
+                    todo.append(j)
+    hits = sorted((i, lg) for i, lg in seen.items() if lg)
+    stat = {lg: (sum(1 for _, x in hits if x == lg), sum(units[i][1] - units[i][0] for i, x in hits if x == lg)) for lg in cands[1:]}
+
+    def close(lg: str) -> bool:
+        idx = [i for i, x in hits if x == lg]
+        return any(len(w) >= CHECK_COUNT and sum(units[i][1] - units[i][0] for i in w) >= CHECK_SUM
+                   for w in ([j for j in idx if i <= j < i + CHECK_WINDOW] for i in idx))
+    sure = [lg for lg in stat if close(lg)]
+    # 한 언어가 확실하면 다른 언어는 두 조각만 들려도 함께 알린다
+    langs = [lg for lg, (c, sec) in stat.items() if sure and (lg in sure or c >= 2 and sec >= 5)]
+    return {"langs": langs, "sec": round(sum(stat[lg][1] for lg in langs), 1),
+            "at": [[round(units[i][0], 1), round(units[i][1], 1), lg] for i, lg in hits if lg in langs][:20],
+            "units": len(units), "checked": len(seen), "hits": {lg: [c, round(sec, 1)] for lg, (c, sec) in stat.items()},
+            "vad_sec": round(vad_sec, 1), "elapsed": round(time.perf_counter() - t0, 1)}
 
 
 @app.post("/embed")
