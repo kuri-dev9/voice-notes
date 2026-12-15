@@ -16,7 +16,7 @@ from pydantic import BaseModel
 
 from server import glossary as glossary_ai
 from server.glossary import Glossary
-from server import glossary_fix, summary
+from server import glossary_fix, summary, suspect
 from server import translate as tr
 from server.stream import StreamSession, pcm_to_wav
 
@@ -1186,6 +1186,52 @@ def unedit_line_text(rec_id: str, idx: int):
             raise HTTPException(409, "직접 고친 줄이 아니에요")
         _save_result(rec_id, entry, result, json_path)
     return get_recording(rec_id)
+
+
+# ---------- 이상한 부분 표시 ----------
+_speech_lock = threading.Lock()
+
+
+def speech_spans(rec_id: str, result: dict) -> list | None:
+    """말소리 구간. 예전 녹음은 결과에 없어서 처음 한 번 워커가 재고(CPU만, 81분에 10초쯤) 옆 파일에 둔다 (결과 파일은 안 바꾼다)"""
+    if result.get("speech") is not None:
+        return result["speech"]
+    path = TRANSCRIPTS_DIR / f"{rec_id}.speech.json"
+    with _speech_lock:
+        if path.exists():
+            return json.loads(path.read_text(encoding="utf-8"))
+        audio = find_audio_path(rec_id)
+        if audio is None or SESSIONS:  # 녹음 중에는 재지 않는다
+            return None
+        try:
+            r = requests.post(f"{WORKER_URL}/speech", timeout=(5, 180), data={"path": str(audio.relative_to(DATA_DIR))})
+            r.raise_for_status()
+            spans = r.json()["speech"]
+        except (requests.RequestException, ValueError, KeyError) as e:
+            print(f"[voice-notes] {rec_id} 말소리 구간을 재지 못함: {e}")
+            return None
+        path.write_text(json.dumps(spans), encoding="utf-8")
+        return spans
+
+
+@app.get("/api/recordings/{rec_id}/suspects")
+def get_suspects(rec_id: str):
+    """잘못 받아썼을 수 있는 곳 (심한 것부터). top: 처음에 보여 줄 수"""
+    entry, result, _ = _load_result(rec_id)
+    items = suspect.find(result, GLOSSARY.load()["terms"], speech_spans(rec_id, result))
+    return {"items": items, "top": max(10, round((entry.get("duration") or 0) / 120))}
+
+
+@app.post("/api/recordings/{rec_id}/suspects/ok")
+def suspect_ok(rec_id: str, key: str = Form(...)):
+    """"괜찮음": 이 표시는 다시 보이지 않게 한다"""
+    with _edit_lock:
+        _, result, json_path = _load_result(rec_id)
+        ok = result.setdefault("suspect_ok", [])
+        if key[:300] not in ok:
+            ok.append(key[:300])
+            json_path.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+    return {"ok": True}
 
 
 @app.put("/api/recordings/{rec_id}/summary")
