@@ -1282,7 +1282,8 @@ function renderLines(data) {
   const fixes = data.glossary_fix || [];
   const dropped = (data.names_dropped || []).length
     ? `<div class="muted-note">지금 나눈 화자에는 붙이지 못한 이름: ${data.names_dropped.map(escapeHtml).join(", ")}. 그 사람의 말이 여러 화자로 나뉘었거나 다른 사람과 합쳐졌어요. 화자 수를 바꾸면 다시 붙을 수 있고, 직접 붙여도 돼요.</div>` : "";
-  return dropped + `<div class="lines-tools"><button class="btn btn-ghost termcheck-btn">용어집으로 고치기</button></div><div class="termcheck"></div>
+  return dropped + `<div class="lines-tools"><button class="btn btn-ghost termcheck-btn">용어집으로 고치기</button>
+      <label class="sus-toggle"><input type="checkbox"> 이상한 부분 표시</label></div><div class="termcheck"></div><div class="sus-list"></div>
     <div class="lines-hint">글을 누르면 그 자리에서 고쳐요. 이름을 누르면 이름을 붙이고, 동그라미를 누르면 그 줄의 화자를 바꿔요.</div>` +
     data.lines.map((l, i) => {
       const color = speakerColorByNum(l.speaker);
@@ -1341,6 +1342,7 @@ function changedWords(before, after) {
   return out.slice(0, 5);
 }
 
+const NOT_TEXT = "small, .tr-under, .sus-gap";  // 줄 글이 아닌 덧글
 // 누른 자리가 줄 글의 몇 번째 글자인지 (긴 줄에서 커서가 그 자리에 놓이게). 용어 표시의 덧글과 번역은 세지 않는다
 function clickOffset(el, e) {
   const r = document.caretRangeFromPoint ? document.caretRangeFromPoint(e.clientX, e.clientY) : null;
@@ -1348,14 +1350,14 @@ function clickOffset(el, e) {
   const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
   let n = 0;
   while (w.nextNode()) {
-    if (w.currentNode.parentElement.closest("small, .tr-under")) continue;
+    if (w.currentNode.parentElement.closest(NOT_TEXT)) continue;
     if (w.currentNode === r.startContainer) return n + r.startOffset;
     n += w.currentNode.length;
   }
   return 0;
 }
 
-function openLineEditor(data, i, draft, at = 0) {
+function openLineEditor(data, i, draft, at = 0, sus = null) {
   const l = data.lines[i];
   if (!draft && lineDirty()) {
     if (lineDraft.id === data.id && lineDraft.before === l.text) return;
@@ -1372,6 +1374,14 @@ function openLineEditor(data, i, draft, at = 0) {
     <label class="le-learn"><input type="checkbox"> 앞으로도 이렇게 고치기 (용어집에 기억)</label><div class="le-pairs"></div>
     <div class="le-btns"><button class="btn btn-primary le-save">저장</button><button class="btn btn-ghost le-cancel">취소</button></div></div>`);
   const ed = textEl.nextElementSibling;
+  if (sus) {
+    ed.insertAdjacentHTML("afterbegin", `<div class="sus-why"><span>${escapeHtml(sus.why)}${sus.b > sus.a ? `: "${escapeHtml(susText(data, sus))}"` : ""}</span><button class="btn btn-ghost sus-ok">괜찮음</button></div>`);
+    ed.querySelector(".sus-ok").addEventListener("click", async () => {
+      if (lineDirty() && !confirm("고친 글을 저장하지 않고 닫을까요?")) return;
+      close();
+      await okSuspect(data, sus);
+    });
+  }
   const ta = ed.querySelector(".le-text"), tr = ed.querySelector(".le-tr"), box = ed.querySelector(".le-learn input");
   ta.value = d.text;
   if (tr) tr.value = d.tr ?? "";
@@ -1423,7 +1433,7 @@ function openLineEditor(data, i, draft, at = 0) {
   ed.querySelector(".le-cancel").addEventListener("click", cancel);
   [ta, tr].filter(Boolean).forEach(autoGrow);
   sync();
-  if (!draft) { ta.focus({ preventScroll: true }); ta.setSelectionRange(at, at); ed.scrollIntoView({ block: "nearest" }); }
+  if (!draft) { ta.focus({ preventScroll: true }); ta.setSelectionRange(at, sus ? sus.b : at); ed.scrollIntoView({ block: "nearest" }); }
 }
 
 async function revertLine(id, i) {
@@ -1494,10 +1504,115 @@ async function openTermCheck(data) {
   sync();
 }
 
+// ---------- 이상한 부분 표시 ----------
+// 서버가 찾은 곳(잘 못 알아들은 낱말, 깨진 글자, 용어와 비슷한 말, 말소리만 있고 글자가 없는 곳)을 줄 글 위에 덧칠한다.
+// 많으면 심한 것부터 top개만 보이고 나머지는 "더 보기". 누르면 그 자리를 고른 채 고치기 칸이 열린다
+const susOn = () => localStorage.getItem("vn.suspect") !== "0";
+let susState = null;  // {id, items, limit}
+const susText = (data, x) => data.lines[x.line].text.slice(x.a, x.b);
+
+async function loadSuspects(data) {
+  const limit = susState && susState.id === data.id ? susState.limit : 0;
+  const box = transcriptEl.querySelector(".sus-list");
+  box.innerHTML = limit ? "" : `<div class="tc-note">이상한 부분을 찾는 중...</div>`;
+  let d;
+  try { d = await safeFetchJson(`/api/recordings/${data.id}/suspects`, undefined, 0); }
+  catch (e) { if (box.isConnected) box.innerHTML = `<div class="tc-note">이상한 부분을 찾지 못했어요: ${escapeHtml(e.message)}</div>`; return; }
+  if (!box.isConnected || !susOn()) return;  // 그 사이 화면이 바뀌었거나 껐다
+  susState = { id: data.id, items: d.items, limit: Math.max(limit, d.top), open: susState?.id === data.id && susState.open };
+  drawSuspects(data);
+}
+
+function clearSuspects() {
+  transcriptEl.querySelectorAll(".sus-gap").forEach(e => e.remove());
+  transcriptEl.querySelectorAll(".sus").forEach(e => { const p = e.parentNode; e.replaceWith(...e.childNodes); p.normalize(); });
+  const box = transcriptEl.querySelector(".sus-list");
+  if (box) box.innerHTML = "";
+}
+
+function drawSuspects(data) {
+  clearSuspects();
+  const st = susState, box = transcriptEl.querySelector(".sus-list");
+  const shown = st.items.slice(0, st.limit), rest = st.items.length - shown.length;
+  if (!shown.length) { box.innerHTML = `<div class="tc-note">이상해 보이는 부분이 없어요.</div>`; return; }
+  shown.forEach((x, k) => paintSuspect(data, x, k));
+  const ctx = x => { const t = data.lines[x.line].text;
+    return x.b > x.a ? `<b>${escapeHtml(t.slice(x.a, x.b))}</b>` : `…${escapeHtml(t.slice(Math.max(0, x.a - 15), x.a))} <b>⋯</b> ${escapeHtml(t.slice(x.a, x.a + 15))}…`; };
+  box.innerHTML = `<details class="tc-panel"${st.open ? " open" : ""}><summary>이상해 보이는 부분 ${st.items.length}곳${rest > 0 ? ` 중 심한 ${shown.length}곳` : ""}</summary>
+    <div class="tc-note">틀렸다는 뜻은 아니에요. 누르면 그 자리를 고칠 수 있고, 맞으면 "괜찮음"을 눌러 지워요.</div>
+    ${shown.map((x, k) => `<button class="sus-row" data-k="${k}"><span class="muted">${fmtClock(x.start)}</span> ${ctx(x)} <span class="muted">${escapeHtml(x.why)}</span></button>`).join("")}
+    ${rest > 0 ? `<button class="btn btn-ghost sus-more">${rest}곳 더 보기</button>` : ""}</details>`;
+  box.querySelector("details").addEventListener("toggle", e => { st.open = e.target.open; });
+  box.querySelectorAll(".sus-row").forEach(b => b.addEventListener("click", () => openSuspect(data, shown[b.dataset.k])));
+  const more = box.querySelector(".sus-more");
+  if (more) more.addEventListener("click", () => { st.limit = st.items.length; drawSuspects(data); });
+}
+
+function paintSuspect(data, x, k) {
+  const el = transcriptEl.querySelector(`.text[data-i="${x.line}"]`);
+  if (!el) return;
+  const nodes = [];
+  const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  for (let n = 0; w.nextNode();) {
+    if (w.currentNode.parentElement.closest(NOT_TEXT)) continue;
+    nodes.push([w.currentNode, n]);
+    n += w.currentNode.length;
+  }
+  if (x.a === x.b) {
+    const at = nodes.find(([t, n]) => n + t.length >= x.a);
+    if (!at) return;
+    const g = document.createElement("button");
+    g.className = "sus-gap";
+    g.dataset.k = k;
+    g.title = x.why;
+    g.textContent = "⋯ 글자 없음";
+    const r = document.createRange();
+    r.setStart(at[0], x.a - at[1]);
+    r.insertNode(g);
+    return;
+  }
+  for (const [t, n] of nodes) {
+    const a = Math.max(x.a - n, 0), b = Math.min(x.b - n, t.length);
+    if (a >= b) continue;
+    const r = document.createRange(), s = document.createElement("span");
+    s.className = "sus";
+    s.dataset.k = k;
+    s.title = x.why + ". 누르면 고쳐요";
+    r.setStart(t, a);
+    r.setEnd(t, b);
+    r.surroundContents(s);
+  }
+}
+
+function openSuspect(data, x) {
+  openLineEditor(data, x.line, null, x.a, x);
+  transcriptEl.querySelector(".line-editor")?.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+async function okSuspect(data, x) {
+  const form = new FormData();
+  form.append("key", x.key);
+  try {
+    await safeFetchJson(`/api/recordings/${data.id}/suspects/ok`, { method: "POST", body: form }, 0);
+    if (viewedId !== data.id || !susState || susState.id !== data.id) return;
+    susState.items = susState.items.filter(y => y.key !== x.key);
+    drawSuspects(data);
+  } catch (e) { setStatus("표시를 지우지 못했어요: " + e.message); }
+}
+
 function bindLines(data) {
+  const tg = transcriptEl.querySelector(".sus-toggle input");
+  tg.checked = susOn();
+  tg.addEventListener("change", () => {
+    localStorage.setItem("vn.suspect", tg.checked ? "1" : "0");
+    if (tg.checked) loadSuspects(data); else clearSuspects();
+  });
+  if (susOn()) loadSuspects(data);
   transcriptEl.querySelector(".termcheck-btn").addEventListener("click", () => openTermCheck(data));
   transcriptEl.querySelectorAll(".line-edit").forEach(b => b.addEventListener("click", () => openLineEditor(data, Number(b.dataset.i))));
   transcriptEl.querySelectorAll(".text[data-i]").forEach(t => t.addEventListener("click", e => {
+    const sus = e.target.closest(".sus, .sus-gap");
+    if (sus && !e.target.closest("mark[data-line]") && window.getSelection().isCollapsed) { openSuspect(data, susState.items[sus.dataset.k]); return; }
     if (e.target.closest("mark[data-line]") || !window.getSelection().isCollapsed) return;  // 용어 표시를 누르거나 글을 긁어 복사하는 중
     openLineEditor(data, Number(t.dataset.i), null, clickOffset(t, e));
   }));
