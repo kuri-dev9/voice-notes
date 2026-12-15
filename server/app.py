@@ -81,6 +81,8 @@ def mark_interrupted():
     items = read_meta()
     changed = False
     for item in items:
+        if item.pop("lang_check", None):  # 하다 만 외국어 확인은 하지 않은 것으로
+            changed = True
         if item.get("status") == "summarizing":
             # 받아쓰기는 끝났고 요약만 중단됨: 결과는 그대로 두고 요약만 다시 만들 수 있게 한다
             item["status"] = "done"
@@ -132,6 +134,14 @@ def fix_terms(result: dict) -> dict:
 
 # 다시 처리에서 고를 수 있는 언어 묶음. 첫째는 언제나 한국어(기본 언어이자 번역해 보여 줄 언어)
 STT_LANGS = (["ko"], ["ko", "ja"], ["ko", "ja", "en"])
+
+
+def parse_stt_langs(langs: str) -> list[str] | None:
+    """화면에서 고른 회의 언어(ko | ko,ja | ko,ja,en). 한국어만이면 None (meta.stt_langs는 여러 언어일 때만 남긴다)"""
+    picked = langs.split(",") if langs else ["ko"]
+    if picked not in STT_LANGS:
+        raise HTTPException(400, "받아쓸 언어가 올바르지 않아요")
+    return picked if len(picked) > 1 else None
 
 
 def translate_foreign(result: dict, cache: dict[tuple[str, str], str] | None = None, local_only: bool = False) -> int:
@@ -547,7 +557,8 @@ MAX_ATTEMPTS = 3
 def process_recording(rec_id: str, audio_path: Path, attempt: int = 1) -> None:
     entry = dict(get_meta(rec_id) or {"id": rec_id, "created_at": utc_now()})
     entry.update(status="transcribing", attempts=attempt)
-    entry.pop("error", None)
+    for k in ("error", "lang_check", "lang_hint"):
+        entry.pop(k, None)
     upsert_meta(entry)
     try:
         started = time.perf_counter()
@@ -586,12 +597,43 @@ def process_recording(rec_id: str, audio_path: Path, attempt: int = 1) -> None:
 
         entry["status"] = "done"
         entry["processed_at"] = utc_now()
+        if len(langs) == 1:
+            entry["lang_check"] = "running"
         upsert_meta(entry)
     except Exception as e:
         process_failed(rec_id, audio_path, attempt, entry, e)
         return
+    if len(langs) == 1:
+        check_language(rec_id, audio_path, entry["processed_at"])
     # 다음 녹음부터 더 정확히 받아쓰도록 이번 전사본으로 용어집을 갱신한다 (실패해도 녹음 처리에는 영향 없음)
     update_glossary(rec_id, transcript)
+
+
+def check_language(rec_id: str, audio_path: Path, processed_at: str) -> None:
+    """한국어로만 받아쓴 녹음에 외국어가 이어서 들리는지 가볍게 확인해 lang_hint를 남긴다 (화면이 "다시 처리"를 제안한다).
+    결과와 요약을 이미 보여 준 뒤에 돌고, 실패해도 조용히 넘어간다"""
+    hint = None
+    try:
+        wait_live_done()
+        r = requests.post(f"{WORKER_URL}/langcheck", timeout=(5, 900), data={"path": str(audio_path.relative_to(DATA_DIR))})
+        r.raise_for_status()
+        out = r.json()
+        print(f"[voice-notes] {rec_id} 언어 확인: {out}")
+        hint = {"langs": out["langs"], "sec": out["sec"], "at": out["at"]} if out["langs"] else None
+    except Exception as e:
+        print(f"[voice-notes] {rec_id} 언어 확인 실패: {e}")
+    with _meta_lock:
+        now = get_meta(rec_id)
+        if now and now.get("processed_at") == processed_at and now.get("status") in ("done", "summarizing"):  # 그 사이 다시 처리했으면 버린다
+            patch_meta(rec_id, lang_check=None, lang_hint=hint)
+
+
+@app.delete("/api/recordings/{rec_id}/lang-hint")
+def close_lang_hint(rec_id: str):
+    """"외국어가 들려요" 제안 닫기 (이 녹음에는 다시 띄우지 않는다)"""
+    _must_meta(rec_id)
+    patch_meta(rec_id, lang_hint=None)
+    return {"ok": True}
 
 
 def wait_live_done(rec_id: str | None = None) -> None:
@@ -700,7 +742,9 @@ def create_recording(
     background_tasks: BackgroundTasks,
     audio: UploadFile = File(...),
     num_speakers: int = Form(0),  # 0이면 자동 추정
+    stt_langs: str = Form("ko"),  # 회의 언어: ko | ko,ja | ko,ja,en
 ):
+    picked = parse_stt_langs(stt_langs)
     rec_id = datetime.now().strftime("%Y%m%d_%H%M%S_") + uuid.uuid4().hex[:6]
     ext = ".webm"
     if audio.content_type and "mp4" in audio.content_type:
@@ -716,6 +760,7 @@ def create_recording(
         "created_at": utc_now(),
         "status": "transcribing",
         "num_speakers": num_speakers or None,
+        **({"stt_langs": picked} if picked else {}),
     }
     upsert_meta(entry)
 
@@ -736,7 +781,8 @@ def _upload_dir(uid: str) -> Path:
 
 
 @app.post("/api/uploads")
-def start_upload(filename: str = Form(...), size: int = Form(...), num_speakers: int = Form(0)):
+def start_upload(filename: str = Form(...), size: int = Form(...), num_speakers: int = Form(0), stt_langs: str = Form("ko")):
+    picked = parse_stt_langs(stt_langs)
     ext = Path(filename).suffix.lower()
     if ext not in UPLOAD_EXTS:
         raise HTTPException(415, f"지원하지 않는 형식이에요 ({ext or '확장자 없음'}). 녹음·음원·동영상 파일을 올려 주세요.")
@@ -747,7 +793,7 @@ def start_upload(filename: str = Form(...), size: int = Form(...), num_speakers:
     d.mkdir()
     (d / "data").touch()
     (d / "info.json").write_text(json.dumps({"filename": Path(filename).name[:200], "size": size, "ext": ext,
-                                             "num_speakers": num_speakers}, ensure_ascii=False), encoding="utf-8")
+                                             "num_speakers": num_speakers, "stt_langs": picked}, ensure_ascii=False), encoding="utf-8")
     return {"upload_id": uid, "chunk_size": UPLOAD_CHUNK, "received": 0}
 
 
@@ -789,7 +835,8 @@ def finish_upload(uid: str, background_tasks: BackgroundTasks):
     (d / "data").replace(orig)
     shutil.rmtree(d, ignore_errors=True)
     upsert_meta({"id": rec_id, "created_at": utc_now(), "status": "converting", "source": "upload",
-                 "filename": info["filename"], "file_size": info["size"], "num_speakers": info["num_speakers"] or None})
+                 "filename": info["filename"], "file_size": info["size"], "num_speakers": info["num_speakers"] or None,
+                 **({"stt_langs": info["stt_langs"]} if info.get("stt_langs") else {})})
     background_tasks.add_task(convert_and_process, rec_id, orig)
     return {"id": rec_id, "status": "converting"}
 
@@ -870,9 +917,7 @@ def reprocess_recording(rec_id: str, background_tasks: BackgroundTasks, langs: s
     if entry.get("mode") == "translate":
         # 다시 처리는 한국어 정밀 처리라 번역 녹음의 영어 줄과 번역을 덮어쓴다 (언어 감지 정밀 처리는 아직 없음)
         raise HTTPException(409, "실시간 번역 녹음은 아직 다시 처리할 수 없어요")
-    picked = langs.split(",") if langs else entry.get("stt_langs") or ["ko"]
-    if picked not in STT_LANGS:
-        raise HTTPException(400, "받아쓸 언어가 올바르지 않아요")
+    picked = parse_stt_langs(langs) if langs else entry.get("stt_langs")
     audio_path = find_audio_path(rec_id)
     if audio_path is None:
         raise HTTPException(404, "원본 음성 파일을 찾을 수 없어요")
@@ -881,8 +926,9 @@ def reprocess_recording(rec_id: str, background_tasks: BackgroundTasks, langs: s
         if cur.exists():
             shutil.copyfile(cur, prev)
     entry = {**entry, "prev": {k: entry.get(k) for k in RESULT_FIELDS}, "status": "queued",
-             "stt_langs": picked if len(picked) > 1 else None}
-    entry.pop("error", None)
+             "stt_langs": picked}
+    for k in ("error", "lang_check", "lang_hint"):
+        entry.pop(k, None)
     upsert_meta(entry)
     background_tasks.add_task(reprocess_when_free, rec_id, audio_path)
     return {"id": rec_id, "status": "queued"}
@@ -1442,7 +1488,7 @@ async def ticker(sess: StreamSession) -> None:
 @app.websocket("/ws/stream")
 async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_sim: float = 0.0, mode: str = "",
                     reload: int = 0, langs: str = "ko,en", engine: str = "", glossary_on: int = 0, refine: int = -1,
-                    post: int = 1, light: int = 0):
+                    post: int = 1, light: int = 0, stt_langs: str = "ko"):
     await ws.accept()
     sess = SESSIONS.get(resume) if resume else None
     if resume and sess is None:
@@ -1454,6 +1500,8 @@ async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_
         # spk_sim: 실시간 화자 판별 기준값 (0이면 기본값). 튜닝용
         # mode=record: 저전력(녹음만). 오디오만 저장하고 멈춘 뒤 정밀 처리만 한다
         record_only = mode == "record"
+        # stt_langs: 회의 언어. 실시간 화면은 한국어로만 받아쓰고, 멈춘 뒤 정밀 처리가 이 언어들로 받아쓴다
+        picked = stt_langs.split(",") if mode != "translate" and stt_langs.split(",") in STT_LANGS[1:] else None
         # mode=translate: 실시간 번역 탭의 녹음. 언어 쌍 안에서 언어를 감지하고 확정된 발화를 반대 언어로 번역한다
         pair = [x for x in langs.split(",") if x in TRANSLATE_LANGS][:3] if mode == "translate" else None
         if pair is not None and len(pair) == 3 and pair not in TRANSLATE_MULTI:
@@ -1482,6 +1530,7 @@ async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_
                      "live": not record_only, "record_only": record_only or None,
                      "num_speakers": num_speakers or None,
                      **({"stt_engine": eng} if not record_only else {}),
+                     **({"stt_langs": picked} if picked else {}),
                      **({"mode": "translate", "langs": pair} if pair else {})})
         asyncio.create_task(ticker(sess))
         if sess.translator is not None:
