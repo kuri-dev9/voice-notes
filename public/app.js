@@ -147,6 +147,9 @@ function setRecordingUi(isRecording) {
     btn.disabled = false;
   });
   spkSelects.forEach(s => s.disabled = isRecording);
+  langSelects.forEach(s => s.disabled = isRecording);
+  if (isRecording) langUsed = true;
+  else if (langUsed) { langUsed = false; setSttLangs("ko"); }  // 다음 녹음은 다시 한국어부터
   trRecBtn.textContent = isRecording ? (rec && rec.translate ? "번역 녹음 중지" : "녹음 중지") : "번역 녹음 시작";
   trRecBtn.classList.toggle("recording", isRecording);
   trRecBtn.disabled = false;
@@ -173,6 +176,22 @@ spkSelects.forEach(sel => sel.addEventListener("change", () => {
   }
 }));
 const numSpeakers = () => Number(spkSelects[0]?.value || 0);
+
+// 회의 언어: 멈춘 뒤 정밀 처리가 받아쓸 언어. 여러 언어는 느려서 지난번 선택을 기억하지 않는다: 새 녹음은 늘 한국어에서 시작하고,
+// 고르는 걸 깜빡하면 끝난 뒤 "외국어가 들려요"로 알려 준다
+const STT_LANG_OPTS = [["ko", "한국어"], ["ko,ja", "한국어 + 일본어"], ["ko,ja,en", "한국어 + 일본어 + 영어"]];
+let langUsed = false;
+const langSelects = document.querySelectorAll(".lang-select");
+const sttLangs = () => langSelects[0]?.value || "ko";
+function setSttLangs(v) {
+  langSelects.forEach(s => s.value = v);
+  document.querySelectorAll(".lang-note").forEach(n => n.hidden = v === "ko");
+}
+langSelects.forEach(sel => {
+  sel.innerHTML = STT_LANG_OPTS.map(([v, t]) => `<option value="${v}">${t}</option>`).join("");
+  sel.addEventListener("change", () => setSttLangs(sel.value));
+});
+setSttLangs("ko");  // 새로 고치면 브라우저가 앞서 고른 값을 되살리기도 한다
 
 // 녹음 방식: live(실시간 받아쓰기) | record(저전력, 녹음만 하고 멈춘 뒤 한 번에 받아씀). 마지막에 고른 값을 기억한다
 const modeSelects = document.querySelectorAll(".mode-select");
@@ -520,7 +539,8 @@ async function startStream(stream, ctx, resume) {
   await connect(resume ? { resume: resume.id, reload: 1 }
     : translate ? { num_speakers: numSpeakers(), mode: "translate", langs: translate.join(","), glossary_on: trGlChk.checked ? 1 : 0,
                     light: trLightChk.checked && translate.includes("ja") ? 1 : 0 }
-    : recordOnly ? { num_speakers: numSpeakers(), mode: "record" } : { num_speakers: numSpeakers() }, true);
+    : { num_speakers: numSpeakers(), stt_langs: sttLangs(), ...(recordOnly ? { mode: "record" } : {}) }, true);
+  const foreign = !resume && !translate && sttLangs() !== "ko" ? " · 외국어는 녹음이 끝난 뒤 받아써요" : "";
   // 페이지가 다시 불러와져도 이어 붙일 수 있게 진행 중인 녹음을 기억한다 (멈추거나 마무리되면 지움)
   localStorage.setItem("vn.active", JSON.stringify({ id: rec.id, record_only: recordOnly, translate }));
   if (resume) pendingResume = null;
@@ -534,11 +554,11 @@ async function startStream(stream, ctx, resume) {
     setStatus("녹음 중 · 실시간 번역");
     renderLive();
   } else if (recordOnly) {
-    setStatus("녹음 중 · 저전력 (받아쓰기는 멈춘 뒤에)");
+    setStatus("녹음 중 · 저전력 (받아쓰기는 멈춘 뒤에)" + foreign);
     transcriptEl.innerHTML = `<div class="empty-hint">저전력 모드예요. 녹음만 하고, 멈추면 한 번에 받아써요.</div>`;
     summaryEl.innerHTML = `<div class="empty-hint">녹음이 끝나면 받아쓰고 정리해요.</div>`;
   } else {
-    setStatus("녹음 중 · 실시간 변환");
+    setStatus("녹음 중 · 실시간 변환" + foreign);
     renderLive();
   }
   requestWakeLock();
@@ -1099,6 +1119,7 @@ async function onLegacyStop() {
   const ext = blob.type.includes("mp4") ? "mp4" : "webm";
   form.append("audio", blob, `recording.${ext}`);
   form.append("num_speakers", String(numSpeakers()));
+  form.append("stt_langs", sttLangs());
 
   try {
     const data = await safeFetchJson("/api/recordings", { method: "POST", body: form });
@@ -1682,6 +1703,7 @@ function renderResult(data) {
     if (rb) rb.addEventListener("click", () => restoreRecording(data.id));
   }
   if (mutedNote) summaryEl.insertAdjacentHTML("afterbegin", mutedNote);
+  drawLangHint(data);
   if (data.status === "done" && (data.lines || []).length) bindLines(data);
   const ob = summaryEl.querySelector(".open-transcript");
   if (ob) ob.addEventListener("click", () => setResultView("transcript"));
@@ -1898,11 +1920,10 @@ async function remakeSummary(id) {
 }
 
 // "다시 처리"를 누르면 어떤 언어로 받아쓸지 고르는 칸을 펼친다 (지난번에 고른 언어가 먼저 골라져 있다)
-const STT_LANG_OPTS = [["ko", "한국어"], ["ko,ja", "한국어 + 일본어"], ["ko,ja,en", "한국어 + 일본어 + 영어"]];
-function toggleReprocPanel(data) {
+function toggleReprocPanel(data, preset) {
   const old = summaryEl.querySelector(".reproc-panel");
-  if (old) { old.remove(); return; }
-  const cur = (data.stt_langs || ["ko"]).join(",");
+  if (old) { old.remove(); if (!preset) return; }
+  const cur = preset || (data.stt_langs || ["ko"]).join(",");
   const edited = (data.lines || []).filter(l => l.edited || l.orig != null).length;
   summaryEl.insertAdjacentHTML("beforeend", `<div class="reproc-panel">
     <b>저장된 녹음을 처음부터 다시 받아써요</b>
@@ -1921,6 +1942,38 @@ function toggleReprocPanel(data) {
   panel.querySelector(".reproc-cancel").addEventListener("click", () => panel.remove());
   panel.querySelector(".reproc-go").addEventListener("click", e => { e.target.disabled = true; reprocessRecording(data.id, sel.value); });
   panel.scrollIntoView({ block: "nearest" });
+}
+
+// 한국어로만 받아쓴 녹음에서 외국어가 이어서 들리면 "다시 처리"를 제안한다. 서버가 결과를 보여 준 뒤에 확인하므로(lang_check),
+// 끝날 때까지 가끔 물어보고 제안만 덧붙인다 (화면 전체를 다시 그리지 않아 고치던 글이 그대로다)
+let langCheckTimer = null;
+function drawLangHint(data) {
+  clearTimeout(langCheckTimer);
+  if (data.status !== "done" || !data.id) return;
+  if (data.lang_check === "running") {
+    langCheckTimer = setTimeout(async () => {
+      if (viewedId !== data.id || rec) return;
+      let d = data;
+      try { d = await safeFetchJson(`/api/recordings/${data.id}`, undefined, 0); } catch { /* 다음에 다시 묻는다 */ }
+      if (viewedId !== data.id || rec || d.status !== "done") return;
+      Object.assign(data, { lang_check: d.lang_check, lang_hint: d.lang_hint });  // 요약 고치기를 닫으면 이 data로 다시 그린다
+      drawLangHint(data);
+    }, 5000);
+    return;
+  }
+  const h = data.lang_hint;
+  if (!h || !(h.langs || []).length || summaryEl.querySelector(".sum-editor, .lang-hint")) return;
+  const names = h.langs.map(l => LANG_NAME[l] || l).join("와 ");
+  const at = (h.at || []).slice(0, 3).map(([a]) => fmtClock(a)).join(", ");
+  summaryEl.insertAdjacentHTML("afterbegin", `<div class="lang-hint"><b>${names}가 들려요.</b> 이 녹음은 한국어로만 받아썼어요${at ? ` (들린 곳: ${at}${h.at.length > 3 ? " 등" : ""})` : ""}.
+    언어를 바꿔 다시 처리할까요?<div class="le-btns"><button class="btn btn-primary lh-go">언어를 바꿔 다시 처리</button><button class="btn btn-ghost lh-close">닫기</button></div></div>`);
+  const box = summaryEl.querySelector(".lang-hint");
+  box.querySelector(".lh-go").addEventListener("click", () => toggleReprocPanel(data, h.langs.includes("en") ? "ko,ja,en" : "ko,ja"));
+  box.querySelector(".lh-close").addEventListener("click", async () => {
+    box.remove();
+    delete data.lang_hint;
+    try { await safeFetchJson(`/api/recordings/${data.id}/lang-hint`, { method: "DELETE" }, 1); } catch (e) { setStatus("닫은 것을 저장하지 못했어요: " + e.message); }
+  });
 }
 
 async function reprocessRecording(id, langs) {
@@ -2388,11 +2441,13 @@ async function startUpload(file) {
     form.append("filename", file.name || "recording" + ext);
     form.append("size", String(file.size));
     form.append("num_speakers", String(numSpeakers()));
+  form.append("stt_langs", sttLangs());
     try {
       const r = await fetch("/api/uploads", { method: "POST", body: form });
       const d = await r.json();
       if (!r.ok) throw new Error(typeof d.detail === "string" ? d.detail : "올리기를 시작하지 못했어요");
       upload.id = d.upload_id;
+      if (!rec) setSttLangs("ko");
       upload.chunk = d.chunk_size;
     } catch (e) {
       upload = null;

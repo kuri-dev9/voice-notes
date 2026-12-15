@@ -162,7 +162,10 @@
   .progress.indet i { width: 30%; animation: indet 1.4s ease-in-out infinite; }
   @keyframes indet { 0% { margin-left: -30%; } 100% { margin-left: 100%; } }
   .progress-text { font-size: 0.82em; color: var(--muted); margin-top: 4px; }
-  .mode-select { border: 1px solid var(--border); border-radius: 8px; padding: 7px 6px; font-size: 0.85em; background: var(--card); color: var(--text); font-family: inherit; }
+  .lang-note { font-size: 0.8em; color: var(--accent); line-height: 1.4; margin-bottom: 6px; }
+  .lang-note[hidden] { display: none; }
+  .lang-hint { margin-bottom: 12px; padding: 10px 12px; border: 1px solid var(--accent); border-radius: 10px; font-size: 0.88em; line-height: 1.5; }
+  .mode-select, .lang-select { border: 1px solid var(--border); border-radius: 8px; padding: 7px 6px; font-size: 0.85em; background: var(--card); color: var(--text); font-family: inherit; }
   .record-card-mobile { flex-wrap: wrap; gap: 8px; }
   .rec-dot { color: var(--danger); font-size: 0.8em; animation: caret 1.2s steps(1) infinite; }
   /* 페이지가 다시 불러와졌을 때 이어서 녹음 / 화면 꺼짐으로 멈춘 구간 안내 */
@@ -373,6 +376,8 @@
       <option value="8">8명</option><option value="9">9명</option><option value="10">10명</option>
     </select></div>
     <div class="spk-row">녹음 방식 <select class="mode-select" title="저전력: 녹음만 하고 멈춘 뒤 한 번에 받아써요 (밖에서 오래 녹음할 때)"><option value="live">실시간 받아쓰기</option><option value="record">저전력(녹음만)</option></select></div>
+    <div class="spk-row">회의 언어 <select class="lang-select" title="회의에서 쓰는 말. 여러 언어를 고르면 멈춘 뒤 외국어를 그 언어로 받아쓰고 한국어 번역을 붙여요 (한국어만 쓰면 한국어가 더 빨라요). 파일 올리기에도 써요"></select></div>
+    <div class="lang-note" hidden>외국어는 녹음이 끝난 뒤 받아써요. 녹음 중 화면에는 한국어만 나와요.</div>
     <div class="notes-engine" hidden></div>
     <button class="go-translate" title="일본어·영어를 쓰는 사람과 회의할 때: 실시간 번역하며 녹음하고, 끝나면 이 목록에 요약과 함께 저장돼요">외국어 회의는 번역하며 녹음 →</button>
     <button class="new-btn rec-btn">녹음 시작</button>
@@ -416,6 +421,7 @@
         </div>
         <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
           <select class="mode-select mode-select-mobile" title="저전력: 녹음만 하고 멈춘 뒤 한 번에 받아써요 (밖에서 오래 녹음할 때)"><option value="live">실시간 받아쓰기</option><option value="record">저전력(녹음만)</option></select>
+          <select class="lang-select" aria-label="회의 언어" title="회의에서 쓰는 말. 여러 언어를 고르면 멈춘 뒤 외국어를 그 언어로 받아쓰고 한국어 번역을 붙여요 (한국어만 쓰면 한국어가 더 빨라요). 파일 올리기에도 써요"></select>
           <label class="spk-label-mobile">녹음할<br>화자 수</label>
           <select class="spk-select" title="다음 녹음에 쓸 사람 수. 모르면 자동 (끝난 녹음은 '대화 내용'의 '화자 수 맞추기'에서 바꿔요)">
       <option value="0">자동</option>
@@ -426,6 +432,7 @@
           <button class="btn btn-primary rec-btn">녹음 시작</button>
           <button class="btn btn-ghost upload-btn" title="녹음·음원·동영상 파일을 올리면 받아써요">파일 올리기</button>
         </div>
+        <div class="lang-note" hidden>외국어는 녹음이 끝난 뒤 받아써요. 녹음 중 화면에는 한국어만 나와요.</div>
         <div class="notes-engine notes-engine-mobile" hidden></div>
         <button class="go-translate go-translate-mobile">외국어 회의는 번역하며 녹음 →</button>
       </div>
