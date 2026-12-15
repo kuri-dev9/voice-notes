@@ -35,6 +35,10 @@ _norm = lambda s: re.sub(r"[^\w]|_", "", s.lower())
 _OUTRO = sorted({_norm(p) for p in OUTRO}, key=len, reverse=True)
 _COMMON = sorted({_norm(p) for p in COMMON}, key=len, reverse=True)
 
+# 여러 언어로 받아쓴 조각(lang이 있음)에서만: 일본어·영어 자막 끝인사
+_OUTRO_FOREIGN = {"ja": [_norm(p) for p in ("ご視聴ありがとうございました", "チャンネル登録", "高評価")],
+                  "en": [_norm(p) for p in ("Thanks for watching", "Thank you for watching", "Please subscribe")]}
+
 _lock = threading.Lock()
 _vad_ok: bool | None = None
 
@@ -111,6 +115,8 @@ def speech_ratio(spans: list[tuple[float, float]], start: float, end: float) -> 
 def judge(seg: dict, spans) -> str | None:
     """버릴 이유를 돌려준다 (남기면 None)."""
     if _only(seg["text"], _OUTRO):
+        return "outro"
+    if seg.get("lang") in _OUTRO_FOREIGN and _only(seg["text"], _OUTRO_FOREIGN[seg["lang"]]):
         return "outro"
     if CREDIT.search(seg["text"]) and len(_norm(seg["text"])) <= 20:
         return "credit"

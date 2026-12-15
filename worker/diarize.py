@@ -216,11 +216,13 @@ def build_lines(words: list[dict], labels: list[int]) -> list[dict]:
     lines: list[dict] = []
     for w, lab in zip(words, labels):
         spk = order.setdefault(lab, len(order) + 1)
-        if lines and lines[-1]["speaker"] == spk:
+        # 여러 언어로 받아쓴 결과(단어에 lang이 있음)는 언어가 바뀌면 같은 화자라도 줄을 나눈다 (줄마다 번역이 하나씩 붙는다)
+        if lines and lines[-1]["speaker"] == spk and lines[-1].get("lang") == w.get("lang"):
             lines[-1]["end"] = w["end"]
             lines[-1]["text"] += w["word"]
         else:
-            lines.append({"speaker": spk, "start": w["start"], "end": w["end"], "text": w["word"]})
+            lines.append({"speaker": spk, "start": w["start"], "end": w["end"], "text": w["word"],
+                          **({"lang": w["lang"]} if w.get("lang") else {})})
     for ln in lines:
         ln["text"] = ln["text"].strip()
         ln["start"], ln["end"] = round(ln["start"], 3), round(ln["end"], 3)
@@ -257,7 +259,7 @@ def diarize_full(audio: np.ndarray, segments: list[dict], num_speakers: int = 0,
     return {
         "lines": build_lines(words, [int(group[v]) for v in word_voice]),
         "voices": [{"mean": [round(float(x), 5) for x in m], "count": int(c)} for m, c in zip(means, counts)],
-        "words": [{"start": w["start"], "end": w["end"], "word": w["word"], "voice": v}
+        "words": [{"start": w["start"], "end": w["end"], "word": w["word"], "voice": v, **({"lang": w["lang"]} if w.get("lang") else {})}
                   for w, v in zip(words, word_voice)],
     }
 

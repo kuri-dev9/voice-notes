@@ -305,16 +305,130 @@ def _pick_language(audio: np.ndarray, cands: list[str], prev: str, start_sec: fl
     return prev, p
 
 
+# 여러 언어가 섞인 녹음의 정밀 처리("다시 처리"에서 한국어+일본어 등을 골랐을 때): 말소리를 짧은 단위로 나눠 단위마다 언어를
+# 감지하고, 이어진 같은 언어끼리 묶어 그 언어로 받아쓴다. 첫 후보(한국어)가 기본이고, 다른 언어는 확률이 높을 때만 고른다
+# (81분 한국어 회의를 10초씩 감지했을 때 조용하거나 영어 용어가 많은 곳이 0.4~0.7로 영어로 잡혔다)
+UNIT_GAP = 0.35        # 이만큼 쉬면 언어가 바뀔 수 있다고 보고 단위를 나눈다 (초)
+UNIT_VAD = 0.7         # 쉼을 찾을 때 쓰는 VAD 기준. 받아쓸 구간의 기준(0.3)은 사람이 바뀌는 0.6초 쉼도 말소리로 잇는다
+UNIT_QUIET = 1.5       # 0.3 기준에서는 말소리인데 0.7 기준에서 이보다 길게 비면 작은 말소리로 보고 남긴다 (초)
+UNIT_MAX = 10.0        # 쉼 없이 이어지면 이 길이쯤에서 가장 조용한 곳을 자른다
+LANG_SURE = 0.8        # 첫 후보가 아닌 언어로 정하는 확률
+LANG_NEAR = 0.5        # 바로 앞뒤 단위가 그 언어로 정해졌으면 이만큼만 넘어도 된다
+
+
+def _lang_units(audio: np.ndarray) -> list[list[float]]:
+    spans = hallucination.speech_spans(audio, threshold=PRECISE_VAD_THRESHOLD)
+    if spans is None:  # VAD를 못 쓰면 조용한 곳에서 자른 조각을 그대로 단위로
+        return [[a / dz.SR, b / dz.SR] for a, b in _split_at_silence(audio)]
+    fine = hallucination.speech_spans(audio, threshold=UNIT_VAD) or []
+    gaps = [(p[1], q[0]) for p, q in zip(fine, fine[1:]) if q[0] - p[1] >= UNIT_GAP]
+    pieces = []
+    for a, b in spans:
+        for x, y in gaps:
+            x, y = max(a, x), min(b, y)
+            if y <= x:
+                continue
+            if x > a:
+                pieces.append((a, x))
+            if y - x > UNIT_QUIET:  # 쉼이 아니라 작게 들린 말소리일 수 있다: 버리지 않고 따로 한 단위로
+                pieces.append((x, y))
+            a = y
+        if b > a:
+            pieces.append((a, b))
+    units: list[list[float]] = []
+    for a, b in pieces:
+        while b - a > UNIT_MAX * 1.2:  # 쉼 없이 긴 말
+            lo = int((a + UNIT_MAX * 0.6) * dz.SR)
+            seg = audio[lo:int((a + UNIT_MAX) * dz.SR)]
+            n = len(seg) // 1600
+            cut = (lo + (int(np.argmin(np.mean(seg[:n * 1600].reshape(n, 1600) ** 2, axis=1))) + 0.5) * 1600) / dz.SR
+            units.append([a, cut])
+            a = cut
+        u = units[-1] if units else None
+        # 1초도 안 되는 소리는 조금 더 쉬어도 붙인다
+        gap = UNIT_GAP * 2 if u and min(u[1] - u[0], b - a) < LANG_MIN_SEC else UNIT_GAP
+        if u and b - u[0] <= UNIT_MAX and a - u[1] < gap:
+            u[1] = b
+        else:
+            units.append([a, b])
+    return units
+
+
+def _decide_langs(probs: list[dict | None], cands: list[str]) -> list[str]:
+    """단위마다 감지한 확률(너무 짧으면 None)로 언어를 정한다"""
+    base = cands[0]
+    best = [max(p, key=p.get) if p else None for p in probs]
+    out = [b if b and (b == base or p[b] >= LANG_SURE) else None for b, p in zip(best, probs)]
+    sure = out[:]
+    for i, b in enumerate(best):
+        if out[i] is None:
+            near = [sure[j] for j in (i - 1, i + 1) if 0 <= j < len(sure)]
+            if b is None:  # 짧은 소리: 앞뒤가 같은 언어면 그 언어, 아니면 앞 언어
+                out[i] = next((x for x in near if x), base)
+            else:
+                out[i] = b if b in near and probs[i][b] >= LANG_NEAR else base
+    return out
+
+
+def _transcribe_multi(audio: np.ndarray, cands: list[str], initial_prompt: str, words: bool, job: str = "") -> dict:
+    units = _lang_units(audio)
+    dur = len(audio) / dz.SR
+    speech = sum(b - a for a, b in units) or 0.1
+    # 진행 막대: 감지가 앞의 절반쯤, 받아쓰기가 나머지 절반쯤 걸린다
+    _progress(job, 0.0, speech)
+    probs, done = [], 0.0
+    for a, b in units:
+        probs.append(_pick_language(audio[int(a * dz.SR):int(b * dz.SR)], cands, "", 0.0, 0.0)[1])
+        done += b - a
+        _progress(job, done / 2, speech)
+    langs = _decide_langs(probs, cands)
+    regions: list[list] = []  # [시작, 끝, 언어]
+    for (a, b), lg in zip(units, langs):
+        if regions and regions[-1][2] == lg and a - regions[-1][1] < PRECISE_VAD_GAP + 2 * PRECISE_VAD_PAD:
+            regions[-1][1] = b
+        else:
+            regions.append([a, b, lg])
+    segments, texts, rejected, done, used = [], [], 0, 0.0, []
+    for i, (a, b, lg) in enumerate(regions):
+        # 앞뒤 여유는 옆 구간과의 쉼 절반까지만 (옆 사람의 다른 언어 말을 물고 오지 않게)
+        lo = max(0.0, a - PRECISE_VAD_PAD, (regions[i - 1][1] + a) / 2 if i else 0.0)
+        hi = min(dur, b + PRECISE_VAD_PAD, (b + regions[i + 1][0]) / 2 if i + 1 < len(regions) else dur)
+        # 용어집 힌트는 한국어에만: 한글·영문 힌트를 주면 다른 언어 말을 한국어로 적으려 한다
+        r = _transcribe(audio[int(lo * dz.SR):int(hi * dz.SR)], lg, initial_prompt if lg == "ko" else "", words,
+                        on_chunk=lambda t, base=done: _progress(job, (speech + base + t) / 2, speech))
+        done += b - a
+        for s in r["segments"]:
+            s["start"] += lo
+            s["end"] += lo
+            s["lang"] = lg
+            for w in s.get("words", []):
+                w["start"] += lo
+                w["end"] += lo
+            segments.append(s)
+        texts.append(r["text"].strip())
+        rejected += r.get("prompt_rejected", 0)
+        used.append([round(lo, 2), round(hi, 2), lg])
+    return {"text": " ".join(t for t in texts if t), "segments": segments, "prompt_rejected": rejected,
+            "vad_regions": [u[:2] for u in used], "lang_regions": used,
+            "lang_units": [[round(a, 2), round(b, 2), lg, p] for (a, b), lg, p in zip(units, langs, probs)]}
+
+
 def _run(audio: np.ndarray, language: str, initial_prompt: str, word_timestamps: bool,
          diarize: bool, num_speakers: int, spk_threshold: float, live: bool = False, vad_gain: float = 0.0,
          job: str = "", lang_opts: dict | None = None) -> dict:
     t0 = time.perf_counter()
     lang_probs = None
-    if language == "auto":
+    multi = language == "multi"
+    if multi:
+        cands = (lang_opts or {}).get("cands") or ["ko"]
+        result = _transcribe_multi(audio, cands, initial_prompt, word_timestamps or diarize, job)
+    elif language == "auto":
         o = lang_opts or {}
         language, lang_probs = _pick_language(audio, o.get("cands") or ["ko", "en"], o.get("prev", ""),
                                               o.get("from", 0.0), o.get("switch", 0.75))
-    if live:
+    if multi:
+        pass
+    elif live:
         result = _transcribe(audio, language, initial_prompt, word_timestamps or diarize, live)
     else:
         result = _transcribe_speech(audio, language, initial_prompt, word_timestamps or diarize, job)
@@ -333,9 +447,11 @@ def _run(audio: np.ndarray, language: str, initial_prompt: str, word_timestamps:
             "no_speech_prob": round(float(s.get("no_speech_prob", 0.0)), 3),
             "avg_logprob": round(float(s.get("avg_logprob", 0.0)), 3),
             "words": [
-                {"start": round(w["start"], 3), "end": round(w["end"], 3), "word": w["word"]}
+                {"start": round(w["start"], 3), "end": round(w["end"], 3), "word": w["word"],
+                 **({"lang": s["lang"]} if "lang" in s else {})}
                 for w in s.get("words", [])
             ],
+            **({"lang": s["lang"]} if "lang" in s else {}),
         }
         for s in result["segments"]
     ]
@@ -344,6 +460,8 @@ def _run(audio: np.ndarray, language: str, initial_prompt: str, word_timestamps:
            "hallucinations": dropped,
            "vad_regions": result.get("vad_regions"),
            "language": language, "language_probs": lang_probs}  # 정밀 처리에서 받아쓴 말소리 구간 (None이면 전체)  # 지어낸 것으로 보고 버린 조각 (되짚어 볼 수 있게 남긴다)
+    if multi:
+        out.update(languages=cands, lang_regions=result["lang_regions"], lang_units=result["lang_units"])
     if diarize:
         if job and job in PROGRESS:
             PROGRESS[job]["stage"] = "diarize"
@@ -373,7 +491,7 @@ def transcribe(
     priority: str = Form("batch"),      # live(실시간 스트리밍) | batch(녹음 후 처리)
     vad_gain: float = Form(0.0),        # 실시간: 녹음 전체 음량으로 정한 VAD 소리 키우기 배수 (0이면 이 오디오에서 잰다)
     job: str = Form(""),                # 정밀 처리 진행을 GET /progress/{job}으로 알려 줄 이름 (보통 녹음 id)
-    languages: str = Form("ko,en"),     # language=auto: 고를 후보 언어 (쉼표로)
+    languages: str = Form("ko,en"),     # language=auto|multi: 고를 후보 언어 (쉼표로). multi는 말소리 단위마다 언어를 감지
     lang_prev: str = Form(""),          # language=auto: 직전 언어. 감지할 소리가 짧거나 확신이 낮으면 이어받는다
     lang_from: float = Form(0.0),       # language=auto: 이 시각(초)부터 끝까지의 소리로 감지 (아직 확정 안 된 부분)
     lang_switch: float = Form(0.75),    # language=auto: 직전 언어에서 바꾸려면 필요한 확률
@@ -389,7 +507,7 @@ def transcribe(
         PROGRESS[job] = {"done": 0.0, "total": round(len(samples) / dz.SR, 1), "stage": "queued", "at": time.time()}
     try:
         lang_opts = {"cands": [c.strip() for c in languages.split(",") if c.strip()], "prev": lang_prev,
-                     "from": lang_from, "switch": lang_switch} if language == "auto" else None
+                     "from": lang_from, "switch": lang_switch} if language in ("auto", "multi") else None
         out = gpu.submit(_run, samples, language, initial_prompt, word_timestamps, diarize, num_speakers,
                          spk_threshold, priority == "live", vad_gain, job, lang_opts, priority=priority).result()
     finally:
