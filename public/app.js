@@ -1396,13 +1396,15 @@ function renderResult(data) {
   if (mutedNote) transcriptEl.insertAdjacentHTML("afterbegin", mutedNote);
   const openBtn = label => data.transcript ? `<button class="btn btn-ghost open-transcript">${label}</button>` : "";
   const sumInfo = data.summary_info;
+  const langNote = (data.stt_langs || []).length > 1
+    ? `<div class="summary-src">받아쓴 언어: ${data.stt_langs.map(l => LANG_NAME[l] || l).join(" + ")}${data.tr_failed ? ` · 번역하지 못한 줄 ${data.tr_failed}개 ('요약 다시 만들기'를 누르면 다시 번역해요)` : ""}</div>` : "";
   const sumSrc = sumInfo ? `<div class="summary-src">${escapeHtml(sumInfo.label || "")}${sumInfo.sec ? ` · ${Math.round(sumInfo.sec)}초` : ""}</div>` : "";
   if (data.status === "summarizing") {
-    const why = data.summary_wait ? "실시간 녹음이 끝나면 요약해요 (같은 GPU를 써서 기다려요)" : "요약하는 중";
+    const why = data.translating ? "외국어로 말한 줄을 한국어로 번역하는 중" : data.summary_wait ? "실시간 녹음이 끝나면 요약해요 (같은 GPU를 써서 기다려요)" : "요약하는 중";
     summaryEl.innerHTML = `<div class="progress indet"><i></i></div><div class="progress-text">${why}...</div>` + openBtn("대화 내용 보기");
   } else if (data.status === "done") {
     const err = data.summary_error ? `<p class="error-text">요약을 만들지 못했어요: ${escapeHtml(data.summary_error)}</p>` : "";
-    summaryEl.innerHTML = err + (data.summary
+    summaryEl.innerHTML = err + langNote + (data.summary
       ? `<div class="sum-top">${sumSrc}<button class="btn btn-ghost sum-copy" title="캘린더나 메신저처럼 서식이 없는 칸에 붙여 넣기 좋은 글자로 복사해요">요약 복사</button></div>` + summaryHtml(data)
       : (err ? "" : `<div class="empty-hint">요약이 없어요.</div>`) + openBtn("대화 내용 보기"))
       + glossaryFixHtml(data) + glossaryAddedHtml(data);
@@ -1439,7 +1441,7 @@ function renderResult(data) {
       <a class="btn btn-ghost" href="/api/recordings/${data.id}/export?fmt=txt&tz=${new Date().getTimezoneOffset()}" download>.txt</a>` : ""}
       ${data.prev ? `<button class="btn btn-ghost restore-btn">이전 결과로 되돌리기</button>` : ""}</div>`);
     const pb = summaryEl.querySelector(".reproc-btn");
-    if (pb) pb.addEventListener("click", () => reprocessRecording(data.id));
+    if (pb) pb.addEventListener("click", () => toggleReprocPanel(data));
     const sb = summaryEl.querySelector(".resum-btn");
     if (sb) sb.addEventListener("click", () => remakeSummary(data.id));
     const rb = summaryEl.querySelector(".restore-btn");
@@ -1569,15 +1571,43 @@ async function remakeSummary(id) {
   }
 }
 
-async function reprocessRecording(id) {
-  if (!confirm("지금 용어집과 설정으로 처음부터 다시 받아쓸까요? 지금 결과는 하나 보관해서 되돌릴 수 있어요.")) return;
+// "다시 처리"를 누르면 어떤 언어로 받아쓸지 고르는 칸을 펼친다 (지난번에 고른 언어가 먼저 골라져 있다)
+const STT_LANG_OPTS = [["ko", "한국어"], ["ko,ja", "한국어 + 일본어"], ["ko,ja,en", "한국어 + 일본어 + 영어"]];
+function toggleReprocPanel(data) {
+  const old = summaryEl.querySelector(".reproc-panel");
+  if (old) { old.remove(); return; }
+  const cur = (data.stt_langs || ["ko"]).join(",");
+  const edited = (data.lines || []).filter(l => l.edited).length;
+  summaryEl.insertAdjacentHTML("beforeend", `<div class="reproc-panel">
+    <b>저장된 녹음을 처음부터 다시 받아써요</b>
+    <label>말한 언어 <select class="reproc-langs">${STT_LANG_OPTS.map(([v, t]) => `<option value="${v}"${v === cur ? " selected" : ""}>${t}</option>`).join("")}</select></label>
+    <div class="reproc-lang-note"></div>
+    ${edited ? `<div class="reproc-warn">직접 고친 줄 ${edited}개의 고친 내용이 사라져요.</div>` : ""}
+    <div class="reproc-hint">지금 용어집과 설정으로 다시 해요. 지금 결과는 하나 보관해서 되돌릴 수 있어요.</div>
+    <div class="reproc-row"><button class="btn btn-primary reproc-go">다시 처리 시작</button><button class="btn btn-ghost reproc-cancel">취소</button></div></div>`);
+  const panel = summaryEl.querySelector(".reproc-panel");
+  const sel = panel.querySelector(".reproc-langs");
+  const note = () => { panel.querySelector(".reproc-lang-note").textContent = sel.value === "ko" ? ""
+    : "다른 언어로 말한 부분은 그 언어로 받아쓰고 한국어 번역을 붙여요. 한국어만 쓴 회의라면 '한국어'가 더 빠르고 정확해요."; };
+  sel.addEventListener("change", note);
+  note();
+  panel.querySelector(".reproc-cancel").addEventListener("click", () => panel.remove());
+  panel.querySelector(".reproc-go").addEventListener("click", e => { e.target.disabled = true; reprocessRecording(data.id, sel.value); });
+  panel.scrollIntoView({ block: "nearest" });
+}
+
+async function reprocessRecording(id, langs) {
   try {
-    await safeFetchJson(`/api/recordings/${id}/reprocess`, { method: "POST" }, 0);
+    const body = new FormData();
+    body.append("langs", langs);
+    await safeFetchJson(`/api/recordings/${id}/reprocess`, { method: "POST", body }, 0);
     setStatus("다시 처리 대기 중");
     loadHistory();
     pollRecording(id);
   } catch (e) {
     setStatus("다시 처리 요청 실패: " + e.message);
+    const go = summaryEl.querySelector(".reproc-go");
+    if (go) go.disabled = false;
   }
 }
 
