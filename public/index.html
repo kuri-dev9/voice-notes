@@ -164,6 +164,25 @@
   .progress-text { font-size: 0.82em; color: var(--muted); margin-top: 4px; }
   .lang-note { font-size: 0.8em; color: var(--accent); line-height: 1.4; margin-bottom: 6px; }
   .lang-note[hidden] { display: none; }
+  /* 다음에 할 일: 텍스트로 만들기 → 요약 만들기 (버튼을 눌러야 넘어간다) */
+  .step-bar { margin-bottom: 12px; padding: 12px 14px; border: 1px solid var(--accent); border-radius: 10px; background: var(--card); font-size: 0.9em; line-height: 1.5; }
+  .step-bar[hidden], .note-card[hidden] { display: none; }
+  .step-bar .step-sub { color: var(--muted); font-size: 0.9em; }
+  .step-row { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-top: 8px; }
+  .step-row select { border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; background: var(--card); color: var(--text); font: inherit; }
+  /* 제목과 내용 (참석자, 안건, 나올 용어) */
+  .note-card { margin-bottom: 12px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--card); }
+  .note-fields input, .note-fields textarea { display: block; width: 100%; box-sizing: border-box; border: 1px solid var(--border); border-radius: 8px;
+    padding: 8px 10px; background: var(--card); color: var(--text); font: inherit; font-size: 0.9em; line-height: 1.5; }
+  .note-fields input { font-weight: 600; margin-bottom: 6px; }
+  .note-fields textarea { resize: vertical; min-height: 60px; max-height: 40vh; }
+  .note-fields input:focus, .note-fields textarea:focus { outline: none; border-color: var(--accent); }
+  .note-fields { margin-bottom: 10px; }
+  .note-card .note-fields { margin-bottom: 0; }
+  .record-card-mobile .note-fields { width: 100%; }
+  .note-head { font-size: 0.8em; color: var(--muted); margin-bottom: 4px; display: flex; justify-content: space-between; gap: 8px; }
+  .note-state { color: var(--accent); }
+  @media (max-width: 859px) { .note-fields input, .note-fields textarea { font-size: 16px; } }
   .lang-hint { margin-bottom: 12px; padding: 10px 12px; border: 1px solid var(--accent); border-radius: 10px; font-size: 0.88em; line-height: 1.5; }
   .mode-select, .lang-select { border: 1px solid var(--border); border-radius: 8px; padding: 7px 6px; font-size: 0.85em; background: var(--card); color: var(--text); font-family: inherit; }
   .record-card-mobile { flex-wrap: wrap; gap: 8px; }
@@ -377,7 +396,7 @@
 </head>
 <body>
 <input type="file" class="upload-input" accept="audio/*,video/*,.m4a,.aac,.3gp,.3gpp,.amr,.mp3,.wav,.flac,.ogg,.oga,.opus,.webm,.mp4,.m4v,.mov,.mkv,.avi,.wma,.caf,.aiff,.aif" hidden>
-<div class="drop-overlay" hidden>여기에 놓으면 받아써요 (녹음·음원·동영상)</div>
+<div class="drop-overlay" hidden>여기에 놓으면 올려요 (녹음·음원·동영상)</div>
 <div class="app">
   <aside class="sidebar">
     <div class="brand">음성 노트</div>
@@ -387,13 +406,18 @@
       <option value="5">5명</option><option value="6">6명</option><option value="7">7명</option>
       <option value="8">8명</option><option value="9">9명</option><option value="10">10명</option>
     </select></div>
-    <div class="spk-row">녹음 방식 <select class="mode-select" title="저전력: 녹음만 하고 멈춘 뒤 한 번에 받아써요 (밖에서 오래 녹음할 때)"><option value="live">실시간 받아쓰기</option><option value="record">저전력(녹음만)</option></select></div>
-    <div class="spk-row">회의 언어 <select class="lang-select" title="회의에서 쓰는 말. 여러 언어를 고르면 멈춘 뒤 외국어를 그 언어로 받아쓰고 한국어 번역을 붙여요 (한국어만 쓰면 한국어가 더 빨라요). 파일 올리기에도 써요"></select></div>
-    <div class="lang-note" hidden>외국어는 녹음이 끝난 뒤 받아써요. 녹음 중 화면에는 한국어만 나와요.</div>
+    <div class="spk-row">녹음 방식 <select class="mode-select" title="저전력: 녹음만 해요. 글은 멈춘 뒤 버튼을 눌러 만들어요 (밖에서 오래 녹음할 때)"><option value="live">실시간 받아쓰기</option><option value="record">저전력(녹음만)</option></select></div>
+    <div class="spk-row">회의 언어 <select class="lang-select" title="회의에서 쓰는 말. 여러 언어를 고르면 텍스트로 만들 때 외국어를 그 언어로 받아쓰고 한국어 번역을 붙여요 (한국어만 쓰면 한국어가 더 빨라요). 파일 올리기에도 써요"></select></div>
+    <div class="lang-note" hidden>외국어는 텍스트로 만들 때 받아써요. 녹음 중 화면에는 한국어만 나와요.</div>
+    <div class="note-fields next-note">
+      <div class="note-head"><span>녹음할 회의의 제목과 내용 (선택)</span><span class="note-state"></span></div>
+      <input class="nf-title" maxlength="80" placeholder="제목 (주제)" aria-label="녹음할 회의 제목" autocomplete="off">
+      <textarea class="nf-note" maxlength="2000" rows="2" placeholder="참석자, 안건, 나올 용어" aria-label="녹음할 회의 내용"></textarea>
+    </div>
     <div class="notes-engine" hidden></div>
-    <button class="go-translate" title="일본어·영어를 쓰는 사람과 회의할 때: 실시간 번역하며 녹음하고, 끝나면 이 목록에 요약과 함께 저장돼요">외국어 회의는 번역하며 녹음 →</button>
+    <button class="go-translate" title="일본어·영어를 쓰는 사람과 회의할 때: 실시간 번역하며 녹음하고, 끝나면 이 목록에 저장돼요">외국어 회의는 번역하며 녹음 →</button>
     <button class="new-btn rec-btn">녹음 시작</button>
-    <button class="btn btn-ghost upload-btn" title="휴대폰 녹음(m4a·3gp·amr), 음원(mp3·wav·flac·ogg), 동영상(mp4·mov·mkv·webm)을 올리면 받아써요. 여기에 끌어다 놓아도 돼요">파일 올리기</button>
+    <button class="btn btn-ghost upload-btn" title="휴대폰 녹음(m4a·3gp·amr), 음원(mp3·wav·flac·ogg), 동영상(mp4·mov·mkv·webm)을 올려 저장해요. 글은 버튼을 눌러 만들어요. 여기에 끌어다 놓아도 돼요">파일 올리기</button>
     <div class="upload-box" hidden><div class="upload-name"></div><div class="progress"><i></i></div><div class="upload-text progress-text"></div><div class="resume-btns"><button class="btn btn-ghost upload-retry" hidden>이어 올리기</button><button class="btn btn-ghost upload-cancel">취소</button></div></div>
     <div class="live-activity" hidden><div class="level-meter" aria-hidden="true"><i></i></div><span class="live-state">듣는 중</span></div>
     <div class="status-text status-el" style="margin-bottom: 14px;"></div>
@@ -431,9 +455,14 @@
           <div class="resume-box" hidden><div class="resume-text"></div><div class="resume-btns"><button class="btn btn-primary resume-btn">이어서 녹음</button><button class="btn btn-ghost resume-end-btn">여기서 마무리</button></div></div>
           <div class="live-activity" hidden><div class="level-meter" aria-hidden="true"><i></i></div><span class="live-state">듣는 중</span></div>
         </div>
+        <div class="note-fields next-note">
+      <div class="note-head"><span>녹음할 회의의 제목과 내용 (선택)</span><span class="note-state"></span></div>
+      <input class="nf-title" maxlength="80" placeholder="제목 (주제)" aria-label="녹음할 회의 제목" autocomplete="off">
+      <textarea class="nf-note" maxlength="2000" rows="2" placeholder="참석자, 안건, 나올 용어" aria-label="녹음할 회의 내용"></textarea>
+    </div>
         <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-          <select class="mode-select mode-select-mobile" title="저전력: 녹음만 하고 멈춘 뒤 한 번에 받아써요 (밖에서 오래 녹음할 때)"><option value="live">실시간 받아쓰기</option><option value="record">저전력(녹음만)</option></select>
-          <select class="lang-select" aria-label="회의 언어" title="회의에서 쓰는 말. 여러 언어를 고르면 멈춘 뒤 외국어를 그 언어로 받아쓰고 한국어 번역을 붙여요 (한국어만 쓰면 한국어가 더 빨라요). 파일 올리기에도 써요"></select>
+          <select class="mode-select mode-select-mobile" title="저전력: 녹음만 해요. 글은 멈춘 뒤 버튼을 눌러 만들어요 (밖에서 오래 녹음할 때)"><option value="live">실시간 받아쓰기</option><option value="record">저전력(녹음만)</option></select>
+          <select class="lang-select" aria-label="회의 언어" title="회의에서 쓰는 말. 여러 언어를 고르면 텍스트로 만들 때 외국어를 그 언어로 받아쓰고 한국어 번역을 붙여요 (한국어만 쓰면 한국어가 더 빨라요). 파일 올리기에도 써요"></select>
           <label class="spk-label-mobile">녹음할<br>화자 수</label>
           <select class="spk-select" title="다음 녹음에 쓸 사람 수. 모르면 자동 (끝난 녹음은 '대화 내용'의 '화자 수 맞추기'에서 바꿔요)">
       <option value="0">자동</option>
@@ -442,14 +471,21 @@
       <option value="8">8명</option><option value="9">9명</option><option value="10">10명</option>
     </select>
           <button class="btn btn-primary rec-btn">녹음 시작</button>
-          <button class="btn btn-ghost upload-btn" title="녹음·음원·동영상 파일을 올리면 받아써요">파일 올리기</button>
+          <button class="btn btn-ghost upload-btn" title="녹음·음원·동영상 파일을 올려 저장해요. 글은 버튼을 눌러 만들어요">파일 올리기</button>
         </div>
-        <div class="lang-note" hidden>외국어는 녹음이 끝난 뒤 받아써요. 녹음 중 화면에는 한국어만 나와요.</div>
+        <div class="lang-note" hidden>외국어는 텍스트로 만들 때 받아써요. 녹음 중 화면에는 한국어만 나와요.</div>
         <div class="notes-engine notes-engine-mobile" hidden></div>
         <button class="go-translate go-translate-mobile">외국어 회의는 번역하며 녹음 →</button>
       </div>
 
       <!-- 끝난 녹음을 볼 때만 보인다: 기본은 요약, 대화 줄은 "대화 내용"으로 들어가서 본다 (녹음 중에는 숨김) -->
+      <div class="note-card" hidden><div class="note-fields">
+        <div class="note-head"><span>제목과 내용 · 텍스트와 요약을 만들 때 참고해요</span><span class="note-state"></span></div>
+        <input class="nf-title" maxlength="80" placeholder="제목 (주제)" aria-label="이 녹음의 제목" autocomplete="off">
+        <textarea class="nf-note" maxlength="2000" rows="2" placeholder="참석자, 안건, 나올 용어" aria-label="이 녹음의 내용"></textarea>
+      </div></div>
+      <div class="step-bar" hidden></div>
+      <div class="hint-host"></div>
       <div class="result-views" role="tablist" hidden>
         <button class="rv-btn active" role="tab" data-view="summary" aria-selected="true">요약</button>
         <button class="rv-btn" role="tab" data-view="transcript" aria-selected="false">대화 내용</button>
@@ -465,7 +501,7 @@
         </div>
         <div class="card card-summary">
           <div class="card-title">요약</div>
-          <div class="result-summary"><div class="empty-hint">전사가 끝나면 자동으로 요약돼요.</div></div>
+          <div class="result-summary"><div class="empty-hint">녹음한 뒤 텍스트로 만들고 요약해요.</div></div>
         </div>
       </div>
 
@@ -480,7 +516,7 @@
       <div class="tab-panel" data-panel="glossary" hidden>
       <div class="card gl-card">
         <div class="card-title">용어집 <span class="gl-count" style="font-weight:400;"></span></div>
-        <div class="gl-meta" style="margin-bottom:10px;">녹음이 끝날 때마다 이 컴퓨터의 AI(gemma4)가 받아쓴 글을 읽고 업무 용어를 골라 갱신해요. 받아쓴 글에 실제로 나온 용어만 넣어요.
+        <div class="gl-meta" style="margin-bottom:10px;">'요약 만들기'를 누를 때 이 컴퓨터의 AI(gemma4)가 받아쓴 글을 읽고 업무 용어를 골라 갱신해요. 받아쓴 글에 실제로 나온 용어만 넣어요.
           여기 있는 용어를 힌트로 줘서 다음 녹음부터 영어 약어·전문 용어를 더 정확히 받아써요.
           <span style="color:var(--accent)">■</span> 직접 추가 <span style="color:#047857">■</span> AI가 찾음 · 흐린 것은 길이 한도로 이번 힌트에서 빠진 용어</div>
         <div class="gl-chips"></div>
@@ -511,7 +547,7 @@
           <div class="tr-engine-bar"><span class="tr-engine"></span><button class="btn btn-ghost tr-install" hidden></button></div>
           <div class="tr-view"><div class="tr-hint">같은 자리에 앉은 사람들이 이 화면을 함께 봐요.<br>
             녹음을 시작하면 말하는 언어(고른 두 언어 중)를 알아서 찾아, 한 마디가 끝날 때마다 다른 언어로 크게 보여 줘요.<br>
-            번역은 이 컴퓨터 안에서 해요. 회의 녹음처럼 목록에 저장되고, 멈추면 한국어 요약이 만들어져요.<br>
+            번역은 이 컴퓨터 안에서 해요. 회의 녹음처럼 목록에 저장되고, 멈춘 뒤 '요약 만들기'로 한국어 요약을 만들어요.<br>
             끝난 녹음은 목록에서 원문과 번역을 같이 보고, 내보내기로 원문·번역을 함께 받을 수 있어요.</div></div>
         </div>
       </div>
