@@ -123,6 +123,9 @@ PC와 폰 브라우저 양쪽에서 쓸 수 있도록 반응형으로 만들어�
   - 번역: 발화가 확정되면 직전 3문장·용어집과 함께 Ollama(`gemma4:12b`, think 끔)로 반대 언어로 옮깁니다. Ollama도 같은 GPU를
     쓰므로 워커 `/llm`을 거쳐 GPU 큐에서 실시간 받아쓰기 다음 차례로 돌립니다(받아쓰기가 먼저). 백엔드는
     `server/translate.py`에서 바꿔 끼울 수 있게 해 두었습니다(지금은 `ollama`만, 외부 API 없음).
+  - 초벌 번역: 말하는 중인 문장과 gemma4 번역을 기다리는 발화는 macOS에 든 Apple 번역으로 먼저 흐리게 보여 줍니다(이 Mac 안에서, 한 문장 0.5초 안팎, macOS 26.4 이상).
+    `vn.sh`가 빌드하는 도우미(`worker/apple_mt/translate.swift`)를 워커가 하나 띄워 두고 씁니다. 도우미가 없거나 그 언어쌍이 안 되거나 오류가 날 때만 NLLB 600M(CPU, 비상업용)으로 하고,
+    그때 처음 메모리(약 1.6GB)에 올립니다. 지금 무엇을 쓰는지는 [설정] → [모델]에 보입니다.
   - 화면: 번역은 크게, 원문은 작게(화자 색·언어 표시), 말하는 중인 문장은 회색. 전체 화면 버튼(지원 안 하는 iPhone은 화면 채우기).
   - 녹음이 끝나면 실시간 결과(원문·번역)를 그대로 최종 결과로 두고, 요약은 버튼으로 만듭니다. 정밀 처리(한국어)는 영어 줄을 망가뜨려서
     번역 녹음은 "텍스트 다시 만들기"를 막아 두었습니다. 회의 화면에서는 원문 아래 번역을 같이 보여 주고 내보내기에도 넣습니다.
@@ -279,6 +282,7 @@ cp .env.example .env
 | `VOICE_NOTES_PORT` | 호스트에서 쓸 포트 (`127.0.0.1`에만 엶) | `8095` |
 | `TRANSLATE_BACKEND` | 실시간 번역 방식: `ollama`(이 Mac의 gemma4) / `claude` / `openai` / `off`. `claude`·`openai`는 키가 있을 때만 쓰고(받아쓴 글·직전 몇 줄·용어만 보냄, 소리는 안 보냄) 흘려 받아 바로 보여 줌. 실패하거나 첫 글자가 1.5초 안에 안 오면 gemma로 | `ollama` |
 | `TRANSLATE_CLAUDE_MODEL` / `TRANSLATE_OPENAI_MODEL` | 클라우드 번역 모델 (키는 `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`) | `claude-haiku-5-5` / `gpt-5-mini` |
+| `WORKER_DRAFT_MT` | 초벌 번역: `apple`(안 되면 NLLB) / `nllb600m` / `m2m418m` / `off` | `apple` |
 | `STREAM_FAST_DRAFT_SEC` | 한·일(+영어) 번역에서 말하는 중 초벌 번역을 새로 하는 최소 간격(초) | `0.7` |
 | `SUMMARY_BACKEND` | 요약 방식 (설정 화면에서 고르면 그것이 먼저. `OLLAMA_URL`·`OLLAMA_MODEL`도 같음): `ollama` / `auto`(키 있으면 Claude, 없으면 Ollama) / `anthropic` / `off` | `ollama` |
 | `OLLAMA_URL` | 요약에 쓸 Ollama 주소 (컨테이너에서 본 주소) | `http://host.docker.internal:11434` |

@@ -125,6 +125,7 @@ def startup() -> None:
 
 @app.on_event("shutdown")
 def shutdown() -> None:
+    mt.close()
     apple_live.close_all()
     cli_llm.stop_all()
 
@@ -603,7 +604,7 @@ def _run(audio: np.ndarray, language: str, initial_prompt: str, word_timestamps:
 
 @app.get("/health")
 def health():
-    return {"ok": ready, "model": MODEL, "diarization": dz.MODEL, "device": dz.device()}
+    return {"ok": ready, "model": MODEL, "diarization": dz.MODEL, "device": dz.device(), "draft_mt": mt.current()}
 
 
 @app.get("/busy")
@@ -847,12 +848,21 @@ def vad(audio: UploadFile = File(...), gain: float = Form(0.0), threshold: float
 
 @app.post("/mt")
 def draft_mt(text: str = Form(...), src: str = Form(...), dst: str = Form(...)):
-    """초벌 번역 (CPU 번역 모델, GPU 큐를 거치지 않음). 모델이 없거나 꺼져 있으면 503"""
+    """초벌 번역 (Apple 번역, 안 되면 CPU 번역 모델. GPU 큐를 거치지 않음). 쓸 것이 없거나 꺼져 있으면 503, 이 문장만 안 되면 502"""
     if not mt.available():
         raise HTTPException(503, f"초벌 번역 모델이 없어요 ({mt.NAME})")
     t0 = time.perf_counter()
-    out = mt.translate(text, src, dst)
-    return {"text": out, "model": mt.NAME, "elapsed": round(time.perf_counter() - t0, 3)}
+    try:
+        out, name = mt.translate(text, src, dst)
+    except mt.Failed as e:
+        raise HTTPException(502, str(e))
+    return {"text": out, "model": name, "elapsed": round(time.perf_counter() - t0, 3)}
+
+
+@app.post("/mt/warm")
+def warm_mt(pairs: str = Form(...)):
+    """번역 녹음을 시작할 때: 쓸 언어쌍("ja>ko,ko>ja")의 Apple 번역을 미리 한 번 해 첫 초벌이 늦지 않게 한다"""
+    return mt.warm([(a, b) for a, _, b in (p.partition(">") for p in pairs.split(",")) if a and b])
 
 
 @app.post("/lang")

@@ -263,12 +263,14 @@ async function drawModels() {
   const cloud = r.translate === "claude" || r.translate === "openai";
   const live = r.live && r.live.engine === "whisper" ? "Whisper large-v3-turbo" : "Apple 받아쓰기";
   const wh = !r.whisper || /whisper-large-v3-turbo$/.test(r.whisper) ? "Whisper large-v3-turbo" : r.whisper.split("/").pop();
+  const draft = r.draft.name, DRAFT_NAMES = { nllb600m: "NLLB 600M", m2m418m: "M2M 418M" };
   const rows = [
     ["말하는 동안 받아쓰기", live, "이 맥", "녹음하면서 화면에 글을 보여 줄 때", live[0] === "A" ? "macOS에 든 기능이라 고를 수 없어요. 한국어 언어팩이 없으면 Whisper로 바뀌어요." : `지금은 Whisper로 해요${r.live.reason ? ` (${escapeHtml(r.live.reason)})` : ""}.`],
     ["텍스트로 만들기", wh, "이 맥 (GPU)", "[텍스트로 만들기]를 눌러 녹음 전체를 다시 들을 때. 실시간 번역에서 외국어를 한 번 더 확인할 때", "바꿀 수 없어요"],
     ["말소리 찾기", "Silero VAD", "이 맥 (CPU)", "조용한 곳을 건너뛰고, 없는 말을 지어낸 줄을 걸러 낼 때", "바꿀 수 없어요"],
     ["화자 구분", r.speaker === "ecapa" ? "ECAPA" : "CAM++", "이 맥 (CPU)", "누가 말했는지 목소리로 나눌 때", "바꿀 수 없어요"],
-    ["번역 초벌", "NLLB 600M", "이 맥 (CPU)", "실시간 번역에서 말이 끝나기 전 흐리게 보이는 번역", "바꿀 수 없어요. 비상업용으로만 쓸 수 있는 모델이에요."],
+    draft === "apple" ? ["번역 초벌", "Apple 번역", "이 맥", "실시간 번역에서 다듬은 번역이 나오기 전 흐리게 보이는 번역", "macOS에 든 기능이라 고를 수 없어요. 안 될 때만 NLLB로 바뀌어요."]
+      : ["번역 초벌", draft ? DRAFT_NAMES[draft] || escapeHtml(draft) : "없음", "이 맥 (CPU)", "실시간 번역에서 다듬은 번역이 나오기 전 흐리게 보이는 번역", `${r.draft.note ? `Apple 번역이 안 돼서 대신 써요 (${escapeHtml(r.draft.note)}). ` : ""}${draft === "nllb600m" ? "비상업용으로만 쓸 수 있는 모델이에요." : ""}`],
     ["번역 다듬기", cloud ? `${r.translate === "claude" ? "Claude" : "OpenAI"} (실패하면 ${escapeHtml(r.translate_model)})` : r.translate === "off" ? "꺼짐" : `<select class="md-tr" aria-label="번역 모델">${oll(now.translate_model)}</select>`, cloud ? "인터넷" : here, "실시간 번역에서 말이 끝난 뒤 크게 보이는 번역. 외국어 줄에 한국어 번역을 붙일 때", cloud || r.translate === "off" ? ".env의 TRANSLATE_BACKEND로 정해요" : "모델 칸에서 골라요. 다음 번역부터 써요."],
     ["요약", sumSel, !eng ? "-" : eng.company ? `인터넷 (${eng.company})` : here, "[요약 만들기]를 눌러 간략·상세 요약을 만들 때", "모델 칸에서 골라요. 다음 요약부터 써요. Claude·Codex는 'AI 연결'에서 연결하면 보여요."],
     ["용어집 채우기", escapeHtml(r.glossary_model || "꺼짐"), here, "요약을 처음 만든 뒤 회의 글에서 업무 용어를 고를 때", "요약에 고른 Ollama 모델을 같이 써요. 요약을 Claude·Codex로 해도 이 일은 Ollama가 해요."],

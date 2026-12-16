@@ -355,6 +355,7 @@ def make_router(only_this_mac, data_dir, stt_status, why_busy) -> APIRouter:
         eng = settings.summary_engine()
         return {"live": stt_status(["ko"], notes=True),
                 "whisper": (health or {}).get("model"), "speaker": (health or {}).get("diarization"),
+                "draft": (health or {}).get("draft_mt") or {"name": "apple", "note": None},
                 "translate": tr.BACKEND, "translate_model": settings.translate_model(), "summary": eng.public() if eng else None,
                 "glossary_model": settings.local_engine().model if eng else None}
 

@@ -1328,7 +1328,7 @@ function trLineHtml(speaker, srcHtml, lang, dstHtml, cls) {
 
 function renderTranslate() {
   const atBottom = trViewEl.scrollHeight - trViewEl.scrollTop - trViewEl.clientHeight < 80;
-  // 확정 번역(gemma4)이 아직 없으면 초벌 번역(CPU 작은 모델)을 흐리게 보여 준다
+  // 확정 번역(gemma4)이 아직 없으면 초벌 번역(Apple 번역)을 흐리게 보여 준다
   const draftHtml = t => `<div class="tr-dst draft">${escapeHtml(t)}</div>`;
   // 번역하면서 받아쓰기를 고친 곳: 원문은 그대로 두고 번역 밑에 작게
   const fixHtml = l => l.fix && l.fix.length ? `<div class="tr-fix">고친 곳: ${l.fix.map(([a, b]) =>

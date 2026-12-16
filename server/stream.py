@@ -90,7 +90,7 @@ PAUSE_COMMIT = 0.45  # 번역 녹음: 이만큼 쉰 곳 앞의 받아쓰기는 �
 # 확인은 EOS_CHECK_SEC마다 워커 /vad(Silero, CPU)로 최근 소리만 본다
 EOS_GAP = float(os.environ.get("STREAM_EOS_GAP", "0.6"))
 EOS_CHECK_SEC = 0.5
-# 번역 녹음의 초벌 번역: 말하는 도중의 회색 문장을 이만큼마다 워커 /mt(CPU 번역 모델)로 미리 번역해 흐리게 보여 주고,
+# 번역 녹음의 초벌 번역: 말하는 도중의 회색 문장을 이만큼마다 워커 /mt(Apple 번역, 안 되면 NLLB)로 미리 번역해 흐리게 보여 주고,
 # 발화가 확정되면 그 발화도 바로 초벌 번역해 gemma4 확정 번역이 올 때까지 보여 준다
 DRAFT_SEC = float(os.environ.get("STREAM_DRAFT_SEC", "1.5"))
 # 초벌 번역을 띄우는 조건. 여럿이 같이 보는 화면에서 잘못 들은 조각의 번역이 크게 뜨면 민망하다
@@ -100,7 +100,7 @@ DRAFT_MIN_CHARS = 6      # 한국어·일본어·중국어는 글자(문자·숫
 DRAFT_MIN_CONF = 0.6     # Apple 신뢰도를 알 때 이보다 낮으면 건너뛴다 (한국어 엔진이 영어 말을 받아쓴 확정 조각이 0.5~0.7)
 DRAFT_CHANGE = 0.8       # 같은 발화의 앞 초벌 원문과 이만큼 이상 닮고(글자 비율)
 DRAFT_GROW = 12          # 늘어난 글자가 이보다 적으면(영어 3단어쯤, 한국어는 DRAFT_MIN_CHARS) 새로 번역하지 않는다
-# 한·일(+영어) 회의: 말하는 중 초벌을 더 자주. 글자가 이만큼만 늘어도, 이 간격마다 새로 번역한다 (초벌은 CPU NLLB라 GPU와 안 겹친다)
+# 한·일(+영어) 회의: 말하는 중 초벌을 더 자주. 글자가 이만큼만 늘어도, 이 간격마다 새로 번역한다 (초벌은 gemma4가 쓰는 GPU 차례를 기다리지 않는다)
 FAST_DRAFT_SEC = float(os.environ.get("STREAM_FAST_DRAFT_SEC", "0.7"))
 FAST_DRAFT_GROW = 2
 RETR_RATIO = 0.9  # 먼저 번역한 Apple 글과 Whisper 글이 이보다 덜 닮았을 때만(또는 숫자가 다를 때) 다시 번역해 바꾼다
@@ -113,7 +113,7 @@ FRAG_MIN_CONF = 0.5
 TRANSLATE_TICK_SEC = float(os.environ.get("STREAM_TRANSLATE_TICK_SEC", "2.0"))
 SCRIPT_SPLIT_GAP = 0.25  # 번역 녹음: 이만큼 쉬고 글자(한글/라틴)가 바뀌면 발화를 나눈다
 TR_FINISH_WAIT = 30.0  # 녹음을 멈출 때 남은 번역을 기다리는 최대 시간(초)
-# 밀림 방지 (한·일(+영어)만): 정식 번역 차례가 말 끝보다 이만큼 넘게 밀렸고 뒤에 새 발화가 기다리면, 그 발화는 초벌(NLLB)을
+# 밀림 방지 (한·일(+영어)만): 정식 번역 차례가 말 끝보다 이만큼 넘게 밀렸고 뒤에 새 발화가 기다리면, 그 발화는 초벌을
 # 보여 둔 채 미뤄 두고 가장 최근 발화부터 정식 번역한다. 미룬 발화는 번역이 다시 빨라지면(최근 BACKLOG_OK_SEC 안쪽) 최근 것부터,
 # 아니면 녹음이 끝난 뒤 모두 정식 번역으로 채운다 (끝낼 때는 미룬 발화 하나에 BACKLOG_FINISH_PER초씩 더 기다린다)
 BACKLOG_SEC = float(os.environ.get("STREAM_BACKLOG_SEC", "15"))
@@ -300,7 +300,7 @@ class StreamSession:
         self.draft_sec = FAST_DRAFT_SEC if self.fast_tr else DRAFT_SEC
         self.deferred: list[int] = []  # 밀려서 미룬 발화 (초벌을 보여 두고 나중에 정식 번역)
         # 가볍게(번역 속도 우선, 한·일(+영어)만, 녹음 중에도 켜고 끔): Whisper 다시 받아쓰기·빈 구간 채우기·늘어진 단어 떼기와
-        # 말하는 중 초벌(NLLB)을 끄고 Apple 글만으로 번역한다. gemma가 GPU를 혼자 쓴다. 밀림 방지가 미룬 줄의 초벌만 만든다
+        # 말하는 중 초벌을 끄고 Apple 글만으로 번역한다. gemma가 GPU를 혼자 쓴다. 밀림 방지가 미룬 줄의 초벌만 만든다
         self.light = False
         # 저전력 모드: 오디오만 저장하고 받아쓰기·화자 판별은 전혀 하지 않는다 (멈춘 뒤 정밀 처리만)
         self.record_only = record_only
@@ -312,6 +312,7 @@ class StreamSession:
         self.gone = threading.Event()       # 녹음이 끝나 더 기다리지 않는다
         self.backlog = False                # Whisper: 모인 소리를 아직 다 받아쓰지 않았다
         self.warm_task: asyncio.Task | None = None
+        self.mt_task: asyncio.Task | None = None
         self.glossary_off_until = 0.0  # 용어집 힌트가 대화와 맞지 않아 잠시 끈 경우, 다시 써 볼 시각(초)
         self.id = rec_id
         self.pcm_path = pcm_path
@@ -424,6 +425,8 @@ class StreamSession:
         self.wake_failed, self.last_error, self.activity = False, None, "listening"
         if self.translator is not None and self.warm_task is None:
             self.warm_task = asyncio.create_task(self.translator.warmup())
+        if self.langs and not self.light:
+            self.mt_task = asyncio.create_task(self._warm_mt())
 
     # ---------- 워커 호출 ----------
     async def _transcribe(self, samples: np.ndarray, lang_from: float = 0.0, detect: bool = False) -> dict:
@@ -932,7 +935,15 @@ class StreamSession:
         self._rebuild_lines()
         self.tr_dirty = True
 
-    # ---------- 초벌 번역 (CPU) ----------
+    # ---------- 초벌 번역 (워커 /mt: Apple 번역, 안 되면 NLLB) ----------
+    async def _warm_mt(self) -> None:
+        """이 녹음에서 쓸 언어쌍의 초벌 번역을 미리 준비시킨다 (첫 문장이 1초쯤 더 걸린다)"""
+        try:
+            await self.http.post(f"{self.worker_url}/mt/warm", timeout=30,
+                                 data={"pairs": ",".join(f"{x}>{tr.other_lang(x, self.langs)}" for x in self.langs)})
+        except (httpx.HTTPError, RuntimeError):  # RuntimeError: 그 사이 녹음이 끝나 연결을 닫았다
+            pass
+
     async def _mt(self, text: str, src: str) -> str | None:
         try:
             r = await self.http.post(f"{self.worker_url}/mt", data={"text": text, "src": src,

@@ -90,18 +90,20 @@ setup_worker() {
     "$WORKER_VENV/bin/pip" install -q -r worker/requirements.txt
     touch "$stamp"
   fi
-  build_apple_stt
+  # 실시간 번역 녹음의 Apple 받아쓰기(macOS 26 이상)와 초벌 번역(macOS 26.4 이상) 도우미. 없거나 빌드에 실패하면 다른 것을 쓴다
+  build_helper "Apple 받아쓰기" worker/apple_stt/stream.swift apple_stt_stream "실시간 번역은 Whisper로 받아써요"
+  build_helper "Apple 번역" worker/apple_mt/translate.swift apple_mt "초벌 번역은 NLLB로 해요"
 }
 
-build_apple_stt() {
-  # 실시간 번역 녹음의 Apple 받아쓰기 도우미 (macOS 26 이상, swiftc 필요). 없거나 빌드에 실패해도 Whisper로 받아쓴다.
-  local src=worker/apple_stt/stream.swift bin="$WORKER_DIR/bin/apple_stt_stream"
+# build_helper <이름> <소스> <실행 파일 이름> <실패하면 어떻게 되나>: 소스가 바뀌었을 때만 빌드한다 (swiftc 필요)
+build_helper() {
+  local src="$2" bin="$WORKER_DIR/bin/$3"
   [ "$(uname)" = "Darwin" ] && command -v swiftc >/dev/null 2>&1 || return 0
   if [ ! -x "$bin" ] || [ "$src" -nt "$bin" ]; then
-    echo "Apple 받아쓰기 도우미 빌드..."
+    echo "$1 도우미 빌드..."
     mkdir -p "$WORKER_DIR/bin"
     swiftc -parse-as-library -O "$src" -o "$bin" 2>>"$WORKER_LOG" \
-      || echo "  빌드 실패: 실시간 번역은 Whisper로 받아써요 ($WORKER_LOG 참고)"
+      || echo "  빌드 실패: $4 ($WORKER_LOG 참고)"
   fi
 }
 
