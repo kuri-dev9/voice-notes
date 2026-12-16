@@ -110,7 +110,7 @@ const plGo = playerEl.querySelector(".pl-go"), plBar = playerEl.querySelector(".
 
 // renderResult가 부른다. 다른 녹음을 열면 처음부터
 function drawPlayer(data, opened) {
-  const ok = hasSound() && !!data.id && data.duration > 0 && !rec && !["recording", "converting", "uploading"].includes(data.status);
+  const ok = hasSound() && !!data.id && data.duration > 0 && !rec && !["recording", "finishing", "converting", "uploading"].includes(data.status);
   playerEl.hidden = !ok;
   if (!ok) { tapeSt = null; return; }
   if (opened || !tapeSt) tapeSt = { id: data.id, dur: data.duration, at: 0, from: 0, to: 0, on: false, rate: tapeSt ? tapeSt.rate : 1 };

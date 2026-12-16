@@ -111,14 +111,12 @@ FRAG_MIN_CONF = 0.5
 # gemma4 몫을 늘려 봤지만 말 끝 → 번역은 줄지 않고(9.2 → 10.0초) 잘린 차례만 늘어서(2 → 5/31) 일반 녹음과 같은 2초로 둔다
 TRANSLATE_TICK_SEC = float(os.environ.get("STREAM_TRANSLATE_TICK_SEC", "2.0"))
 SCRIPT_SPLIT_GAP = 0.25  # 번역 녹음: 이만큼 쉬고 글자(한글/라틴)가 바뀌면 발화를 나눈다
-TR_FINISH_WAIT = 30.0  # 녹음을 멈출 때 남은 번역을 기다리는 최대 시간(초)
+FINISH_DRAFT_SEC = 5.0  # 녹음을 멈출 때 번역이 없는 발화의 초벌(Apple 번역)을 기다리는 최대 시간(초). 정식 번역은 기다리지 않는다
 # 밀림 방지 (한·일(+영어)만): 정식 번역 차례가 말 끝보다 이만큼 넘게 밀렸고 뒤에 새 발화가 기다리면, 그 발화는 초벌을
 # 보여 둔 채 미뤄 두고 가장 최근 발화부터 정식 번역한다. 미룬 발화는 번역이 다시 빨라지면(최근 BACKLOG_OK_SEC 안쪽) 최근 것부터,
-# 아니면 녹음이 끝난 뒤 모두 정식 번역으로 채운다 (끝낼 때는 미룬 발화 하나에 BACKLOG_FINISH_PER초씩 더 기다린다)
+# 녹음이 끝날 때까지 못 한 발화는 초벌로 남긴다
 BACKLOG_SEC = float(os.environ.get("STREAM_BACKLOG_SEC", "15"))
 BACKLOG_OK_SEC = 4.0
-BACKLOG_FINISH_PER = 8.0
-BACKLOG_FINISH_MAX = 240.0
 # 받아쓰기 엔진: apple(워커의 Apple SpeechAnalyzer, Neural Engine) | whisper(rolling, GPU). 고르는 건 app.py.
 # 일반 녹음(녹음·요약 탭)도 apple을 쓸 수 있다: 한국어(ko-KR) 하나만 돌리고, 다시 받아쓰기(혼합 방식)는 하지 않는다
 # (녹음 뒤 정밀 처리가 whisper로 다시 받아쓰므로). 화자 판별(임베딩)과 말 끝 감지는 번역 녹음과 같다.
@@ -157,7 +155,7 @@ FILL_MIN_SPEECH = 1.0
 FILL_TEXT = "…"
 # 번역 녹음: 같은 화자가 쉼 없이 말해도 이보다 길어지면 줄을 나눈다 (한 줄이 2분 넘게 길어져 번역이 원문과 멀어졌다)
 TR_LINE_SEC = 20.0
-SPK_FINISH_WAIT = 15.0  # 번역 녹음을 멈출 때 남은 화자 붙이기를 기다리는 최대 시간(초)
+SPK_FINISH_WAIT = 4.0  # 번역 녹음을 멈출 때 남은 화자 붙이기를 기다리는 최대 시간(초)
 
 
 def norm_word(w: str) -> str:
@@ -304,6 +302,8 @@ class StreamSession:
         self.spk_queue: asyncio.Queue | None = None
         self.spk_task: asyncio.Task | None = None
         self.peek_task: asyncio.Task | None = None
+        self.refine_jobs: dict[str, asyncio.Task] = {}  # 워커에 맡긴 다시 받아쓰기 (이름 → 일). 종료하면 멈추게 한다
+        self.closing = False  # 종료를 눌렀다: 새로 다시 받아쓰거나 정식 번역을 맡기지 않는다
         self.draft_sec = FAST_DRAFT_SEC if self.fast_tr else DRAFT_SEC
         self.deferred: list[int] = []  # 밀려서 미룬 발화 (초벌을 보여 두고 나중에 정식 번역)
         # 가볍게(번역 속도 우선, 한·일(+영어)만, 녹음 중에도 켜고 끔): Whisper 다시 받아쓰기·빈 구간 채우기·늘어진 단어 떼기와
@@ -738,12 +738,15 @@ class StreamSession:
     async def _finish_speakers(self) -> None:
         if self.peek_task is not None:
             self.peek_task.cancel()
-        if self.spk_task is not None:
-            self.spk_queue.put_nowait(None)
-            try:
-                await asyncio.wait_for(self.spk_task, SPK_FINISH_WAIT)
-            except asyncio.TimeoutError:
-                print(f"[voice-notes] {self.id} 남은 화자를 {SPK_FINISH_WAIT:.0f}초 안에 붙이지 못했어요")
+        if self.spk_task is None:
+            return
+        self.spk_queue.put_nowait(None)
+        try:
+            async with asyncio.timeout(SPK_FINISH_WAIT):
+                await self.spk_task
+                await self._recluster(force=True)
+        except TimeoutError:
+            print(f"[voice-notes] {self.id} 남은 화자를 {SPK_FINISH_WAIT:.0f}초 안에 붙이지 못했어요")
 
     # ---------- 실시간 번역 ----------
     def _queue_translation(self, u: dict, words: list[dict]) -> None:
@@ -765,6 +768,8 @@ class StreamSession:
             u["conf"] = round(sum(c * k for c, k in confs) / n, 3)
         if not self.draft_off and not self.light and u.get("conf", 1.0) >= DRAFT_MIN_CONF and not fill:
             self._draft_utterance(u)
+        if self.closing:
+            return
         if self.engine == "apple" and self.refine and not self.light and u["end"] - u["start"] >= REFINE_MIN_SEC \
                 and not (self.fast_tr and self._apple_sure(u)):
             # 말이 끝나자마자 시작해서, 번역(gemma)보다 먼저 GPU를 쓰게 한다. 번역은 이 결과를 기다렸다가 한다
@@ -777,14 +782,11 @@ class StreamSession:
 
     async def _translate_loop(self) -> None:
         # 한 번에 하나씩, 확정된 순서대로 번역한다. 받아쓰기(틱)와는 따로 돌아서 번역이 늦어도 받아쓰기는 밀리지 않는다
-        finishing = False
         while True:
-            if self.deferred and (finishing or self.tr_queue.empty() and self._tr_fast()):
+            if self.deferred and self.tr_queue.empty() and self._tr_fast():
                 # 미룬 발화: 녹음 중에는 번역이 다시 빨라졌고 기다리는 새 발화가 없을 때만, 최근 것부터
                 i = self.deferred.pop()
                 self.tr_stats["backlog_done"] = self.tr_stats.get("backlog_done", 0) + 1
-            elif finishing:
-                return
             elif self.deferred:
                 try:  # 미룬 발화가 있으면 가끔 깨어나 다시 볼 수 있게
                     i = await asyncio.wait_for(self.tr_queue.get(), 1.0)
@@ -792,11 +794,8 @@ class StreamSession:
                     continue
             else:
                 i = await self.tr_queue.get()
-            if i is None:
-                finishing = True  # 녹음 끝: 미룬 발화를 모두 정식 번역으로 채우고 끝낸다
-                continue
             u = self.utts[i]
-            if not finishing and self._behind(i):
+            if self._behind(i):
                 # 밀렸다: 이 발화는 초벌을 보여 둔 채 미루고 다음(더 최근) 발화로
                 self.deferred.append(i)
                 self.tr_stats["deferred"] = self.tr_stats.get("deferred", 0) + 1
@@ -808,19 +807,7 @@ class StreamSession:
                     await u.pop("stt_task")
                 except Exception as e:  # 다시 받아쓰기가 어떻게 실패하든 Apple 글로 번역은 한다
                     print(f"[voice-notes] {self.id} 발화 다시 받아쓰기 오류: {e}")
-                if "apple_text" not in u and (u["text"] == FILL_TEXT or u.get("conf", 1.0) < FRAG_MIN_CONF
-                                              and self._stretched({"word": u["text"], "start": u["start"], "end": u["end"], "conf": u["conf"]})):
-                    # 늘어진 저신뢰 단어로 뗀 발화를 Whisper도 받아쓰지 못했다 (말이 아니었다): 지우고 번역하지 않는다
-                    u["dup_text"], u["text"], u["tr"] = u["text"], "", ""
-                    self.tr_stats["dropped"] = self.tr_stats.get("dropped", 0) + 1
-                    self._rebuild_lines()
-                    self.tr_dirty = True
-                    continue
-            elif self._dup_of_prev(i) or self._weak_fragment(u):
-                # 다시 받아쓰지 않은 짧은 조각이 앞 발화의 다시 받아쓴 글 끝과 같다 (Apple 단어 시각이 늦어 앞 발화의
-                # Whisper 범위에 이미 들어갔다: "causing it?" + "it?"), 또는 신뢰도가 낮다. 지우고 번역하지 않는다
-                u["dup_text"], u["text"], u["tr"] = u["text"], "", ""
-                self.tr_stats["dropped"] = self.tr_stats.get("dropped", 0) + 1
+            if self._drop_noise(i):
                 self._rebuild_lines()
                 self.tr_dirty = True
                 continue
@@ -866,7 +853,7 @@ class StreamSession:
         def on_text(part: str) -> None:
             # 클라우드 번역이 흘러 들어오는 대로 초벌 자리에 보여 준다 (확정 번역이 오면 바뀐다)
             if u.get("tr") is None and part:
-                u["draft"] = part
+                u["draft"], u["draft_part"] = part, True
                 self._rebuild_lines()
                 self.tr_dirty = True
         try:
@@ -903,6 +890,20 @@ class StreamSession:
         self._rebuild_lines()
         self.tr_dirty = True
 
+    def _drop_noise(self, i: int) -> bool:
+        """말이 아닌 것으로 보이는 발화는 지우고 번역하지 않는다"""
+        u = self.utts[i]
+        # 못 받아쓴 빈 구간이나 늘어진 저신뢰 단어로 뗀 발화: Whisper도 받아쓰지 못했다
+        lost = "apple_text" not in u and (u["text"] == FILL_TEXT or u.get("conf", 1.0) < FRAG_MIN_CONF
+                                          and self._stretched({"word": u["text"], "start": u["start"], "end": u["end"], "conf": u["conf"]}))
+        # 다시 받아쓰지 않은 짧은 조각이 앞 발화의 다시 받아쓴 글 끝과 같다 (Apple 단어 시각이 늦어 앞 발화의
+        # Whisper 범위에 이미 들어갔다: "causing it?" + "it?"), 또는 신뢰도가 낮다
+        if not (lost or self._dup_of_prev(i) or self._weak_fragment(u)):
+            return False
+        u["dup_text"], u["text"], u["tr"] = u["text"], "", ""
+        self.tr_stats["dropped"] = self.tr_stats.get("dropped", 0) + 1
+        return True
+
     def _weak_fragment(self, u: dict) -> bool:
         return self.engine == "apple" and "apple_text" not in u and u["end"] - u["start"] < REFINE_MIN_SEC \
             and u.get("conf", 1.0) < FRAG_MIN_CONF
@@ -918,6 +919,8 @@ class StreamSession:
     async def _refine(self, u: dict) -> None:
         """혼합 방식: 끝난 발화 구간만 Whisper로 다시 받아써서 원문을 바꾼다. 실패하거나 비면 Apple 글을 그대로 둔다"""
         t0 = time.perf_counter()
+        job = f"{self.id}-{u['start']}"
+        self.refine_jobs[job] = asyncio.current_task()
         a = max(0.0, u["start"] - REFINE_PAD, min(u.get("pad_lo") or 0.0, u["start"]))
         b = u["end"] + REFINE_PAD
         if u.get("pad_hi") is not None:
@@ -927,7 +930,7 @@ class StreamSession:
                 f"{self.worker_url}/transcribe",
                 files={"audio": ("utt.wav", wav_bytes(self.read_range(a, b)), "audio/wav")},
                 data={"language": "auto", "languages": ",".join(self.langs), "lang_prev": u["lang"],
-                      "lang_switch": str(REFINE_SWITCH), "priority": "live", "vad_gain": f"{self.vad_gain():.4f}"},
+                      "lang_switch": str(REFINE_SWITCH), "priority": "live", "job": job, "vad_gain": f"{self.vad_gain():.4f}"},
                 timeout=30)
             r.raise_for_status()
             out = r.json()
@@ -935,6 +938,8 @@ class StreamSession:
             print(f"[voice-notes] {self.id} 발화 다시 받아쓰기 실패 (Apple 글로 번역): {e}")
             self.stats["refine_errors"] = self.stats.get("refine_errors", 0) + 1
             return
+        finally:
+            self.refine_jobs.pop(job, None)
         text = " ".join(seg["text"].strip() for seg in out.get("segments", [])
                         if not (seg.get("no_speech_prob", 0) > 0.6 and seg.get("avg_logprob", 0) < -1.0)).strip()
         self.stats["refines"] = self.stats.get("refines", 0) + 1
@@ -1048,29 +1053,48 @@ class StreamSession:
             out = await self._mt(u["text"], u["lang"])
             if out and u.get("tr") is None:
                 u["draft"] = out
+                u.pop("draft_part", None)
                 self.tr_stats["utt_drafts"] = self.tr_stats.get("utt_drafts", 0) + 1
                 u["draft_lag"] = round(self.now - u["end"], 2)
                 self._rebuild_lines()
                 self.tr_dirty = True
-        asyncio.create_task(run())
+        u["draft_task"] = asyncio.create_task(run())
 
     def take_tr_dirty(self) -> bool:
         d, self.tr_dirty = self.tr_dirty, False
         return d
 
-    async def _finish_translation(self) -> None:
-        if self.tr_task is not None:
-            self.tr_queue.put_nowait(None)
-            # 미룬 발화가 있으면 그만큼 더 기다린다 (녹음이 끝나면 받아쓰기가 GPU를 안 써서 번역이 빨라진다)
-            wait = min(BACKLOG_FINISH_MAX, TR_FINISH_WAIT + BACKLOG_FINISH_PER * (len(self.deferred) + self.tr_queue.qsize()))
+    async def _drop_waiting(self) -> None:
+        """종료를 눌렀다: 기다리거나 돌고 있는 gemma 번역과 Whisper 다시 받아쓰기를 끊는다 (연결을 끊으면 워커가 Ollama도 끊는다)"""
+        self.closing = True
+        jobs = dict(self.refine_jobs)
+        tasks = {t for t in (self.tr_task, self.warm_task, *jobs.values(), *(u.pop("stt_task", None) for u in self.utts)) if t is not None}
+        for t in tasks:
+            t.cancel()
+
+        async def stop(job: str) -> None:
             try:
-                await asyncio.wait_for(self.tr_task, wait)
-            except asyncio.TimeoutError:
-                print(f"[voice-notes] {self.id} 남은 번역을 {wait:.0f}초 안에 끝내지 못했어요")
-                self.tr_task.cancel()
+                await self.http.post(f"{self.worker_url}/stop/{job}", headers={"X-Voice-Notes": "1"}, timeout=2)
+            except httpx.HTTPError:
+                pass
+        await asyncio.gather(*map(stop, jobs))
+        if tasks:
+            await asyncio.wait(tasks, timeout=2)
+
+    async def _finish_drafts(self) -> None:
+        """정식 번역을 못 한 발화는 초벌로 남긴다. 초벌도 없으면 Apple 번역을 짧게 한 번 해 본다"""
+        waits = set()
+        for i, u in enumerate(self.utts):
+            if u.get("tr") is not None or self._drop_noise(i):
+                continue
+            if ("draft" not in u or u.get("draft_part")) and not self.draft_off and (u.get("draft_task") is None or u["draft_task"].done()):
+                self._draft_utterance(u)
+            if u.get("draft_task") is not None:
+                waits.add(u["draft_task"])
+        if waits:
+            for t in (await asyncio.wait(waits, timeout=FINISH_DRAFT_SEC))[1]:
+                t.cancel()
         if self.translator is not None:
-            if self.warm_task is not None and not self.warm_task.done():  # 모델을 올리는 중에 멈췄다: 내리라는 요청이 앞서지 않게 기다린다
-                await asyncio.wait({self.warm_task}, timeout=15)
             await self.translator.aclose()
         self._fill_untranslated()
 
@@ -1533,7 +1557,7 @@ class StreamSession:
 
     def abandon(self) -> None:
         """마무리를 그만둔다: 지금까지 나온 글만 남기고 소리 파일을 닫는다"""
-        for t in (self.tr_task, self.warm_task, self.spk_task, self.peek_task):
+        for t in (self.tr_task, self.warm_task, self.spk_task, self.peek_task, *self.refine_jobs.values()):
             if t is not None:
                 t.cancel()
         if self.langs:
@@ -1546,16 +1570,18 @@ class StreamSession:
             self.pcm.close()
             await self.http.aclose()
             return
+        if self.langs:
+            await self._drop_waiting()
         self.last_tick_total = -10 ** 9
         await self.tick(force=True)
         async with self.lock:
             await self._close_utterance()
-            await self._finish_speakers()
-            await self._recluster(force=True)
+            if self.langs:
+                await asyncio.gather(self._finish_drafts(), self._finish_speakers())
+            else:
+                await self._recluster(force=True)
             self.tentative = ""
             self.prev_hyp = []
-        if self.langs:
-            await self._finish_translation()
         self.pcm.close()
         if self.mode == "hybrid":
             try:

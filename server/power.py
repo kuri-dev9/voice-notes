@@ -250,9 +250,15 @@ def ollama_end() -> None:
     def drop():
         for url, model in used:
             try:
-                r = requests.post(f"{url}/api/generate", json={"model": model, "keep_alive": 0}, timeout=(3, 30))
-                print(f"[voice-notes] Ollama 모델 내리기 {model}: {r.status_code}", flush=True)
-            except requests.RequestException as e:
+                for _ in range(4):
+                    r = requests.post(f"{url}/api/generate", json={"model": model, "keep_alive": 0}, timeout=(3, 30))
+                    print(f"[voice-notes] Ollama 모델 내리기 {model}: {r.status_code}", flush=True)
+                    # 모델을 올리던 중에 끊었으면 이 요청 뒤에 다 올라와 남을 수 있다: 내려갔는지 보고 다시 한다
+                    time.sleep(2)
+                    on = {m.get("model") for m in requests.get(f"{url}/api/ps", timeout=3).json().get("models") or []}
+                    if _ol_jobs or model not in on:
+                        break
+            except (requests.RequestException, ValueError) as e:
                 print(f"[voice-notes] Ollama 모델을 내리지 못함 (잠시 뒤 저절로 내려가요): {e}", flush=True)
     threading.Thread(target=drop, daemon=True).start()
 

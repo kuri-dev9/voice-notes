@@ -143,7 +143,7 @@ def mark_interrupted():
             item["status"] = "error"
             item["error"] = "서버 재시작으로 처리가 중단됐어요. 다시 시도해주세요."
             changed = True
-        elif item.get("status") == "recording":
+        elif item.get("status") in ("recording", "finishing"):
             # 실시간 녹음 도중 서버가 재시작됨: 받아둔 오디오까지 wav로 살려서 "녹음됨"으로 둔다 (텍스트는 버튼을 눌러 만든다)
             pcm, wav = RECORDINGS_DIR / f"{item['id']}.pcm", RECORDINGS_DIR / f"{item['id']}.wav"
             if pcm.exists() and pcm.stat().st_size:
@@ -379,10 +379,10 @@ _meta_lock = threading.RLock()
 # 그 사이 바꾼 이름·목록·휴지통이 옛 값으로 돌아가지 않게 저장할 때 늘 지금 저장된 값을 유지한다
 # (이 값들은 patch_meta로만 바꾼다)
 STICKY_FIELDS = ("title", "note", "summary_sig", "list_id", "deleted_at", "brief", "summary_title", "published", "audio_deleted")
-# 상태 흐름: recording → (converting) → recorded(녹음만 저장됨) → queued → transcribing → done(글 있음, 요약은 없을 수 있음)
+# 상태 흐름: recording → finishing(종료를 누른 뒤 저장이 끝날 때까지) → (converting) → recorded(녹음만 저장됨) → queued → transcribing → done(글 있음, 요약은 없을 수 있음)
 # → summarizing → done. recorded와 done에서는 사용자가 버튼을 눌러야 다음으로 간다
 # 처리 중이라 지울 수 없는 상태
-BUSY_STATUSES = {"recording", "transcribing", "summarizing", "queued", "converting"}
+BUSY_STATUSES = {"recording", "finishing", "transcribing", "summarizing", "queued", "converting"}
 
 
 def read_meta() -> list[dict]:
@@ -2145,13 +2145,14 @@ async def finalize_stream(sess: StreamSession) -> None:
     if getattr(sess, "finalizing", False):
         return
     sess.finalizing = True
+    patch_meta(sess.id, status="finishing")
     end = time.monotonic() + FINISH_SEC
     if not sess.ready and not sess.wake_failed:  # 워커가 켜지기 전에 멈췄다: 모아 둔 소리까지 받아쓰게 조금 기다린다
         await asyncio.wait({sess.wake_task}, timeout=FINISH_SEC * 2 / 3)
     sess.gone.set()
     task, seen, given_up = asyncio.create_task(sess.finish()), sess.progress(), None
     while not (await asyncio.wait({task}, timeout=max(1.0, end - time.monotonic())))[0]:
-        if sess.progress() == seen:  # 멈춰 있다. 밀린 번역을 하나씩 끝내는 중이면 더 기다린다
+        if sess.progress() == seen:  # 멈춰 있다
             given_up = f"{FINISH_SEC:.0f}초 동안 나아가지 않음"
             task.cancel()
             await asyncio.wait({task}, timeout=2)
@@ -2300,7 +2301,7 @@ async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_
                     light: int = 0, stt_langs: str = "ko"):
     await ws.accept()
     sess = SESSIONS.get(resume) if resume else None
-    if resume and sess is None:
+    if resume and (sess is None or getattr(sess, "finalizing", False)):
         await ws.send_json({"type": "error", "message": "이어서 녹음할 세션이 없어요 (이미 마무리됨)."})
         await ws.close()
         return
@@ -2385,7 +2386,7 @@ def stream_status(rec_id: str):
     """페이지를 다시 불러온 뒤 "이어서 녹음"을 보여 줄지: 서버가 아직 이 녹음을 기다리고 있는지"""
     sess = SESSIONS.get(rec_id)
     if sess is None or getattr(sess, "finalizing", False):
-        return {"alive": False}
+        return {"alive": False, "finishing": sess is not None}
     left = resume_sec(sess) - (time.time() - sess.disc_at) if sess.ws is None and getattr(sess, "disc_at", None) else None
     return {"alive": True, "connected": sess.ws is not None, "received": sess.total, "seconds": round(sess.now, 1),
             "record_only": sess.record_only, "seconds_left": round(left) if left is not None else None,
@@ -2431,7 +2432,7 @@ def why_busy(name: str) -> str | None:
     if name == "tunnel":
         return "휴대폰에서 녹음하는 중이라 끌 수 없어요" if any(getattr(s, "remote", False) for s in SESSIONS.values()) else None
     if SESSIONS:
-        return "녹음하는 중이라 끌 수 없어요"
+        return "녹음하거나 마무리하는 중이라 끌 수 없어요"
     now = {i.get("status") for i in read_meta()}
     if now & {"queued", "transcribing", "converting"}:
         return "텍스트를 만드는 중이라 끌 수 없어요"

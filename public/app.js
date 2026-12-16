@@ -120,7 +120,7 @@ const taskHost = document.querySelector(".task-host");  // ⋯ 메뉴에서 연 
 let resultView = "summary";
 let viewedId = null;
 let viewedStage = null;
-const PENDING = new Set(["transcribing", "summarizing", "queued", "converting"]);  // recording은 비정상 종료로 남을 수 있어 넣지 않는다
+const PENDING = new Set(["transcribing", "summarizing", "queued", "converting", "finishing"]);  // finishing: 종료를 누른 뒤 저장 중. recording은 비정상 종료로 남을 수 있어 넣지 않는다
 function applyResultView(recordShown) {
   const one = recordShown && colsEl.classList.contains("one");  // 글이 아직 없으면 요약 칸도 없다
   resultViewsEl.hidden = !recordShown || one;
@@ -953,7 +953,7 @@ function connect(params, first) {
       if (!opened) { reject(Object.assign(new Error(gone ? "이어서 녹음할 세션이 없음" : "연결 실패"), { sessionGone: gone })); return; }
       if (!rec || rec.ws !== ws) return;
       rec.ws = null;
-      if (rec.finalMsg) return;        // 정상 종료
+      if (rec.finalMsg || rec.stopSent) return;  // 정상 종료, 또는 서버가 마무리하는 중 (다시 붙지 않는다)
       scheduleReconnect();
     };
   });
@@ -1107,6 +1107,8 @@ async function stopStream() {
   clog("stop", { sec: Math.round(rec.produced / TARGET_RATE) });
   releaseAudio();
   setStatus("마무리하는 중...");
+  newBtn.textContent = trRecBtn.textContent = "마무리하는 중…";
+  recBtns.forEach(b => b.textContent = "마무리하는 중…");
   // 연결이 끊겨 있으면 다시 붙을 때까지 기다렸다가(남은 오디오를 먼저 보낸 뒤) 종료를 알린다
   const deadline = Date.now() + 30000;
   while (!(rec.ws && rec.ws.readyState === WebSocket.OPEN) && Date.now() < deadline) {
@@ -1114,9 +1116,11 @@ async function stopStream() {
   }
   const id = rec.id, was = rec.translate;
   if (rec.ws && rec.ws.readyState === WebSocket.OPEN) {
+    rec.stopSent = true;
     rec.ws.send(JSON.stringify({ type: "stop" }));
+    setTimeout(loadHistory, 300);  // 목록에도 "마무리하는 중"으로
     const waitUntil = Date.now() + 60000;
-    while (!rec.finalMsg && Date.now() < waitUntil) await new Promise(r => setTimeout(r, 100));
+    while (!rec.finalMsg && rec.ws && Date.now() < waitUntil) await new Promise(r => setTimeout(r, 100));
   }
   if (rec.finalMsg) {
     rec.lines = rec.finalMsg.lines;
@@ -1428,6 +1432,7 @@ async function onLegacyStop() {
 
 const STATUS_LABEL = {
   recording: "녹음 중",
+  finishing: "마무리하는 중...",
   recorded: "녹음됨",
   transcribing: "텍스트 만드는 중...",
   summarizing: "요약 중...",
@@ -2061,6 +2066,8 @@ function renderResult(data) {
     if (data.draft) transcriptEl.insertAdjacentHTML("afterbegin", `<div class="lines-hint">임시 글이에요. 녹음 중에 빠르게 받아쓴 글이라, 텍스트로 만들면 더 정확한 글로 바뀌어요.</div>`);
   } else if (data.status === "recording") {
     transcriptEl.innerHTML = `<div class="empty-hint">녹음 중인 기록이에요.</div>`;
+  } else if (data.status === "finishing") {
+    transcriptEl.innerHTML = `<div class="empty-hint">녹음을 마무리하는 중이에요.</div>`;
   } else {
     const none = { uploading: "올리는 중이에요.", recorded: "아직 글이 없어요. 위의 '텍스트로 만들기'를 눌러 주세요.", queued: "곧 글을 만들어요.",
                    transcribing: "글을 만드는 중이에요.", done: "받아쓴 말이 없어요.", error: "글이 없어요." };
@@ -2107,12 +2114,12 @@ function drawStep(data, opened) {
   if (stepBar.hidden) return;
   const cli = { claude: "Claude", codex: "Codex" }[st === "summarizing" ? (data.summary_run || {}).backend : (data.summary_fail || {}).by], by = `<span class="step-sub by-engine">${escapeHtml(engineText())}</span>`;
   if (PENDING.has(st)) {
-    const why = st === "converting" ? "올린 파일에서 소리를 뽑는 중" : st === "queued" ? "차례를 기다리는 중 (실시간 받아쓰기 중인 녹음이 있으면 끝난 뒤 시작해요)"
+    const why = st === "finishing" ? "녹음을 마무리하는 중" : st === "converting" ? "올린 파일에서 소리를 뽑는 중" : st === "queued" ? "차례를 기다리는 중 (실시간 받아쓰기 중인 녹음이 있으면 끝난 뒤 시작해요)"
       : st === "summarizing" ? (data.summary_wait ? "실시간 녹음이 끝나면 시작해요 (같은 GPU를 써서 기다려요)"
         : data.translating ? "외국어로 말한 줄을 한국어로 번역하는 중" : (cli ? `${cli}로 요약하는 중` : "요약하는 중") + (data.summary_step ? ` (${data.summary_step.join("/")}단계)` : "")) : "";
     const stopping = data.stopping || stopNow === data.id;
     stepBar.innerHTML = `<div class="nx">${stopping ? `<div class="progress indet"><i></i></div><div class="progress-text">멈추는 중...</div>` : st === "transcribing" ? `<b>녹음 전체를 들으며 글로 만드는 중이에요.</b>${progressHtml(data)}`
-      : `<div class="progress indet"><i></i></div><div class="progress-text">${why}...</div>`}</div>${st === "converting" ? "" : `<button class="btn job-stop"${stopping ? " disabled" : ""}>${stopping ? "멈추는 중..." : "중지"}</button>`}`;
+      : `<div class="progress indet"><i></i></div><div class="progress-text">${why}...</div>`}</div>${st === "converting" || st === "finishing" ? "" : `<button class="btn job-stop"${stopping ? " disabled" : ""}>${stopping ? "멈추는 중..." : "중지"}</button>`}`;
     const sb = stepBar.querySelector(".job-stop");
     if (sb) sb.addEventListener("click", () => stopJob(data));
   } else if (st === "recorded") {
@@ -2716,7 +2723,11 @@ async function checkResume() {
   let st;
   try { st = await safeFetchJson(`/api/stream/${encodeURIComponent(saved.id)}`); } catch (e) { return; }
   clog("resume_check", { alive: st.alive, connected: st.connected, left: st.seconds_left });
-  if (!st.alive) { localStorage.removeItem("vn.active"); return; }
+  if (!st.alive) {
+    localStorage.removeItem("vn.active");
+    if (st.finishing) openRecording(saved.id);  // 종료를 누른 뒤 새로고침했다: 마무리가 끝날 때까지 지켜본다
+    return;
+  }
   pendingResume = { ...st, id: saved.id };
   try {
     const d = await safeFetchJson(`/api/recordings/${encodeURIComponent(saved.id)}`);

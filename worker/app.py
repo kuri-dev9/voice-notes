@@ -3,6 +3,8 @@
 Docker 컨테이너는 Mac GPU(Metal)에 접근할 수 없어서, 모델 추론만 이 프로세스가 맡는다.
 상태를 저장하지 않는다: 오디오를 받아 결과만 돌려준다. 저장/재시도/요약/스트리밍 세션은 웹 서버(컨테이너) 몫.
 """
+import asyncio
+import http.client
 import io
 import itertools
 import json
@@ -20,7 +22,6 @@ from pathlib import Path
 import mlx_whisper
 import mlx.core as mx
 import numpy as np
-import requests
 from mlx_whisper.tokenizer import get_tokenizer
 from mlx_whisper.audio import N_FRAMES, N_SAMPLES, log_mel_spectrogram, pad_or_trim
 from mlx_whisper.transcribe import ModelHolder
@@ -28,7 +29,7 @@ import soundfile as sf
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel
 
-from worker import apple_live, cancel, cli_llm
+from worker import apple_live, cancel, cli_llm, ollama_chat
 from worker import diarize as dz
 from worker import hallucination
 from worker import mt
@@ -693,21 +694,20 @@ class LlmRequest(BaseModel):
 
 
 @app.post("/llm")
-def llm(req: LlmRequest):
+async def llm(req: LlmRequest, request: Request):
     base = (req.url or OLLAMA_URL).rstrip("/")
     if not re.fullmatch(r"https?://[\w.\-\[\]:]+", base):
         raise HTTPException(400, "Ollama 주소가 올바르지 않아요")
-
-    def call():
-        t0 = time.perf_counter()
-        r = requests.post(f"{base}/api/chat", json={**req.payload, "stream": False}, timeout=(5, 120))
-        return r.status_code, r.text, time.perf_counter() - t0
-
+    call = ollama_chat.Call(base, req.payload)
     queued = time.perf_counter()
+    fut = asyncio.wrap_future(gpu.submit(call.run, priority=req.priority)) if req.queue else asyncio.ensure_future(asyncio.to_thread(call.run))
     try:
-        status, text, took = gpu.submit(call, priority=req.priority).result() if req.queue else call()
-    except requests.RequestException as e:
+        got = await ollama_chat.follow(call, fut, request)
+    except (OSError, http.client.HTTPException) as e:
         raise HTTPException(502, f"Ollama에 연결할 수 없어요: {e}")
+    if got is None:
+        raise HTTPException(499, "부른 쪽이 끊었어요")
+    status, text, took = got
     if status != 200:
         raise HTTPException(502, f"Ollama 오류 {status}: {text[:200]}")
     out = json.loads(text)
