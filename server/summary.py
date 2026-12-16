@@ -10,6 +10,7 @@ import re
 import time
 from datetime import date, timedelta
 
+import httpx
 import requests
 
 from server import settings, sumdoc
@@ -160,27 +161,32 @@ def num_ctx(prompt: str, out_tokens: int = 4096) -> int:
 
 
 def _ollama(prompt: str, eng: Engine) -> tuple[str, dict]:
+    async def ask():
+        async with httpx.AsyncClient(timeout=httpx.Timeout(900, connect=5)) as c:
+            return await c.post(f"{eng.url}/api/generate", json={
+                "model": eng.model, "prompt": prompt, "stream": False, "think": False,
+                "keep_alive": OLLAMA_KEEP_ALIVE,
+                "options": {"temperature": 0.2, "num_ctx": num_ctx(prompt)},
+            })
     try:
-        r = requests.post(f"{eng.url}/api/generate", json={
-            "model": eng.model, "prompt": prompt, "stream": False, "think": False,
-            "keep_alive": OLLAMA_KEEP_ALIVE,
-            "options": {"temperature": 0.2, "num_ctx": num_ctx(prompt)},
-        }, timeout=(5, 900))
-    except requests.ConnectionError as e:
-        raise SummaryError(f"Ollama({eng.url})에 연결할 수 없어요. Ollama가 켜져 있는지 확인해 주세요.") from e
-    except requests.Timeout as e:
+        r = settings.stoppable(ask, eng.stop)
+    except httpx.ReadTimeout as e:
         raise SummaryError("Ollama 요약이 15분 안에 끝나지 않았어요.") from e
-    if not r.ok:
+    except httpx.HTTPError as e:
+        raise SummaryError(f"Ollama({eng.url})에 연결할 수 없어요. Ollama가 켜져 있는지 확인해 주세요.") from e
+    if not r.is_success:
         raise SummaryError(f"Ollama 오류 {r.status_code}: {r.text[:200]}")
     d = r.json()
     return d.get("response", ""), {"prompt_tokens": d.get("prompt_eval_count"), "out_tokens": d.get("eval_count")}
 
 
 def _anthropic(prompt: str, eng: Engine) -> str:
-    from anthropic import Anthropic
+    from anthropic import AsyncAnthropic
 
-    message = Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"]).messages.create(
-        model=eng.model, max_tokens=4000, messages=[{"role": "user", "content": prompt}])
+    async def ask():
+        async with AsyncAnthropic(api_key=os.environ["ANTHROPIC_API_KEY"]) as c:
+            return await c.messages.create(model=eng.model, max_tokens=4000, messages=[{"role": "user", "content": prompt}])
+    message = settings.stoppable(ask, eng.stop)
     return "".join(block.text for block in message.content if block.type == "text")
 
 
@@ -208,7 +214,7 @@ def _cli(prompt: str, eng: Engine) -> str:
 
 
 def stop(eng: Engine) -> None:
-    """돌고 있는 요약을 멈춘다. Ollama는 지금 조각까지 하고 멈춘다"""
+    """돌고 있는 요약을 멈춘다. Ollama는 보낸 요청의 연결을 끊고(_ollama), claude·codex는 워커가 그 명령을 끈다"""
     eng.stop.set()
     if eng.backend in settings.CLI:
         try:

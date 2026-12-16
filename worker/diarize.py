@@ -15,6 +15,8 @@ import numpy as np
 import torch
 from sklearn.cluster import AgglomerativeClustering
 
+from worker import cancel
+
 SR = 16000
 WIN = 2.0    # 임베딩 창 길이(초). 1.5초는 화자 구분 경계값 근처에서 결과가 흔들려서 늘렸다
 HOP = 1.0    # 창 간격(초)
@@ -78,6 +80,7 @@ def _windows(regions, total: float) -> list[tuple[float, float]]:
 
 
 def _campp_embed(clip: np.ndarray) -> np.ndarray:
+    cancel.check()
     st = _campp.create_stream()
     st.accept_waveform(SR, np.ascontiguousarray(clip, dtype=np.float32))
     st.input_finished()
@@ -92,6 +95,7 @@ def _embed(audio: np.ndarray, wins) -> np.ndarray:
     dev = device()
     embs = []
     for s, e in wins:
+        cancel.check()
         clip = torch.from_numpy(audio[int(s * SR):int(e * SR)]).unsqueeze(0).to(dev)
         embs.append(_encoder.encode_batch(clip).squeeze().float().cpu().numpy())
     embs = np.stack(embs)

@@ -2057,15 +2057,22 @@ function renderResult(data) {
 function drawStep(data, opened) {
   const st = data.status;
   stepBar.hidden = !data.id || !!rec;
+  if (opened) stopNow = null;
+  if (stopNow === data.id && !PENDING.has(st)) {
+    stopNow = null;
+    setStatus(`멈췄어요. ${st === "recorded" ? "녹음은 그대로 있어요." : hasSummary(data) ? "앞서 만든 글과 요약은 그대로 있어요." : "글은 그대로 있어요."}`);
+  }
   if (stepBar.hidden) return;
   const cli = { claude: "Claude", codex: "Codex" }[st === "summarizing" ? (data.summary_run || {}).backend : (data.summary_fail || {}).by], by = `<span class="step-sub by-engine">${escapeHtml(engineText())}</span>`;
   if (PENDING.has(st)) {
     const why = st === "converting" ? "올린 파일에서 소리를 뽑는 중" : st === "queued" ? "차례를 기다리는 중 (실시간 받아쓰기 중인 녹음이 있으면 끝난 뒤 시작해요)"
       : st === "summarizing" ? (data.summary_wait ? "실시간 녹음이 끝나면 시작해요 (같은 GPU를 써서 기다려요)"
         : data.translating ? "외국어로 말한 줄을 한국어로 번역하는 중" : (cli ? `${cli}로 요약하는 중` : "요약하는 중") + (data.summary_step ? ` (${data.summary_step.join("/")}단계)` : "")) : "";
-    stepBar.innerHTML = `<div class="nx">${st === "transcribing" ? `<b>녹음 전체를 들으며 글로 만드는 중이에요.</b>${progressHtml(data)}`
-      : `<div class="progress indet"><i></i></div><div class="progress-text">${why}...</div>`}</div>${cli ? `<button class="btn sum-stop">중지</button>` : ""}`;
-    if (cli) stepBar.querySelector(".sum-stop").addEventListener("click", e => { e.target.disabled = true; act(safeFetchJson(`/api/recordings/${data.id}/summary/stop`, { method: "POST" }, 0), "요약을 멈추는 중..."); });
+    const stopping = data.stopping || stopNow === data.id;
+    stepBar.innerHTML = `<div class="nx">${stopping ? `<div class="progress indet"><i></i></div><div class="progress-text">멈추는 중...</div>` : st === "transcribing" ? `<b>녹음 전체를 들으며 글로 만드는 중이에요.</b>${progressHtml(data)}`
+      : `<div class="progress indet"><i></i></div><div class="progress-text">${why}...</div>`}</div>${st === "converting" ? "" : `<button class="btn job-stop"${stopping ? " disabled" : ""}>${stopping ? "멈추는 중..." : "중지"}</button>`}`;
+    const sb = stepBar.querySelector(".job-stop");
+    if (sb) sb.addEventListener("click", () => stopJob(data));
   } else if (st === "recorded") {
     if (!opened && stepBar.querySelector(".make-text")) return;  // 고르던 값을 그대로 둔다
     const cur = (data.stt_langs || ["ko"]).join(",");
@@ -2085,9 +2092,9 @@ function drawStep(data, opened) {
   } else if (st === "error") {
     stepBar.innerHTML = `<div class="nx"><span class="error-text">처리하지 못했어요: ${escapeHtml(data.error || "알 수 없는 오류")}</span></div><button class="btn btn-primary retry-go">다시 시도</button>`;
     stepBar.querySelector(".retry-go").addEventListener("click", () => retryRecording(data.id));
-  } else if (st === "done" && data.summary_error && cli) {
+  } else if (st === "done" && data.summary_error && cli && !data.summary_fail.stopped) {
     // Claude·Codex가 실패하면 몰래 다른 곳으로 보내지 않는다. 이 맥의 모델로 할지 여기서 고른다
-    stepBar.innerHTML = `<div class="nx">${data.summary_fail.stopped ? `${cli} 요약을 멈췄어요.` : `${cli}로 요약하지 못했어요. 회의 글은 그대로 있어요.`} ${by}</div><button class="btn sum-again">다시 만들기</button><button class="btn btn-primary sum-local">${localName} 만들기</button>`;
+    stepBar.innerHTML = `<div class="nx">${cli}로 요약하지 못했어요. 회의 글은 그대로 있어요. ${by}</div><button class="btn sum-again">다시 만들기</button><button class="btn btn-primary sum-local">${localName} 만들기</button>`;
     stepBar.querySelector(".sum-again").addEventListener("click", () => askSummary(data, data.summary_fail.what));
     stepBar.querySelector(".sum-local").addEventListener("click", () => askSummary(data, data.summary_fail.what, true));
   } else if (st === "done" && data.transcript && !hasSummary(data)) {
@@ -2097,6 +2104,20 @@ function drawStep(data, opened) {
   } else stepBar.hidden = true;
   const mb = stepBar.querySelector(".make-sum");
   if (mb) mb.addEventListener("click", () => askSummary(data));
+}
+
+// 글 만들기나 요약을 멈춘다. 정말 멈추면(status가 돌아오면) drawStep이 "멈췄어요"라고 알린다
+let stopNow = null;  // 멈추라고 한 녹음
+async function stopJob(data) {
+  stopNow = data.id;
+  drawStep(data, false);
+  try {
+    await safeFetchJson(`/api/recordings/${data.id}/stop`, { method: "POST" }, 0);
+  } catch (e) {  // 그 사이 끝났거나 서버에 닿지 않았다
+    if (stopNow === data.id) stopNow = null;
+    setStatus(e.message);
+    if (viewedId === data.id) drawStep(viewedData, false);
+  }
 }
 
 async function makeText(id, btn) {

@@ -17,6 +17,8 @@ from pathlib import Path
 
 import numpy as np
 
+from worker import cancel
+
 SR = 16000
 VAD_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
 VAD_PATH = Path(__file__).resolve().parent.parent / "data" / "worker" / "models" / "silero" / "silero_vad.onnx"
@@ -100,6 +102,8 @@ def speech_spans(audio: np.ndarray, gain: float = 0.0, threshold: float = 0.5) -
             vad.pop()
 
     for i in range(0, len(a), 512):
+        if i % 16384 == 0:
+            cancel.check()
         vad.accept_waveform(a[i:i + 512])
         drain()
     vad.flush()

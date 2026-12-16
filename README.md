@@ -150,6 +150,8 @@ PC와 폰 브라우저 양쪽에서 쓸 수 있도록 반응형으로 만들어�
   - **Ollama**: 주소, 깔린 모델과 크기, 새 모델 받기(크기·남은 용량·메모리를 본 뒤 [받기], 진행률과 취소). 주소를 이 Mac 밖으로 바꾸면 회의 글이 그 컴퓨터로 간다고 묻습니다.
     모델 지우기는 없습니다(터미널에서 `ollama rm`).
   - **모델**: 하는 일마다 쓰는 모델과 바꾸는 방법. 바꿀 수 있는 것은 요약과 번역 다듬기입니다. 클라우드 번역은 `.env`로만 켭니다.
+- **중지**: 텍스트를 만들거나 요약하는 동안 [중지]로 멈춥니다(차례를 기다리는 것도). 녹음과 앞서 만든 글·요약은 그대로 남고, 새 결과는 다 만들어졌을 때만 바꿔 넣습니다.
+  이어서 하기는 없고 다시 만들면 처음부터 합니다. 받아쓰기는 지금 조각까지 하고 빠져나오고(`worker/cancel.py`), Ollama는 이 앱이 보낸 요청의 연결을 끊어 멈춥니다.
 - **공유**: 회의 화면 위의 [공유]를 누르면 [요약 복사](간략)와 [상세 복사]가 나오고, 누르면 바로 복사됩니다(`public/share.js`). 제목·날짜·요약만 담고 대화·메모·음성은 넣지 않습니다.
   - 캘린더처럼 서식 없는 칸에는 `■ 묶음`, ` · 항목`, ` □ 할 일 (담당 / 기한)` 모양의 글로, 서식을 받는 곳에는 제목·목록 모양 그대로 들어갑니다.
   - 요약을 고치는 중이면 마지막으로 저장한 글이 복사됩니다.
@@ -410,7 +412,7 @@ voice-notes/
 | `POST /api/recordings/{id}/transcribe` | 텍스트로 만들기 (`recorded`일 때만). 선택: `langs`, `num_speakers` |
 | `PUT /api/recordings/{id}/note` | 제목과 내용 (json: `title`, `note`. 보낸 것만 바꿈, 처리 중에도 됨) |
 | `POST /api/recordings/{id}/summary?what=both\|detail\|brief` | 요약 만들기·다시 만들기 (상세와 간략 / 상세만 / 지금 상세에서 간략만). `local=true`면 이번만 Ollama로 |
-| `POST /api/recordings/{id}/summary/stop` | 만드는 중인 요약 멈추기 |
+| `POST /api/recordings/{id}/stop` | 텍스트 만들기(차례 기다림·화자 나누기·번역 포함)나 요약 멈추기. 정말 멈출 때까지 `GET`의 `stopping`이 참 |
 | `GET·PUT /api/settings`, `POST /api/settings/reset` | 설정 보기·바꾸기·처음으로 (아래까지 모두 localhost에서만, `GET /api/settings`만 다른 기기에 요약 모델 이름을 알려 줌) |
 | `GET /api/settings/ai`, `POST·DELETE /api/settings/ai/{claude\|codex}`, `POST …/check` | 설치·로그인 여부 / 연결·끊기 / "안녕"으로 확인 |
 | `GET /api/settings/ollama`, `GET …/size?name=`, `GET·POST·DELETE …/pull` | 깔린 모델 / 받을 크기와 남은 용량 / 받기 상태·받기·취소 |

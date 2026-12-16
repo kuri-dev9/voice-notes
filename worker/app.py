@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from concurrent.futures import Future
+from concurrent.futures import CancelledError, Future
 from difflib import SequenceMatcher
 from pathlib import Path
 
@@ -28,7 +28,7 @@ import soundfile as sf
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel
 
-from worker import apple_live, cli_llm
+from worker import apple_live, cancel, cli_llm
 from worker import diarize as dz
 from worker import hallucination
 from worker import mt
@@ -45,7 +45,7 @@ class GpuQueue:
 
     GPU는 하나라 동시에 하나씩만 돌리고, MLX는 GPU 스트림이 스레드별로 잡혀서 모델 로드와 추론을
     같은 스레드에서 해야 한다. 실시간 스트리밍(live)은 녹음 후 정밀 처리(batch)보다 먼저 꺼낸다.
-    이미 실행 중인 batch 작업을 중간에 끊지는 않는다.
+    실시간 때문에 이미 실행 중인 batch 작업을 끊지는 않는다. 사용자가 [중지]를 누르면 멈춘다 (worker/cancel.py).
     """
     PRIORITY = {"live": 0, "batch": 1}
 
@@ -311,6 +311,7 @@ PRECISE_VAD_ALL = 0.95    # 말소리 구간이 녹음의 이만큼 이상이면
 
 # 정밀 처리 진행 (job → 받아쓴 초 / 받아쓸 초). 웹 서버가 GET /progress/{job}으로 읽어 진행 막대를 그린다
 PROGRESS: dict[str, dict] = {}
+WAITING: dict[str, Future] = {}  # job → GPU 차례를 기다리거나 도는 작업 (POST /stop/{job})
 
 
 def _progress(job: str, done: float, total: float, stage: str = "stt") -> None:
@@ -376,6 +377,7 @@ LANG_MIN_SEC = 1.0
 
 
 def _pick_language(audio: np.ndarray, cands: list[str], prev: str, start_sec: float, switch: float) -> tuple[str, dict | None]:
+    cancel.check()
     prev = prev if prev in cands else ""
     seg = audio[int(max(0.0, start_sec) * dz.SR):][-N_SAMPLES:]
     if len(seg) < LANG_MIN_SEC * dz.SR:
@@ -615,10 +617,18 @@ def transcribe(
     try:
         lang_opts = {"cands": [c.strip() for c in languages.split(",") if c.strip()], "prev": lang_prev,
                      "from": lang_from, "switch": lang_switch} if language in ("auto", "multi") else None
-        out = gpu.submit(_run, samples, language, initial_prompt, word_timestamps, diarize, num_speakers,
-                         spk_threshold, priority == "live", vad_gain, job, lang_opts, context, priority=priority).result()
+        fut = gpu.submit(cancel.run, job, _run, samples, language, initial_prompt, word_timestamps, diarize, num_speakers,
+                         spk_threshold, priority == "live", vad_gain, job, lang_opts, context, priority=priority)
+        if job:
+            WAITING[job] = fut
+            if cancel.stopped(job):  # 소리를 읽는 동안 멈추라고 했다
+                fut.cancel()
+        out = fut.result()
+    except (cancel.Cancelled, CancelledError):
+        raise HTTPException(409, {"code": "stopped", "message": "멈췄어요"})
     finally:
         PROGRESS.pop(job, None)
+        WAITING.pop(job, None)
     out["duration"] = round(len(samples) / dz.SR, 3)
     out["elapsed"] = round(time.perf_counter() - started, 3)
     return out
@@ -780,6 +790,15 @@ def convert(src: str = Form(...), dst: str = Form(...)):
         raise HTTPException(422, "소리 길이가 0.5초보다 짧거나 길이를 알 수 없어요")
     tmp.replace(d)
     return {"duration": round(info.frames / info.samplerate, 3)}
+
+
+@app.post("/stop/{job}")
+def stop_job(job: str, request: Request):
+    """정밀 처리를 멈춘다. 차례를 기다리던 것은 바로 빠지고, 도는 것은 지금 조각(길어야 몇 초)까지 하고 빠져나온다"""
+    cli_llm._guard(request)
+    cancel.stop(job)
+    fut = WAITING.get(job)
+    return {"ok": True, "running": bool(fut and not fut.cancel())}
 
 
 @app.get("/progress/{job}")

@@ -5,6 +5,7 @@
 {"ollama_url", "summary_backend": ollama|claude|codex, "summary_model", "translate_model", "claude_model", "codex_model",
  "connected": {"claude": true}, "consent": {"claude": 동의한 시각}}
 """
+import asyncio
 import json
 import os
 import re
@@ -98,7 +99,21 @@ def shown_url() -> str:
 
 # ---------- 요약에 쓸 모델 ----------
 class Stopped(RuntimeError):
-    pass
+    """사용자가 [중지]를 눌렀다 (오류가 아니다)"""
+
+
+def stoppable(make, stop: threading.Event):
+    """make()가 주는 요청(코루틴)을 기다리다가, stop이 켜지면 연결을 끊고 Stopped를 낸다. Ollama는 연결이 끊기면 그 요청만 그만둔다"""
+    async def run():
+        task = asyncio.ensure_future(make())
+        while not task.done():
+            if stop.is_set():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                raise Stopped
+            await asyncio.wait({task}, timeout=0.2)
+        return task.result()
+    return asyncio.run(run())
 
 
 @dataclass
