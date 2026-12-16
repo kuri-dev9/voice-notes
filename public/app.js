@@ -1838,7 +1838,7 @@ resultSpkSelect.addEventListener("change", async () => {
 
 function renderResult(data) {
   // 다른 기록을 열면 요약부터. 요약을 아직 안 만들었으면 글부터 (글을 다듬고 요약을 만들게)
-  const stage = data.summary || (data.status === "summarizing" && !data.translating) || data.summary_error ? "summary" : "transcript";
+  const stage = hasSummary(data) || (data.status === "summarizing" && !data.translating) || data.summary_error ? "summary" : "transcript";
   const opened = data.id !== viewedId;
   if (opened || stage !== viewedStage) resultView = stage;
   if (opened) { stopSound(); stopPick(); }
@@ -1868,27 +1868,19 @@ function renderResult(data) {
   const mutedNote = stops.length ? `<div class="muted-note">녹음이 멈춘 구간: ${stops.join(" · ")}</div>` : "";
   if (mutedNote) transcriptEl.insertAdjacentHTML("afterbegin", mutedNote);
   const openBtn = label => data.transcript ? `<button class="btn btn-ghost open-transcript">${label}</button>` : "";
-  const sumInfo = data.summary_info;
   const langNote = (data.stt_langs || []).length > 1
     ? `<div class="summary-src">받아쓴 언어: ${data.stt_langs.map(l => LANG_NAME[l] || l).join(" + ")}${data.tr_failed ? ` · 번역하지 못한 줄 ${data.tr_failed}개 ('요약 만들기'를 누르면 다시 번역해요)` : ""}</div>` : "";
-  const sumSrc = sumInfo ? `<div class="summary-src">${escapeHtml(sumInfo.label || "")}${sumInfo.sec ? ` · ${Math.round(sumInfo.sec)}초` : ""}</div>` : "";
+  prepSummary(data);
   if (data.status === "summarizing") {
-    summaryEl.innerHTML = `<div class="empty-hint">${data.translating ? "번역이 끝나면 요약을 만들 수 있어요." : "요약을 만드는 중이에요."}</div>` + openBtn("대화 내용 보기");
+    // 앞서 만든 요약은 새로 만드는 동안에도 볼 수 있게 둔다 (고치기만 막는다)
+    summaryEl.innerHTML = `<div class="empty-hint">${data.translating ? "번역이 끝나면 요약을 만들 수 있어요." : "요약을 만드는 중이에요." + (hasSummary(data) ? " 아래는 앞서 만든 요약이에요." : "")}</div>`
+      + (hasSummary(data) ? summaryHtml(data, true) : openBtn("대화 내용 보기"));
   } else if (data.status === "done") {
     const err = data.summary_error ? `<p class="error-text">요약을 만들지 못했어요: ${escapeHtml(data.summary_error)}</p>` : "";
-    summaryEl.innerHTML = err + langNote + (data.summary
-      ? `<div class="sum-top">${sumSrc}${data.summary_edited ? `<button class="line-fixed sum-fixed" title="만들었던 요약으로 되돌려요">직접 고침</button>` : ""}<button class="btn btn-ghost sum-edit">요약 고치기</button><button class="btn btn-ghost sum-copy" title="캘린더나 메신저처럼 서식이 없는 칸에 붙여 넣기 좋은 글자로 복사해요">요약 복사</button></div>` + summaryHtml(data)
+    summaryEl.innerHTML = err + langNote + (hasSummary(data) ? summaryHtml(data)
       : (err ? "" : `<div class="empty-hint">아직 요약이 없어요. 글과 화자를 확인한 뒤 '요약 만들기'를 눌러 주세요.</div>`) + openBtn("대화 내용 보기"))
       + glossaryFixHtml(data) + glossaryAddedHtml(data);
-    const cb = summaryEl.querySelector(".sum-copy");
-    if (cb) cb.addEventListener("click", () => copySummary(cb, data));
-    const eb = summaryEl.querySelector(".sum-edit");
-    if (eb) eb.addEventListener("click", () => openSummaryEditor(data));
-    const ub = summaryEl.querySelector(".sum-fixed");
-    if (ub) ub.addEventListener("click", e => {
-      e.stopPropagation();
-      openMenu(ub, [{ label: "만들었던 요약으로 되돌리기", run: () => revertSummary(data.id) }]);
-    });
+    summaryEl.querySelectorAll(".sum-editor textarea").forEach(autoGrow);
     loadGlossary();
   } else if (data.status === "error") {
     summaryEl.innerHTML = `
@@ -1904,7 +1896,7 @@ function renderResult(data) {
   if ((data.status === "done" || data.status === "error") && data.id) {
     // 지금 용어집·거르기로 처음부터 다시 받아쓰기. 덮어쓰기 전 결과는 하나 보관해 되돌릴 수 있다
     summaryEl.insertAdjacentHTML("beforeend", `<div class="reproc-row">
-      ${data.status === "done" && data.transcript ? `<button class="btn btn-ghost resum-btn">${data.summary ? "요약 다시 만들기" : "요약 만들기"}</button>` : ""}
+      ${data.status === "done" && data.transcript ? `<button class="btn btn-ghost resum-btn">${hasSummary(data) ? "요약 다시 만들기" : "요약 만들기"}</button>` : ""}
       ${data.status === "done" && (data.lines || []).length ? `<button class="btn btn-ghost goto-termcheck">용어집으로 고치기</button>` : ""}
       ${data.mode === "translate" ? "" : `<button class="btn btn-ghost reproc-btn">다시 처리</button>`}
       ${data.status === "done" && data.transcript ? `<a class="btn btn-ghost" href="/api/recordings/${data.id}/export?fmt=md&tz=${new Date().getTimezoneOffset()}" download>내보내기 .md</a>
@@ -1927,20 +1919,9 @@ function renderResult(data) {
   if (data.status === "done" && (data.lines || []).length) bindLines(data);
   const ob = summaryEl.querySelector(".open-transcript");
   if (ob) ob.addEventListener("click", () => setResultView("transcript"));
-  if (summaryDraft && summaryDraft.id === data.id && data.status === "done" && data.summary) {
-    if (JSON.stringify(summaryFieldList(data).map(x => x.text)) === summaryDraft.start) openSummaryEditor(data, summaryDraft);
-    else summaryDraft = null;  // 그 사이 요약이 새로 만들어졌다
-  }
 }
 
 // ---------- 다음 단계: 텍스트로 만들기 → (화자·글 정리) → 요약 만들기 ----------
-function askSummary(data) {
-  if (data.summary_edited && !confirm("직접 고친 요약이 사라지고 새 요약으로 바뀌어요. 다시 만들까요?")) return;
-  if ((lineDirty() || summaryDirty()) && !confirm("저장하지 않은 글이 있어요. 저장하지 않고 요약을 만들까요?")) return;
-  lineDraft = summaryDraft = null;
-  remakeSummary(data.id);
-}
-
 function drawStep(data, opened) {
   const st = data.status;
   stepBar.hidden = !data.id || !!rec;
@@ -1948,7 +1929,7 @@ function drawStep(data, opened) {
   if (PENDING.has(st)) {
     const why = st === "converting" ? "올린 파일에서 소리를 뽑는 중" : st === "queued" ? "차례를 기다리는 중 (실시간 받아쓰기 중인 녹음이 있으면 끝난 뒤 시작해요)"
       : st === "summarizing" ? (data.summary_wait ? "실시간 녹음이 끝나면 시작해요 (같은 GPU를 써서 기다려요)"
-        : data.translating ? "외국어로 말한 줄을 한국어로 번역하는 중" : "요약하는 중") : "";
+        : data.translating ? "외국어로 말한 줄을 한국어로 번역하는 중" : "요약하는 중" + (data.summary_step ? ` (${data.summary_step.join("/")}단계)` : "")) : "";
     stepBar.innerHTML = st === "transcribing" ? `<b>녹음 전체를 들으며 글로 만드는 중이에요.</b>${progressHtml(data)}`
       : `<div class="progress indet"><i></i></div><div class="progress-text">${why}...</div>`;
   } else if (st === "recorded") {
@@ -1961,7 +1942,7 @@ function drawStep(data, opened) {
         <label>화자 수 <select class="mt-spk">${spk.map(([v, t]) => `<option value="${v}"${v === String(data.num_speakers || 0) ? " selected" : ""}>${t}</option>`).join("")}</select></label>
         <button class="btn btn-primary make-text">텍스트로 만들기</button></div>`;
     stepBar.querySelector(".make-text").addEventListener("click", e => makeText(data.id, e.target));
-  } else if (st === "done" && data.transcript && !data.summary) {
+  } else if (st === "done" && data.transcript && !hasSummary(data)) {
     stepBar.innerHTML = `<b>글이 준비됐어요. 화자를 확인해 주세요.</b> <span class="step-sub">아래 '화자 정리' 칸에서 이름을 적고 틀린 글을 고친 뒤 요약하면 더 정확해요.</span>
       <div class="step-row"><button class="btn btn-primary make-sum">요약 만들기</button></div>`;
   } else if (st === "done" && data.summary_stale) {
@@ -1991,172 +1972,7 @@ async function sentNotes() {
   for (let i = 0; i < 20 && Object.keys(readStore("vn.notes", {})).length; i++) await new Promise(r => setTimeout(r, 100));
 }
 
-// ---------- 요약 그 자리에서 고치기 ----------
-// 섹션마다 칸 하나, 한 줄이 항목 하나. 기호(##, -, **)는 감추고 저장할 때 다시 붙인다. 손대지 않은 줄은 원래 글 그대로 둔다
-let summaryDraft = null;  // {id, start, values} 저장하지 않은 글 (화면을 다시 그려도 칸이 그대로 열린다)
-const summaryDirty = () => summaryDraft && JSON.stringify(summaryDraft.values) !== summaryDraft.start;
 window.addEventListener("beforeunload", e => { if (lineDirty() || summaryDirty()) e.preventDefault(); });
-
-function summaryFields(data) {
-  const secs = [];
-  let cur = null;
-  for (const raw of (data.summary || "").split("\n")) {
-    const h = raw.match(/^#{1,6}\s+(.+?)\s*$/);
-    if (h) { cur = { head: raw.trim(), name: h[1].replace(/\*/g, ""), lines: [] }; secs.push(cur); continue; }
-    if (!raw.trim()) continue;
-    if (!cur) { cur = { head: "", name: "", lines: [] }; secs.push(cur); }
-    cur.lines.push(raw.trimEnd());
-  }
-  let title = null;
-  if (secs.length && secs[0].name === "제목") title = secs.shift().lines.join(" ").trim();
-  else if (secs.length > 1 && secs[0].head && !secs[0].lines.length) title = secs.shift().name;
-  const isItem = l => /^\s*[-*•]\s+/.test(l);
-  return { title, secs: secs.map(sec => {
-    const items = sec.lines.length > 0 && sec.lines.every(isItem);
-    const show = l => (items ? l.replace(/^(\s*)[-*•]\s+/, (m, sp) => (sp.length >= 2 ? "  - " : "")) : l).replace(/\*\*(.+?)\*\*/g, "$1");
-    const raw = new Map(sec.lines.map(l => [show(l), l]));
-    return { name: sec.name, text: sec.lines.map(show).join("\n"), build: text => {
-      const ls = text.split("\n").map(l => l.trimEnd()).filter(l => l.trim()).map(l => raw.get(l)
-        ?? (items ? (/^\s+[-*•]\s+/.test(l) ? "  - " : "- ") + l.trim().replace(/^[-*•]\s+/, "") : l));
-      return ls.length ? [sec.head, ...ls].filter(Boolean).join("\n") : "";
-    } };
-  }) };
-}
-
-// 녹음에 이름을 붙였으면 화면·복사의 제목은 그 이름이라 여기서 고치지 않는다
-function summaryFieldList(data, f = summaryFields(data)) {
-  return [...(f.title != null && !data.title ? [{ label: "제목", text: f.title }] : []), { label: "짧은 요약", text: data.brief || "" },
-    ...f.secs.map(s => ({ label: s.name, text: s.text, todo: /할 일|액션 아이템/.test(s.name) }))];
-}
-
-function openSummaryEditor(data, draft) {
-  const f = summaryFields(data), fields = summaryFieldList(data, f);
-  if (!draft) {
-    const values = fields.map(x => x.text);
-    summaryDraft = { id: data.id, start: JSON.stringify(values), values };
-  }
-  const d = summaryDraft;
-  summaryEl.innerHTML = `<div class="sum-editor"><div class="tc-note">한 줄이 항목 하나예요. 줄을 지우면 항목이 빠지고, 줄을 더하면 항목이 생겨요.</div>
-    ${fields.map(x => `<label class="le-label">${escapeHtml(x.label)}${x.todo ? ` <span class="muted">[담당] 할 일 (기한)</span>` : ""}<textarea></textarea></label>`).join("")}
-    <div class="le-btns"><button class="btn btn-primary le-save">저장</button><button class="btn btn-ghost le-cancel">취소</button></div></div>`;
-  const tas = [...summaryEl.querySelectorAll("textarea")];
-  tas.forEach((t, i) => {
-    t.value = d.values[i] ?? "";
-    t.addEventListener("input", () => { d.values[i] = t.value; autoGrow(t); });
-  });
-  tas.forEach(autoGrow);
-  summaryEl.querySelector(".le-cancel").addEventListener("click", () => {
-    if (summaryDirty() && !confirm("고친 요약을 저장하지 않고 닫을까요?")) return;
-    summaryDraft = null;
-    renderResult(data);
-  });
-  const btn = summaryEl.querySelector(".le-save");
-  btn.addEventListener("click", async () => {
-    if (!summaryDirty()) { summaryDraft = null; renderResult(data); return; }
-    const vals = tas.map(t => t.value);
-    const title = f.title == null ? null : data.title ? f.title : vals.shift().replace(/\s+/g, " ").trim();
-    const brief = vals.shift();
-    const summary = [title && `## 제목\n${title}`, ...f.secs.map((s, i) => s.build(vals[i]))].filter(Boolean).join("\n\n");
-    btn.disabled = true;
-    try {
-      const res = await safeFetchJson(`/api/recordings/${data.id}/summary`,
-        { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ summary, brief }) }, 0);
-      summaryDraft = null;
-      loadHistory();
-      if (viewedId !== data.id) return;
-      renderResult(res);
-      setStatus("요약을 저장했어요. 복사와 내보내기에도 고친 글이 나가요.");
-    } catch (e) { setStatus("요약 저장 실패: " + e.message); btn.disabled = false; }
-  });
-}
-
-async function revertSummary(id) {
-  if (!confirm("직접 고친 요약을 버리고 만들었던 요약으로 되돌릴까요?")) return;
-  try {
-    renderResult(await safeFetchJson(`/api/recordings/${id}/summary`, { method: "DELETE" }, 0));
-    setStatus("만들었던 요약으로 되돌렸어요.");
-    loadHistory();
-  } catch (e) { setStatus("되돌리기 실패: " + e.message); }
-}
-
-// 요약 글(## 섹션)을 섹션별로 그린다. 새 형식: 제목 / 핵심 내용 / 결정 사항 / 할 일([담당자] … (기한)), 짧은 요약은
-// 서버가 따로 떼어 data.brief로 준다. 예전 형식(## 핵심 요약 / 주요 논의 내용 / 결정 사항 / 액션 아이템)도 같은 식으로 그린다
-function summaryHtml(data) {
-  const text = withNames(data, data.summary);
-  if (!/^#{1,3} /m.test(text)) return `<pre class="summary-body">${escapeHtml(text)}</pre>`;
-  const inline = s => escapeHtml(s).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
-  const secs = [];
-  let cur = null;
-  for (const raw of text.split("\n")) {
-    const h = raw.match(/^#{1,3}\s+(.+?)\s*$/);
-    if (h) { cur = { name: h[1].replace(/\*/g, ""), lines: [] }; secs.push(cur); continue; }
-    if (!cur) { cur = { name: "", lines: [] }; secs.push(cur); }
-    if (raw.trim()) cur.lines.push(raw.trim());
-  }
-  let title = data.title || "";
-  const out = [];
-  for (const sec of secs) {
-    if (sec.name === "제목") { title = title || sec.lines.join(" "); continue; }
-    const todo = /할 일|액션 아이템/.test(sec.name);
-    const bullets = sec.lines.filter(l => /^[-*•]\s+/.test(l)).map(l => l.replace(/^[-*•]\s+/, ""));
-    const paras = sec.lines.filter(l => !/^[-*•]\s+/.test(l));
-    const item = l => {
-      if (/^(없음|내용이 거의 없음)\.?$/.test(l)) return `<span class="sum-none">${escapeHtml(l)}</span>`;
-      if (!todo) return inline(l);
-      // [담당자] 할 일 (기한)
-      const m = l.match(/^\[([^\]]{1,30})\]\s*(.*)$/);
-      let who = m ? m[1] : "", rest = m ? m[2] : l;
-      const d = rest.match(/^(.*?)\s*\(([^()]{1,30})\)\s*$/);
-      const due = d ? d[2] : "";
-      if (d) rest = d[1];
-      return `${who ? `<span class="sum-who">${escapeHtml(who)}</span>` : ""}<span>${inline(rest)}</span>${due ? `<span class="sum-due">${escapeHtml(due)}</span>` : ""}`;
-    };
-    out.push(`<div class="sum-sec${todo ? " todo" : ""}">${sec.name ? `<div class="sum-h">${escapeHtml(sec.name)}</div>` : ""}
-      ${paras.map(l => `<p>${item(l)}</p>`).join("")}${bullets.length ? `<ul>${bullets.map(l => `<li>${item(l)}</li>`).join("")}</ul>` : ""}</div>`);
-  }
-  return (title ? `<h2 class="sum-title">${escapeHtml(title)}</h2>` : "") +
-    (data.brief ? `<p class="sum-brief">${escapeHtml(withNames(data, data.brief))}</p>` : "") + out.join("");
-}
-
-// 요약 복사: 서식 없는 칸(캘린더 등)에 붙여도 모양이 남게 기호로 적는다.
-// [제목] / 짧은 요약 / ■ 섹션 / • 항목(하위 항목은 들여쓰기) / □ 할 일 (담당 / 기한)
-function summaryPlain(data) {
-  // 요약은 이름을 붙이기 전에 만들어졌을 수 있다: "화자 3"을 지금 이름으로
-  const clean = t => withNames(data, t.replace(/\*\*(.+?)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1")).trim();
-  const secs = [];
-  let cur = null;
-  for (const raw of (data.summary || "").split("\n")) {
-    const h = raw.match(/^#{1,6}\s+(.+?)\s*$/);
-    if (h) { cur = { name: clean(h[1]), lines: [] }; secs.push(cur); continue; }
-    if (!raw.trim()) continue;
-    if (!cur) { cur = { name: "", lines: [] }; secs.push(cur); }
-    cur.lines.push(raw.replace(/\t/g, "    ").trimEnd());
-  }
-  let title = data.title || "";
-  const blocks = [];
-  secs.forEach((sec, i) => {
-    if (sec.name === "제목") { title = title || clean(sec.lines.join(" ")); return; }
-    // 모델이 "## 제목" 자리에 제목 글을 바로 쓴 요약: 맨 앞의 내용 없는 섹션이 제목이다
-    if (i === 0 && !sec.lines.length && secs.length > 1) { title = title || sec.name; return; }
-    const todo = /할 일|액션 아이템/.test(sec.name);
-    const out = sec.name ? [`■ ${sec.name}`] : [];
-    for (const raw of sec.lines) {
-      const b = raw.match(/^(\s*)[-*•]\s+(.*)$/);
-      if (!b) { out.push(clean(raw)); continue; }
-      const sub = b[1].length >= 2;
-      if (!todo || sub || /^(없음|내용이 거의 없음)\.?$/.test(b[2].trim())) { out.push(`${sub ? "  - " : "• "}${clean(b[2])}`); continue; }
-      // 새 형식 "[담당] 할 일 (기한)", 예전 형식 "**화자 1/화자 2**: 할 일 (기한)."
-      const m = b[2].match(/^\[([^\]]{1,30})\]\s*(.*)$/) || b[2].match(/^\*\*([^*]{1,30})\*\*\s*:\s*(.*)$/);
-      let rest = m ? m[2] : b[2];
-      const d = rest.match(/^(.*?)\s*\(([^()]{1,30})\)\.?\s*$/);
-      if (d) rest = d[1];
-      const tail = [m && clean(m[1]), d && clean(d[2])].filter(Boolean).join(" / ");
-      out.push(`□ ${tail ? `${clean(rest).replace(/\.$/, "")} (${tail})` : clean(rest)}`);
-    }
-    blocks.push(out.join("\n"));
-  });
-  return [title && `[${title}]`, data.brief && clean(data.brief), ...blocks].filter(Boolean).join("\n\n");
-}
 
 async function copyText(text) {
   try {
@@ -2176,26 +1992,6 @@ async function copyText(text) {
   }
 }
 
-async function copySummary(btn, data) {
-  const ok = await copyText(summaryPlain(data));
-  btn.textContent = ok ? "복사됨" : "복사 실패";
-  if (!ok) setStatus("복사하지 못했어요. 이 브라우저가 클립보드를 막고 있어요. 요약 글을 직접 선택해 복사해 주세요.");
-  clearTimeout(btn.resetTimer);
-  btn.resetTimer = setTimeout(() => { btn.textContent = "요약 복사"; }, 1800);
-}
-
-async function remakeSummary(id) {
-  await sentNotes();
-  try {
-    await safeFetchJson(`/api/recordings/${id}/summary`, { method: "POST" }, 0);
-    setStatus("요약하는 중...");
-    loadHistory();
-    pollRecording(id);
-  } catch (e) {
-    setStatus("요약 만들기 실패: " + e.message);
-  }
-}
-
 // "다시 처리"를 누르면 어떤 언어로 받아쓸지 고르는 칸을 펼친다 (지난번에 고른 언어가 먼저 골라져 있다)
 function toggleReprocPanel(data, preset) {
   const old = summaryEl.querySelector(".reproc-panel");
@@ -2209,7 +2005,7 @@ function toggleReprocPanel(data, preset) {
     <div class="reproc-lang-note"></div>
     ${edited ? `<div class="reproc-warn">직접 고친 줄 ${edited}개의 고친 내용이 사라져요.</div>` : ""}
     ${pins || named ? `<div class="reproc-hint">${[named && `이름 ${named}개`, pins && `직접 정한 화자 ${pins}줄`].filter(Boolean).join("와 ")}은 시각을 맞춰 새 글에 다시 붙여요. 맞는 자리가 없는 곳은 끝난 뒤 몇 곳인지 알려 줘요.</div>` : ""}
-    <div class="reproc-hint">지금 용어집과 위에 적은 제목·내용으로 다시 해요. ${data.summary ? "요약은 그대로 두고, 끝나면 다시 만들지 물어봐요. " : ""} 지금 결과는 하나 보관해서 되돌릴 수 있어요.</div>
+    <div class="reproc-hint">지금 용어집과 위에 적은 제목·내용으로 다시 해요. ${hasSummary(data) ? "요약은 그대로 두고, 끝나면 다시 만들지 물어봐요. " : ""} 지금 결과는 하나 보관해서 되돌릴 수 있어요.</div>
     <div class="reproc-row"><button class="btn btn-primary reproc-go">다시 처리 시작</button><button class="btn btn-ghost reproc-cancel">취소</button></div></div>`);
   const panel = summaryEl.querySelector(".reproc-panel");
   const sel = panel.querySelector(".reproc-langs");

@@ -60,9 +60,7 @@ const spkNums = data => [...new Set(data.lines.map(l => l.speaker))].sort((a, b)
 const spkName = (data, n) => (data.speaker_names || {})[n] || `화자 ${n}`;
 const spkOptions = (data, cur) => spkNums(data).map(n => `<option value="${n}"${n === cur ? " selected" : ""}>${escapeHtml(spkName(data, n))}</option>`).join("")
   + `<option value="0">+ 새 화자</option>`;
-// 요약 글의 "화자 N"은 요약을 만들 때의 번호다. 서버가 지금 이름으로 이어 준 표를 쓴다
-const withNames = (data, t) => (t || "").replace(/화자 ?(\d+)/g, (m, n) => (data.summary_names || {})[n] || m);
-const staleNote = data => (data.summary ? " 요약에도 반영하려면 '요약 다시 만들기'를 눌러 주세요." : "");
+const staleNote = data => (hasSummary(data) ? " 요약에도 반영하려면 '요약 다시 만들기'를 눌러 주세요." : "");
 
 // 새 화자를 고르면 이름을 묻는다. 취소하면 null
 function askNewName() {

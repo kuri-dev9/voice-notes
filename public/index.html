@@ -280,8 +280,6 @@
   .sus-why { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; font-size: 0.85em; color: #b91c1c; }
   .sus-ok { padding: 5px 12px; white-space: nowrap; }
   .sum-top { flex-wrap: wrap; }
-  .sum-edit { margin-left: auto; font-size: 0.82em; padding: 6px 12px; white-space: nowrap; }
-  .sum-edit + .sum-copy { margin-left: 0; }
   .reproc-warn { margin-top: 8px; color: var(--danger); font-weight: 600; }
   .reproc-row .btn { font-size: 0.82em; padding: 8px 12px; }
   .gl-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
@@ -418,6 +416,29 @@
   .sum-who { font-size: 0.8em; font-weight: 700; background: var(--accent-soft); color: var(--accent); border-radius: 999px; padding: 1px 8px; }
   .sum-due { font-size: 0.82em; color: #b45309; }
   .sum-none { color: var(--muted); }
+  .sum-tabs { display: flex; gap: 4px; background: var(--sidebar); border-radius: 10px; padding: 3px; }
+  .sum-tab { border: none; background: none; font: inherit; font-size: 0.88em; font-weight: 600; color: var(--muted); padding: 7px 14px; border-radius: 8px; cursor: pointer; white-space: nowrap; }
+  .sum-tab.active { background: var(--card); color: var(--accent); box-shadow: 0 1px 2px rgba(0,0,0,.12); }
+  .sum-act, .sum-add { border: none; background: none; padding: 4px 2px; font: inherit; color: var(--accent); cursor: pointer; }
+  .sum-add { font-size: 0.82em; opacity: 0.75; }
+  .sum-act:hover, .sum-add:hover { text-decoration: underline; opacity: 1; }
+  .sum-behind { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; font-size: 0.9em; }
+  .sum-sec.topic .sum-h { font-size: 0.98em; color: var(--text); letter-spacing: 0; }
+  .sum-sec.topic { padding-bottom: 6px; }
+  .sum-label { font-size: 0.86em; color: var(--muted); }
+  .result-summary [role=button] { cursor: pointer; border-radius: 6px; }
+  .result-summary [role=button]:hover, .result-summary [role=button]:focus-visible { background: var(--accent-soft); outline: none; }
+  .sum-sec li.lv { margin-left: 18px; }
+  .sum-sec li.p { list-style: none; margin-left: -18px; }
+  .sum-sec.todo li.p { margin-left: 0; }
+  .sum-sec.todo li.p::before, .sum-sec.todo li.lv::before, .sum-sec.todo li.sum-editing::before { content: none; }
+  .sum-sec li.sum-editing { display: block; list-style: none; }
+  .sum-sec:not(.todo) li.sum-editing { margin-left: -18px; }
+  .sum-fields { display: flex; flex-wrap: wrap; gap: 8px 12px; margin-top: 8px; font-size: 0.88em; color: var(--muted); }
+  .sum-fields label { display: flex; align-items: center; gap: 6px; }
+  .sum-fields select, .sum-fields input { font: inherit; color: var(--text); background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 7px 8px; min-width: 0; max-width: 200px; }
+  .sum-editor .le-btns { flex-wrap: wrap; }
+  .sum-editor .le-btns .btn { padding: 8px 12px; font-size: 0.88em; }
   .badge { font-size: 0.72em; padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 
   /* ---------- 데스크톱(넓은 화면): 사이드바 + 2단 레이아웃 ---------- */
@@ -593,5 +614,6 @@
 
 <script src="speakers.js"></script>
 <script src="app.js"></script>
+<script src="summary.js"></script>
 </body>
 </html>
