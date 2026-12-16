@@ -193,7 +193,7 @@ function setResultView(view) {
   if (view !== "transcript") stopPick();
   if (wideScreen.matches && colsEl.dataset.split === (view === "summary" ? "talk" : "sum")) setSplit("both");  // 덮이거나 접힌 쪽을 보여 준다
   applyResultView(true);
-  document.querySelectorAll(".line-editor textarea, .sum-editor textarea").forEach(autoGrow);  // 감춰진 동안에는 높이를 못 잰다
+  document.querySelectorAll(".line-editor textarea").forEach(autoGrow);  // 감춰진 동안에는 높이를 못 잰다
 }
 resultViewsEl.querySelectorAll(".rv-btn").forEach(b => b.addEventListener("click", () => setResultView(b.dataset.view)));
 
@@ -307,7 +307,7 @@ document.querySelectorAll(".memo-btn").forEach(b => b.addEventListener("click", 
   foldMemo(box, !memo.hidden);
   if (!memo.hidden) { const t = memo.querySelector("textarea"); autoGrow(t); t.focus(); }
 }));
-// 머리글: 제목(눌러서 고치기), 날짜·길이·언어·사람 수, 메모, 복사·게시·⋯
+// 머리글: 제목(눌러서 고치기), 날짜·길이·언어·사람 수, 메모, 복사·공유·⋯
 function drawNoteCard(data, changed) {
   noteCard.hidden = !data.id || !!rec;
   if (noteCard.hidden) return;
@@ -317,11 +317,11 @@ function drawNoteCard(data, changed) {
   }
   const langs = data.mode === "translate" ? (data.langs || []) : data.stt_langs || ["ko"];
   noteCard.querySelector(".note-meta").innerHTML = [dayStamp(data.created_at), data.duration && fmtDur(data.duration),
-    langs.map(l => LANG_NAME[l] || l).join("+"), data.mode === "translate" && "번역 녹음", data.filename, ""]
+    langs.map(l => LANG_NAME[l] || l).join("+"), data.mode === "translate" && "번역 녹음", data.filename, data.audio_deleted && "음성 삭제됨", ""]
     .filter((x, i, all) => x || i === all.length - 1).map(x => escapeHtml(x)).join(" · ");
-  const s = hasSummary(data), busy = data.status !== "done";
+  const s = hasSummary(data);
   noteCard.querySelector(".head-copy").hidden = !s;
-  noteCard.querySelector(".head-pub").hidden = !s || busy;
+  noteCard.querySelector(".head-share").hidden = !s;
   const mine = { title: data.title, note: data.note, ...readStore("vn.notes", {})[data.id] };
   for (const key of ["title", "note"]) {
     const f = noteCard.querySelector(".nf-" + key);
@@ -510,6 +510,7 @@ recBtns.forEach(btn => btn.addEventListener("click", async () => {
     return;
   }
   if (recBtns[0].disabled) return; // 준비 중에 또 누름
+  if (!dropSumEdit()) return;
   nextTranslate = null;
   startRecording(null);
 }));
@@ -1142,7 +1143,7 @@ trRecBtn.addEventListener("click", async () => {
     else rec.mediaRecorder.stop();
     return;
   }
-  if (recBtns[0].disabled) return;
+  if (recBtns[0].disabled || !dropSumEdit()) return;
   nextTranslate = trLangsSel.value.split(",");
   trViewEl.innerHTML = `<div class="tr-hint">마이크를 준비하는 중...</div>`;
   // 화상 회의 소리: 공유 창은 버튼을 누른 그 순간에 열어야 한다 (await 뒤에 부르면 브라우저가 막는다)
@@ -1515,7 +1516,7 @@ const fmtClock = sec => fmtTime(sec || 0);
 function renderLines(data) {
   const fixes = new Map();
   (data.glossary_fix || []).forEach(f => fixes.set(f.line, [...(fixes.get(f.line) || []), f]));
-  const time = (l, i) => (canListen ? `<button class="line-time" data-i="${i}" title="여기부터 듣기">${fmtClock(l.start)}</button>` : `<span class="line-time">${fmtClock(l.start)}</span>`);
+  const time = (l, i) => (hasSound() ? `<button class="line-time" data-i="${i}" title="여기부터 듣기">${fmtClock(l.start)}</button>` : `<span class="line-time">${fmtClock(l.start)}</span>`);
   return chipsHtml(data) + carryNotes(data) + `<div class="termcheck"></div><div class="sus-list"></div>` +
     data.lines.map((l, i) => `<div class="transcript-line" data-i="${i}">${time(l, i)}
         <div><button class="who line-who" data-i="${i}" style="--c:${speakerColorByNum(l.speaker)}" title="화자 바꾸기, 줄 나누기·합치기" aria-haspopup="menu">${escapeHtml(spkName(data, l.speaker))} <i>▾</i></button>${l.edited ? `<span class="line-tag">직접 정함</span>` : ""}
@@ -1999,7 +2000,7 @@ function renderResult(data) {
     summaryEl.innerHTML = err + langNote + (hasSummary(data) ? summaryHtml(data)
       : (err ? "" : `<div class="empty-hint">아직 요약이 없어요. 글과 화자를 확인한 뒤 '요약 만들기'를 눌러 주세요.</div>`))
       + glossaryFixHtml(data) + glossaryAddedHtml(data);
-    summaryEl.querySelectorAll(".sum-editor textarea").forEach(autoGrow);
+    mountSumEdit();
     loadGlossary();
   } else if (data.status === "error") {
     summaryEl.innerHTML = hasSummary(data) ? summaryHtml(data, true) : `<div class="empty-hint">요약이 없어요.</div>`;
@@ -2133,7 +2134,7 @@ function drawLangHint(data) {
     return;
   }
   const h = data.lang_hint;
-  if (!h || !(h.langs || []).length || hintHost.innerHTML) return;
+  if (!h || data.audio_deleted || !(h.langs || []).length || hintHost.innerHTML) return;
   const names = h.langs.map(l => LANG_NAME[l] || l).join("와 ");
   const at = (h.at || []).slice(0, 3).map(([a]) => fmtClock(a)).join(", ");
   hintHost.insertAdjacentHTML("afterbegin", `<div class="lang-hint"><b>${names}가 들려요.</b> 이 녹음은 한국어로만 받아썼어요${at ? ` (들린 곳: ${at}${h.at.length > 3 ? " 등" : ""})` : ""}.
@@ -2288,11 +2289,31 @@ function recItems(anchor, i) {
   return [
     { label: "묶음으로 옮기기 ›", keep: true, run: moveTo },
     "-",
+    ...(canListen && !i.audio_deleted ? [{ label: "음성 파일만 삭제" + (busy ? " (처리 중이라 못 해요)" : i.status !== "done" ? " (텍스트를 만든 뒤에)" : ""),
+      danger: true, disabled: i.status !== "done", run: () => deleteAudio(i) }] : []),
     { label: busy ? "휴지통으로 (처리 중이라 못 해요)" : "휴지통으로", danger: true, disabled: busy, run: () => {
+      if (viewedId === i.id && !dropSumEdit()) return;
       if (viewedId === i.id) renderResult({});
       act(safeFetchJson(`/api/recordings/${i.id}/trash`, { method: "POST" }, 0), "휴지통으로 옮겼어요. 휴지통에서 되살릴 수 있어요");
     } },
   ];
+}
+
+// 소리만 지운다: 글과 요약은 남는다. 되살릴 수 없어 줄어드는 용량과 함께 먼저 묻는다 (서버도 이 노트북에서만 받는다)
+async function deleteAudio(i) {
+  const url = `/api/recordings/${i.id}/audio`;
+  try {
+    const { bytes } = await safeFetchJson(url + "?dry=true", { method: "DELETE" }, 0);
+    if (!confirm(`"${itemName(i)}"의 음성 파일만 지울까요? (${fmtSize(bytes)})\n\n되살릴 수 없고, 다시 듣기와 텍스트 다시 만들기를 못 하게 돼요. 텍스트와 요약은 남아요.`)) return;
+    if (viewedId === i.id) stopSound();
+    const res = await safeFetchJson(url, { method: "DELETE" }, 0);
+    setStatus(`음성 파일을 지웠어요. ${fmtSize(res.bytes)}가 비었어요.`);
+    if (viewedId === i.id) {
+      const d = await safeFetchJson(`/api/recordings/${i.id}`);
+      if (viewedId === i.id) { closeTmp(); renderResult(d); }
+    }
+  } catch (e) { setStatus("음성 파일을 지우지 못했어요: " + e.message); }
+  loadHistory();
 }
 
 // 회의 화면의 ⋯: 자주 쓰지 않는 것을 모아 둔다
@@ -2315,11 +2336,11 @@ function noteMenu(anchor) {
       { label: `이상한 부분 표시 ${susOn() ? "끄기" : "켜기"}`, run: () => toggleSuspects(d) },
       { label: "여러 줄 골라 화자 바꾸기", run: () => { setResultView("transcript"); startPick(d); } }] : [],
     done && d.voices ? [{ label: "화자 수 다시 맞추기", run: () => { spkOpen = d.id; renderSpeakerPicker(d); } }] : [],
-    [...((done || d.status === "error") && d.mode !== "translate" ? [{ label: "텍스트 다시 만들기", run: () => toggleReprocPanel(d) }] : []),
+    [...((done || d.status === "error") && d.mode !== "translate" && !d.audio_deleted ? [{ label: "텍스트 다시 만들기", run: () => toggleReprocPanel(d) }] : []),
       ...(done && d.prev ? [{ label: "다시 만들기 전 텍스트로 되돌리기", run: () => restoreRecording(d.id) }] : []),
       ...(text && s ? [{ label: "요약 다시 만들기", run: () => askSummary(d) }] : []),
       ...(sum.length ? [{ label: "요약 되돌리기 ›", keep: true, run: () => openMenu(anchor, [{ label: "‹ 뒤로", keep: true, run: back }, { head: SUM_NAMES[sumTab.kind] }, ...sum]) }] : [])],
-    [...(done && s ? [{ label: "게시", run: () => showPublish(d) }] : []),
+    [...(s && !wideScreen.matches ? [{ label: "요약 복사", run: () => copySummary(document.querySelector(".head-copy"), d, sumKind(d)) }] : []),
       ...(text ? [{ label: "파일로 내보내기 ›", keep: true, run: () => openMenu(anchor, [{ label: "‹ 뒤로", keep: true, run: back },
         { label: "마크다운 (.md)", run: () => file("md") }, { label: "글 (.txt)", run: () => file("txt") }]) }] : []),
       ...recItems(anchor, item).filter(x => x !== "-")],
@@ -2374,7 +2395,7 @@ function dropTarget(el) {
     if (!i) return;
     if (!list) {
       if (BUSY.has(i.status)) { setStatus("녹음하거나 처리하는 중이라 지울 수 없어요"); return; }
-      if (i.deleted_at) return;
+      if (i.deleted_at || (viewedId === i.id && !dropSumEdit())) return;
       if (viewedId === i.id) renderResult({});
       act(safeFetchJson(`/api/recordings/${i.id}/trash`, { method: "POST" }, 0), "휴지통으로 옮겼어요");
     } else {
@@ -2452,7 +2473,7 @@ function drawHistory() {
   const file = i => i.filename ? `📄 ${i.filename.length > 18 ? i.filename.slice(0, 16) + "…" : i.filename}` : "";
   const state = i => (i.status === "done" ? (i.summary_info || i.summary ? "" : "요약 만들기 전") : i.status === "recorded" ? "텍스트 만들기 전" : statusLabel(i).replace("...", ""));
   const sub = i => [i.title && dayStamp(i.created_at, true), i.duration && fmtDur(i.duration), i.status === "done" && i.speakers && `${i.speakers}명`,
-    i.mode === "translate" && "번역", !i.title && file(i)].filter(Boolean).map(escapeHtml).concat(state(i) ? `<span class="badge">${escapeHtml(state(i))}</span>` : []).join(" · ");
+    i.mode === "translate" && "번역", i.audio_deleted && "음성 삭제됨", !i.title && file(i)].filter(Boolean).map(escapeHtml).concat(state(i) ? `<span class="badge">${escapeHtml(state(i))}</span>` : []).join(" · ");
   const empty = listFilter === "all" ? "아직 회의가 없어요." : "이 묶음에 회의가 없어요. ⋯ 메뉴나 끌어다 놓기로 넣어요.";
   const rows = items => items.map(i => `
     <div class="hist-item${i.id === viewedId && page === "notes" ? " active" : ""}" data-id="${i.id}" tabindex="0" role="button"${i.deleted_at ? "" : ` draggable="true"`}>
@@ -2487,6 +2508,7 @@ function drawHistory() {
 
 async function openRecording(id) {
   if (rec) { showTab(rec.translate ? "translate" : "notes"); return; }  // 녹음 중에는 다른 회의를 열지 않는다
+  if (id !== viewedId && !dropSumEdit()) return;
   briefTip.hidden = true;
   activeViewId = id; // 다른 녹음을 보러 이동 - 기존 폴링이 이 화면을 덮어쓰지 않게 함
   let data;

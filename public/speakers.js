@@ -4,12 +4,13 @@
 // ---------- 소리 듣기 ----------
 // 필요한 구간만 서버에서 받는다. 서버도 이 노트북(localhost)이 아니거나 녹음 중이면 거절한다
 const canListen = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+const hasSound = () => canListen && !(viewedData && viewedData.audio_deleted);  // 보고 있는 녹음의 소리를 들을 수 있나
 const player = new Audio();
 let playing = null;  // {key, stop(글자 되돌리기)}
 const PLAY = "▶", STOP = "■";
 
 function playBtn(start, end, label = "") {
-  return canListen ? `<button class="play-btn" data-a="${start}" data-b="${end}" title="이 부분 들어 보기" aria-label="${fmtClock(start)}부터 들어 보기">${PLAY}${label ? ` <span>${label}</span>` : ""}</button>` : "";
+  return hasSound() ? `<button class="play-btn" data-a="${start}" data-b="${end}" title="이 부분 들어 보기" aria-label="${fmtClock(start)}부터 들어 보기">${PLAY}${label ? ` <span>${label}</span>` : ""}</button>` : "";
 }
 
 function drawPlaying() {
@@ -73,7 +74,7 @@ const plGo = playerEl.querySelector(".pl-go"), plBar = playerEl.querySelector(".
 
 // renderResult가 부른다. 다른 녹음을 열면 처음부터
 function drawPlayer(data, opened) {
-  const ok = canListen && !!data.id && data.duration > 0 && !rec && !["recording", "converting", "uploading"].includes(data.status);
+  const ok = hasSound() && !!data.id && data.duration > 0 && !rec && !["recording", "converting", "uploading"].includes(data.status);
   playerEl.hidden = !ok;
   if (!ok) { tapeSt = null; return; }
   if (opened || !tapeSt) tapeSt = { id: data.id, dur: data.duration, at: 0, from: 0, to: 0, on: false, rate: tapeSt ? tapeSt.rate : 1 };
@@ -240,6 +241,7 @@ async function openSpeaker(chip, data, n) {
   if (window.matchMedia("(hover: hover)").matches) inp.focus();  // 폰에서는 자판이 대표 발언을 가리지 않게
   drawTips();
   const says = popEl.querySelector(".who-says");
+  if (data.audio_deleted) { says.innerHTML = `<div class="sub">음성 파일을 지워서 대표 발언은 들을 수 없어요.</div>`; return; }
   if (!spkPanel || spkPanel.id !== data.id || spkPanel.rev !== data.lines_rev) {
     try { spkPanel = { id: data.id, ...await safeFetchJson(`/api/recordings/${data.id}/speakers`, undefined, 0) }; }
     catch (e) { says.innerHTML = `<div class="sub">대표 발언을 불러오지 못했어요: ${escapeHtml(e.message)}</div>`; return; }
@@ -248,7 +250,7 @@ async function openSpeaker(chip, data, n) {
   const p = spkPanel.speakers.find(x => x.speaker === n);
   if (!p) { says.innerHTML = ""; return; }
   popEl.querySelector(".who-sec").textContent = `${fmtSec(p.sec)} 말함 · ${p.lines}줄`;
-  says.innerHTML = p.samples.map(s => `<div class="say">${playBtn(s.start, s.end)}<button class="say-go" data-i="${s.line}" title="대화에서 이 줄 보기">${canListen ? "" : `<span class="sub">${fmtClock(s.start)}</span> `}${escapeHtml(s.text)}</button></div>`).join("")
+  says.innerHTML = p.samples.map(s => `<div class="say">${playBtn(s.start, s.end)}<button class="say-go" data-i="${s.line}" title="대화에서 이 줄 보기">${hasSound() ? "" : `<span class="sub">${fmtClock(s.start)}</span> `}${escapeHtml(s.text)}</button></div>`).join("")
     + (canListen ? "" : `<div class="sub">소리는 이 노트북에서 localhost 주소로 열었을 때만 들을 수 있어요.</div>`);
   says.querySelectorAll(".say-go").forEach(b => b.addEventListener("click", () => { closePop(); showLine(Number(b.dataset.i)); }));
   drawTips();
@@ -349,7 +351,7 @@ function openSplitter(data, i) {
     go.disabled = false;
     const box = ed.querySelector(".sp-play");
     box.innerHTML = "";
-    if (!canListen) return;
+    if (!hasSound()) return;
     try {  // 나뉠 자리의 앞뒤를 들어 보게 한다
       const r = await safeFetchJson(`/api/recordings/${data.id}/lines/${i}/split`, { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ at: mine, rev: data.lines_rev, dry: true }) }, 0);

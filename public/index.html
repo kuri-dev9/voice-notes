@@ -248,7 +248,7 @@
   .sp-words .cut { box-shadow: -3px 0 0 var(--accent); }
   .sp-next { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; font-size: 0.9em; }
   .sp-next[hidden] { display: none; }
-  .line-editor textarea, .sum-editor textarea { display: block; width: 100%; box-sizing: border-box; min-height: 44px; max-height: 60vh; resize: vertical; border: 1px solid var(--accent);
+  .line-editor textarea { display: block; width: 100%; box-sizing: border-box; min-height: 44px; max-height: 60vh; resize: vertical; border: 1px solid var(--accent);
     border-radius: var(--r); padding: 8px 10px; font-family: inherit; font-size: 1rem; line-height: 1.6; background: var(--card); color: var(--text); }
   .le-label { display: block; margin-top: 10px; font-size: 0.85em; font-weight: 600; color: var(--muted); }
   .le-label textarea { margin-top: 4px; font-weight: 400; }
@@ -368,31 +368,18 @@
   .sum-who { font-size: 0.8em; font-weight: 700; background: var(--accent-soft); color: var(--accent); border-radius: 999px; padding: 1px 8px; }
   .sum-due { font-size: 0.82em; color: var(--warn); }
   .sum-none { color: var(--muted); }
-  .sum-add { font-size: 0.82em; opacity: 0.75; }
-  .sum-act:hover, .sum-add:hover { text-decoration: underline; opacity: 1; }
   .sum-behind { border: 1px solid var(--border); border-radius: var(--rl); padding: 10px 12px; margin-bottom: 12px; font-size: 0.9em; }
   .sum-warn { color: var(--warn); }
   .pub-text { max-height: 320px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0; padding: 10px 12px; background: var(--sidebar); border-radius: var(--r); font-family: inherit; font-size: 0.95em; line-height: 1.55; }
-  .pub-panel details summary { cursor: pointer; color: var(--accent); }
-  .pub-panel .sum-fields { margin: 6px 0; }
   .sum-sec.topic .sum-h { font-size: 0.98em; color: var(--text); letter-spacing: 0; }
   .sum-sec.topic { padding-bottom: 6px; }
   .sum-label { font-size: 0.86em; color: var(--muted); }
-  .result-summary [role=button] { cursor: pointer; border-radius: 6px; }
-  .result-summary [role=button]:hover, .result-summary [role=button]:focus-visible { background: var(--accent-soft); outline: none; }
   .sum-sec li.lv { margin-left: 18px; }
   .sum-sec li.p { list-style: none; margin-left: -18px; }
   .sum-sec.todo li.p { margin-left: 0; }
-  .sum-sec.todo li.p::before, .sum-sec.todo li.lv::before, .sum-sec.todo li.sum-editing::before { content: none; }
-  .sum-sec li.sum-editing { display: block; list-style: none; }
-  .sum-sec:not(.todo) li.sum-editing { margin-left: -18px; }
-  .sum-fields { display: flex; flex-wrap: wrap; gap: 8px 12px; margin-top: 8px; font-size: 0.88em; color: var(--muted); }
-  .sum-fields label { display: flex; align-items: center; gap: 6px; }
-  .sum-fields select, .sum-fields input { font: inherit; color: var(--text); background: var(--card); border: 1px solid var(--border); border-radius: var(--r); padding: 7px 8px; min-width: 0; max-width: 200px; }
-  .sum-editor .le-btns { flex-wrap: wrap; }
-  .sum-editor .le-btns .btn { padding: 8px 12px; font-size: 0.88em; }
+  .sum-sec.todo li.p::before, .sum-sec.todo li.lv::before { content: none; }
 
-  .seg + .sub { margin-left: 8px; }
+  .sum-head { display: flex; align-items: center; gap: 10px; }
   .sum-head { margin-bottom: 14px; }
   .reproc-panel, .result-spk { max-width: 720px; }
   .reproc-panel, .tc-panel, .sum-behind, .lang-hint { background: var(--card); }
@@ -402,7 +389,6 @@
   .sum-brief { color: var(--text); background: none; padding: 0; margin-bottom: 10px; }
   .result-summary > .summary-src { margin-top: 10px; }
   .summary-src { color: var(--muted); font-size: max(12px, 0.8125rem); margin-bottom: 8px; }
-  .sum-add { border: none; background: none; padding: 4px 2px; color: var(--accent-text); }
   .sus-list, .termcheck { scroll-margin-top: 60px; }
   .result-spk { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 12px 24px; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--rl); }
   .result-spk-label { display: flex; align-items: center; gap: 8px; font-weight: 600; }
@@ -468,13 +454,13 @@
   .line-tag { font-size: max(12px, 0.8125rem); }
   .flash-line { border-radius: 0; }
   .picking .transcript-line { border-radius: 0; }
-  .transcript-line .text[data-i]:hover, .result-summary [role=button]:hover, .result-summary [role=button]:focus-visible { background: var(--sidebar); box-shadow: 0 0 0 4px var(--sidebar); border-radius: 4px; }
+  .transcript-line .text[data-i]:hover { background: var(--sidebar); box-shadow: 0 0 0 4px var(--sidebar); border-radius: 4px; }
   .transcript-line.now .text[data-i]:hover { background: var(--card); box-shadow: 0 0 0 4px var(--card); }
   .picking .transcript-line .text[data-i]:hover { background: none; box-shadow: none; }
   .sus { background: #fdecec; text-decoration-thickness: 1.5px; border-radius: 3px; }
-  .line-editor, .sum-editor { background: var(--sidebar); border: 1px solid var(--border); border-radius: var(--rl); padding: 12px; margin: 4px 0; }
-  .line-editor textarea, .sum-editor textarea { border: 2px solid var(--accent); line-height: 1.65; }
-  .line-editor textarea:focus, .sum-editor textarea:focus { box-shadow: none; }
+  .line-editor { background: var(--sidebar); border: 1px solid var(--border); border-radius: var(--rl); padding: 12px; margin: 4px 0; }
+  .line-editor textarea { border: 2px solid var(--accent); line-height: 1.65; }
+  .line-editor textarea:focus { box-shadow: none; }
   .le-btns .btn { font-size: 0.9375rem; }
   .sp-words { background: var(--card); }
 
@@ -486,11 +472,47 @@
   .sum-title { font-size: 1.1875rem; font-weight: 600; }
   .sum-sec li, .sum-sec p, .sum-brief { font-size: 1rem; line-height: 1.65; }
   .sum-sec li { margin-bottom: 4px; }
-  .sum-add { font-size: max(12px, 0.875rem); opacity: 1; }
   .sum-who { background: var(--sidebar); color: var(--text); font-size: max(12px, 0.8125rem); font-weight: 600; }
   .sum-due { font-size: max(12px, 0.875rem); }
   .sum-label, .gl-fixed, .gl-added { font-size: max(12px, 0.875rem); }
   .sum-behind { border-radius: var(--rl); padding: 14px 20px; }
+
+  /* 요약 전체 고치기(sumedit.js): 종이 한 장처럼 이어 쓴다. 줄(.ln)을 카드 모양으로 이어 붙여 볼 때와 같게 보이게 한다 */
+  .sum-bar { position: sticky; top: -14px; z-index: 5; margin: -14px -24px 12px; padding: 12px 24px 10px; background: var(--sidebar); border-bottom: 1px solid var(--border); }
+  .sb-main, .sb-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .sb-tools { margin-top: 8px; min-height: 2.6rem; font-size: max(12px, 0.875rem); color: var(--muted); }
+  .sb-tools label { display: flex; align-items: center; gap: 6px; }
+  .sb-tools select, .sb-tools input { font-size: max(12px, 0.875rem); color: var(--text); background: var(--card); border: 1px solid #86868b; border-radius: 8px; padding: 6px 8px; max-width: 150px; }
+  .sb-tools input { width: 8.5em; }
+  .sb-tools .btn { padding: 5px 12px; }
+  .sb-note { margin-top: 10px; padding: 10px 14px; background: #fff4e5; border: 1px solid #e0b57d; border-radius: var(--r); font-size: max(12px, 0.875rem); }
+  .sum-paper { outline: none; white-space: pre-wrap; padding: 2px; caret-color: var(--accent); line-height: 1.65; }
+  .ln { position: relative; padding: 2px 20px; }
+  .ln.card { background: var(--card); border: solid var(--accent); border-width: 0 1.5px; }
+  .ln.top { border-top-width: 1.5px; border-radius: var(--rl) var(--rl) 0 0; padding-top: 14px; margin-top: 12px; }
+  .ln.bot { border-bottom-width: 1.5px; border-radius: 0 0 var(--rl) var(--rl); padding-bottom: 14px; }
+  .ln.top.bot { border-radius: var(--rl); }
+  .ln.k-title { font-size: 1.1875rem; font-weight: 600; padding: 2px 6px; }
+  .ln.k-lead { padding: 4px 6px; background: var(--card); border: 1.5px solid var(--accent); border-radius: var(--r); }
+  .ln.k-h { font-size: 1.0625rem; font-weight: 600; color: var(--head); }
+  /* 줄 앞의 점과 네모는 배경 그림이다 (글이 아니라서 지워지거나 복사되지 않는다) */
+  .ln.k-li, .ln.k-lv { --pt: 2px; padding-left: 38px; background-image: radial-gradient(circle at center, var(--text) 2.5px, transparent 3px); background-repeat: no-repeat; background-size: 8px 8px; background-position: 23px calc(var(--pt) + 0.825em - 4px); }
+  .ln.k-lv { padding-left: 56px; background-position-x: 41px; }
+  .ln.todo { padding-left: 42px; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14'%3E%3Crect x='1' y='1' width='12' height='12' fill='none' stroke='%23636368'/%3E%3C/svg%3E"); background-size: 14px 14px; background-position: 20px calc(var(--pt) + 0.825em - 7px); }
+  .ln.top.k-li, .ln.top.k-lv { --pt: 14px; }
+  .ln:not(.mt)[data-pre]::before { content: attr(data-pre); font-weight: 600; color: var(--muted); font-size: max(12px, 0.875rem); }
+  .ln.mt::before { content: attr(data-pre); position: absolute; color: #73737a; font-weight: 400; pointer-events: none; }
+  .ln[data-tail]::after { content: attr(data-tail); margin-left: 10px; padding: 1px 9px; border-radius: 99px; background: var(--seg); font-size: max(12px, 0.8125rem); font-weight: 600; }
+  .ln.cur { background-color: #eef5fc; }
+  .share-panel { padding: 16px 20px; }
+  .share-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  .share-head b { font-size: 1.0625rem; }
+  .share-head .share-close { margin-left: auto; }
+  .share-doc { max-height: 42vh; overflow: auto; margin: 12px 0 8px; padding: 14px 18px; border: 1px solid var(--border); border-radius: var(--r); }
+  .share-doc h1 { font-size: 1.25rem; margin: 0; line-height: 1.4; } .share-doc h1 + p { color: var(--muted); margin: 0 0 12px; }
+  .share-doc h2 { font-size: 1rem; margin: 14px 0 4px; } .share-doc ul { margin: 0; padding-left: 1.3em; } .share-doc p { margin: 4px 0; }
+  .share-note { margin-top: 8px; color: var(--text); font-weight: 600; } .share-note:empty { display: none; }
+  .share-pub { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); } .share-pub summary { cursor: pointer; color: var(--accent); }
 
   .gl-chip { font-size: max(12px, 0.875rem); }
   .gl-chip.out { opacity: 1; border-style: dashed; background: var(--card); color: var(--muted); }
@@ -555,6 +577,8 @@
     .cols { grid-template-columns: minmax(0, 1fr); }
     .cols[data-view=summary] .card-transcript, .cols[data-view=transcript] .card-summary { display: none; }
     .col { padding: 10px 16px 24px; }
+    .sum-bar { top: -10px; margin: -10px -16px 10px; padding: 10px 16px; }
+    .ln { padding-right: 14px; }
     .chips { flex-wrap: nowrap; overflow-x: auto; top: -10px; }
     .chips .undo-btn { order: -1; margin-left: 0; }
     .wide { display: none; }
@@ -640,7 +664,7 @@
           <textarea class="big-title nf-title" maxlength="80" rows="1" placeholder="제목 넣기" aria-label="이 회의의 제목"></textarea>
           <span class="sub"><span class="note-meta"></span><button class="link memo-btn">메모 보기</button> <span class="note-state"></span></span></div>
           <div class="seg split-seg wide" role="group" aria-label="대화와 요약 보기"><button data-mode="talk">대화만</button><button data-mode="both">나란히</button><button data-mode="sum">요약만</button></div>
-          <button class="btn head-copy">복사</button><button class="btn wide head-pub">게시</button><button class="btn head-more" aria-label="더 보기">⋯</button></header>
+          <button class="btn wide head-copy">복사</button><button class="btn head-share">공유</button><button class="btn head-more" aria-label="더 보기">⋯</button></header>
         <div class="memo" hidden><textarea class="nf-note" maxlength="2000" placeholder="참석자, 안건, 나올 용어를 적어 두면 더 정확해요 (안 적어도 돼요)" aria-label="이 회의의 메모"></textarea></div>
       </div>
       <div class="next step-bar view-only" hidden></div>
@@ -711,8 +735,10 @@
 <button class="toast" hidden></button>
 
 <!-- v는 화면을 크게 바꿨을 때 올린다 (브라우저에 남은 옛 JS가 새 화면과 섞이지 않게) -->
-<script src="speakers.js?v=20261217a"></script>
-<script src="app.js?v=20261217a"></script>
-<script src="summary.js?v=20261217a"></script>
+<script src="speakers.js?v=20261217b"></script>
+<script src="app.js?v=20261217b"></script>
+<script src="summary.js?v=20261217b"></script>
+<script src="sumedit.js?v=20261217b"></script>
+<script src="share.js?v=20261217b"></script>
 </body>
 </html>
