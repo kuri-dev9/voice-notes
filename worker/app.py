@@ -40,9 +40,8 @@ app = FastAPI(title="voice-notes-worker")
 
 
 class Activity:
-    """하고 있는 요청의 수와 마지막으로 일한 때. 웹 서버가 쉬는 워커를 끌 때 묻는다 (GET /busy).
-    상태를 보는 GET은 쉬는 시간을 늘리지 않는다"""
-    doing, last = 0, time.monotonic()
+    """하고 있는 요청의 수. 웹 서버가 다 쓴 워커를 끌 때 묻는다 (GET /busy)"""
+    doing = 0
 
     def __init__(self, app):
         self.app = app
@@ -55,8 +54,6 @@ class Activity:
             await self.app(scope, receive, send)
         finally:
             Activity.doing -= 1
-            if scope["method"] != "GET":
-                Activity.last = time.monotonic()
 
 
 app.add_middleware(Activity)
@@ -611,8 +608,8 @@ def health():
 
 @app.get("/busy")
 def busy():
-    """지금 꺼도 되나: 하는 일이 있는지와 쉰 시간(초)"""
-    return {"busy": bool(Activity.doing or WAITING or apple_live.SESSIONS or cli_llm.RUNNING), "idle": round(time.monotonic() - Activity.last, 1)}
+    """지금 꺼도 되나: 하는 일이 있는지"""
+    return {"busy": bool(Activity.doing or WAITING or apple_live.SESSIONS or cli_llm.RUNNING)}
 
 
 @app.post("/transcribe")

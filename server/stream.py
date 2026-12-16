@@ -1051,6 +1051,9 @@ class StreamSession:
             if self.warm_task is not None and not self.warm_task.done():  # 모델을 올리는 중에 멈췄다: 내리라는 요청이 앞서지 않게 기다린다
                 await asyncio.wait({self.warm_task}, timeout=15)
             await self.translator.aclose()
+        self._fill_untranslated()
+
+    def _fill_untranslated(self) -> None:
         for u in self.utts:  # 끝내 번역하지 못한 발화: 초벌이라도 있으면 그것을 (비워 두는 것보다 낫다)
             if u.get("tr") is None:
                 u["tr"], u["tr_error"] = u.get("draft") or "", True
@@ -1495,6 +1498,19 @@ class StreamSession:
         self.buf_start += n / SR
         self.last_tick_total = min(self.last_tick_total, self.total - int(self.tick_sec * SR))
         return True
+
+    def progress(self) -> tuple:
+        """마무리가 나아가고 있는지 견줄 값"""
+        return len(self.utts), sum(u.get("tr") is not None for u in self.utts), round(self.committed_end, 2)
+
+    def abandon(self) -> None:
+        """마무리를 그만둔다: 지금까지 나온 글만 남기고 소리 파일을 닫는다"""
+        for t in (self.tr_task, self.warm_task, *self.after_tasks):
+            if t is not None:
+                t.cancel()
+        if self.langs:
+            self._fill_untranslated()
+        self.pcm.close()
 
     async def finish(self) -> None:
         """남은 오디오를 모두 확정하고 마지막 발화의 화자를 정한다."""

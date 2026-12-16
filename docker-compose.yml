@@ -13,8 +13,6 @@ services:
       - WORKER_URL=http://host.docker.internal:${WORKER_PORT:-8096}
       # 설정 화면의 켜기·끄기를 맡는 관리 프로그램 (manager.py, macOS에서 돈다)
       - MANAGER_URL=http://host.docker.internal:${MANAGER_PORT:-8094}
-      # 워커를 이만큼(초) 안 쓰면 저절로 끈다 (server/power.py)
-      - WORKER_IDLE_SEC=${WORKER_IDLE_SEC:-180}
       # 실시간 받아쓰기 간격(초). 늘리면 GPU를 덜 쓰고 글자가 늦게 뜬다
       - STREAM_TICK_SEC=${STREAM_TICK_SEC:-2.0}
       # 실시간 화자 판별 기준값 (기존 화자와 코사인 유사도가 이 이상이면 같은 사람)

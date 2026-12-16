@@ -1000,6 +1000,11 @@ def stop_recording_job(rec_id: str):
 
 def run_text_job(rec_id: str, audio_path: Path, job: Job, wait: bool = True) -> None:
     """글 만들기를 끝까지 한다. 멈추면 시작하기 전 상태로"""
+    with power.use(wake=False):  # 받아쓰기와 외국어 확인 사이에 워커가 꺼졌다 켜지지 않게
+        _run_text_job(rec_id, audio_path, job, wait)
+
+
+def _run_text_job(rec_id: str, audio_path: Path, job: Job, wait: bool) -> None:
     try:
         # 실시간 받아쓰기 중이면 GPU를 뺏지 않게 끝날 때까지 기다린다 (워커는 실시간 때문에 정밀 처리를 끊지는 않는다)
         while wait and live_recording_active() and not job.stop.wait(5):
@@ -2065,6 +2070,7 @@ def summary_input(result: dict, names: dict | None = None) -> str:
 # 브라우저 → (WebSocket, 16kHz int16 PCM) → StreamSession → 워커. 연결이 끊겨도 세션은 RESUME_SEC 동안 유지되어
 # 같은 id로 다시 붙으면 서버가 받은 지점부터 이어 받는다. 그 안에 안 돌아오면 받은 데까지로 마무리한다.
 SESSIONS: dict[str, StreamSession] = {}
+FINISH_SEC = float(os.environ.get("STREAM_FINISH_SEC", "30"))  # 녹음을 멈춘 뒤 마지막 글이 이만큼 나아가지 않으면 그만 기다린다
 RESUME_SEC = int(os.environ.get("STREAM_RESUME_SEC", "120"))
 TRANSLATE_LANGS = {"ko", "en", "ja"}  # 실시간 번역 탭에서 고를 수 있는 언어 (한국어↔영어, 한국어↔일본어)
 # 둘이 아닌 언어 묶음은 이것만: 한·일 회의에 영어가 섞일 때 (영어 말도 한국어로, 한국어 말은 일본어로)
@@ -2139,14 +2145,25 @@ async def finalize_stream(sess: StreamSession) -> None:
     if getattr(sess, "finalizing", False):
         return
     sess.finalizing = True
+    end = time.monotonic() + FINISH_SEC
     if not sess.ready and not sess.wake_failed:  # 워커가 켜지기 전에 멈췄다: 모아 둔 소리까지 받아쓰게 조금 기다린다
-        await asyncio.wait({sess.wake_task}, timeout=20)
+        await asyncio.wait({sess.wake_task}, timeout=FINISH_SEC * 2 / 3)
     sess.gone.set()
-    try:
-        await sess.finish()
-    except Exception as e:
-        print(f"[voice-notes] {sess.id} 실시간 마무리 중 오류 (정밀 처리는 계속): {e}")
-        sess.pcm.close()
+    task, seen, given_up = asyncio.create_task(sess.finish()), sess.progress(), None
+    while not (await asyncio.wait({task}, timeout=max(1.0, end - time.monotonic())))[0]:
+        if sess.progress() == seen:  # 멈춰 있다. 밀린 번역을 하나씩 끝내는 중이면 더 기다린다
+            given_up = f"{FINISH_SEC:.0f}초 동안 나아가지 않음"
+            task.cancel()
+            await asyncio.wait({task}, timeout=2)
+            power.stuck()
+            break
+        end, seen = time.monotonic() + FINISH_SEC, sess.progress()
+    else:
+        given_up = task.exception()
+    if given_up:  # 지금까지 나온 글로 마무리한다. 소리는 이미 모두 저장돼 있다
+        print(f"[voice-notes] {sess.id} 실시간 마무리를 그만둠 (녹음은 저장): {given_up}")
+        sess.abandon()
+        await sess.http.aclose()
     SESSIONS.pop(sess.id, None)
 
     wav = RECORDINGS_DIR / f"{sess.id}.wav"

@@ -184,7 +184,7 @@ def make_router(only_this_mac, data_dir, stt_status, why_busy) -> APIRouter:
             ollama = {"ok": True, "models": len(tags(settings.ollama_url(), 2))}
         except HTTPException:
             ollama = {"ok": False}
-        return {**got, "auto": power.auto(), "idle_min": round(power.IDLE_SEC / 60), "ollama": ollama, "password": auth.has_password(), "busy": {k: why_busy(k) for k in ("worker", "tunnel")}}
+        return {**got, "auto": power.auto(), "ollama": ollama, "password": auth.has_password(), "busy": {k: why_busy(k) for k in ("worker", "tunnel")}}
 
     @api.post("/server/{name}/{act}")
     def server_switch(name: str, act: str, request: Request):

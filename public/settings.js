@@ -79,7 +79,7 @@ function drawServer() {
     d[name].error ? `<span class="error-text">${escapeHtml(d[name].error)}</span>` : ""}${why ? `<span class="sub">${why}</span>` : ""}</div>${srvBtn(d, name)}</div>`;
   const busy = name => (d.manager && d[name].state === "on" && d.busy[name] ? escapeHtml(d.busy[name]) : "");
   box.innerHTML = `${d.manager ? "" : `<p class="set-note">여기서 켜고 끄는 관리 프로그램이 꺼져 있어요. 터미널의 voice-notes 폴더에서 <code>./vn.sh start</code> 를 한 번 실행해 주세요.</p>`}
-    ${row("worker", "받아쓰기 프로그램", "녹음할 때 글 보여 주기, 텍스트 만들기, 화자 구분, 번역, Claude·Codex 연결에 써요.", (d.auto ? "" : busy("worker")) + `<label class="srv-auto"><input type="checkbox"${d.auto ? " checked" : ""}> 쓸 때만 켜기 (${d.idle_min}분 동안 안 쓰면 꺼서 메모리를 비워요)</label>`)}
+    ${row("worker", "받아쓰기 프로그램", "녹음할 때 글 보여 주기, 텍스트 만들기, 화자 구분, 번역, Claude·Codex 연결에 써요.", (d.auto ? "" : busy("worker")) + `<label class="srv-auto"><input type="checkbox"${d.auto ? " checked" : ""}> 쓸 때만 켜기 (다 쓰면 바로 꺼서 메모리를 비워요)</label>`)}
     ${row("tunnel", "외부 주소 (휴대폰)", "켤 때마다 주소가 바뀌어요.", d.password ? busy("tunnel") : `<button class="btn btn-text srv-pw">비밀번호를 먼저 정해 주세요</button>`)}
     <div class="srv"><div><b>Ollama</b> ${state(d.ollama.ok, d.ollama.ok ? `연결됨 · 모델 ${d.ollama.models}개` : "연결 안 됨")}<span class="sub">요약, 번역, 용어집에 써요.</span></div></div>
     <div class="srv"><div><b>웹 화면</b> ${state(true, "켜짐")}<span class="sub">끄면 이 화면도 닫혀서 여기서는 끄지 않아요.</span></div></div>`;
