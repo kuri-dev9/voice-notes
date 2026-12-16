@@ -18,6 +18,8 @@ res = {}
 def wait(pg, rid, sec=600):
     for _ in range(sec):
         d = pg.request.get(f"{B}/api/recordings/{rid}").json()
+        if d["status"] == "recorded":  # 녹음은 저장만 된다: "텍스트로 만들기"
+            pg.request.post(f"{B}/api/recordings/{rid}/transcribe")
         if d["status"] in ("done", "error"):
             return d
         time.sleep(1)

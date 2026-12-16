@@ -29,6 +29,8 @@ def wait_rec(page, base, rid, sec=600):
     r = {}
     for _ in range(sec * 2):
         r = page.request.get(f"{base}/api/recordings/{rid}").json()
+        if r["status"] == "recorded":  # 녹음은 저장만 된다: "텍스트로 만들기"
+            page.request.post(f"{base}/api/recordings/{rid}/transcribe")
         if r["status"] in ("done", "error"):
             break
         time.sleep(0.5)

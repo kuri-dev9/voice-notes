@@ -45,7 +45,11 @@ def upload(path: Path, fields: dict, mime: str) -> dict:
 def wait_done(rec_id: str) -> dict:
     while True:
         d = req("GET", f"/api/recordings/{rec_id}")
-        if d["status"] in ("done", "error"):
+        if d["status"] == "recorded":  # 녹음은 저장만 된다: "텍스트로 만들기"
+            req("POST", f"/api/recordings/{rec_id}/transcribe")
+        elif d["status"] == "done" and not d.get("summary") and not d.get("summary_error"):
+            req("POST", f"/api/recordings/{rec_id}/summary")
+        elif d["status"] in ("done", "error"):
             return d
         time.sleep(0.5)
 

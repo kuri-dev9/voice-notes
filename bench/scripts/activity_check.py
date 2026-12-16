@@ -41,6 +41,8 @@ def worker_calls():
 def wait_status(page, rid, ok=("done", "error"), sec=300):
     for _ in range(sec * 2):
         r = page.request.get(f"{URL}/api/recordings/{rid}").json()
+        if r["status"] == "recorded" and "recorded" not in ok:  # 녹음은 저장만 된다: "텍스트로 만들기"
+            page.request.post(f"{URL}/api/recordings/{rid}/transcribe")
         if r["status"] in ok:
             return r
         time.sleep(0.5)

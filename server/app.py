@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import re
 import shutil
@@ -83,25 +84,36 @@ def mark_interrupted():
     for item in items:
         if item.pop("lang_check", None):  # 하다 만 외국어 확인은 하지 않은 것으로
             changed = True
-        if item.get("status") == "summarizing":
+        if item.get("status") == "summarizing" and item.get("translating"):
+            # 글은 만들었고 외국어 줄을 번역하던 중: 번역 안 된 줄 수만 남긴다 ("요약 만들기" 때 이어서 번역한다)
+            item["status"] = "done"
+            item.pop("translating", None)
+            item.pop("summary_wait", None)
+            item["tr_failed"] = untranslated(item["id"]) or None
+            changed = True
+        elif item.get("status") == "summarizing":
             # 받아쓰기는 끝났고 요약만 중단됨: 결과는 그대로 두고 요약만 다시 만들 수 있게 한다
             item["status"] = "done"
-            item["summary_error"] = "서버 재시작으로 요약이 중단됐어요. '요약 다시 만들기'를 눌러 주세요."
+            item["summary_error"] = "서버 재시작으로 요약이 중단됐어요. 요약 만들기를 다시 눌러 주세요."
             item.pop("summary_wait", None)
-            item.pop("translating", None)
             changed = True
         elif item.get("status") in ("transcribing", "queued", "converting"):
             item["status"] = "error"
             item["error"] = "서버 재시작으로 처리가 중단됐어요. 다시 시도해주세요."
             changed = True
         elif item.get("status") == "recording":
-            # 실시간 녹음 도중 서버가 재시작됨: 받아둔 오디오까지는 wav로 살려서 재처리할 수 있게 한다
-            pcm = RECORDINGS_DIR / f"{item['id']}.pcm"
-            if pcm.exists():
-                pcm_to_wav(pcm, RECORDINGS_DIR / f"{item['id']}.wav")
+            # 실시간 녹음 도중 서버가 재시작됨: 받아둔 오디오까지 wav로 살려서 "녹음됨"으로 둔다 (텍스트는 버튼을 눌러 만든다)
+            pcm, wav = RECORDINGS_DIR / f"{item['id']}.pcm", RECORDINGS_DIR / f"{item['id']}.wav"
+            if pcm.exists() and pcm.stat().st_size:
+                item["duration"] = round(pcm.stat().st_size / 32000, 3)  # 16kHz 16bit
+                pcm_to_wav(pcm, wav)
                 pcm.unlink()
-            item["status"] = "error"
-            item["error"] = "녹음 중 서버가 재시작됐어요. 저장된 부분까지 다시 처리할 수 있어요."
+            if wav.exists():
+                item.update(status="recorded", interrupted=True)
+                if item.pop("mode", None) == "translate":  # 원문·번역은 메모리에만 있어 사라졌다: 보통 녹음처럼 받아쓰게 한다
+                    item["stt_langs"] = STT_LANGS[2] if "en" in (item.get("langs") or []) else STT_LANGS[1]
+            else:
+                item.update(status="error", error="녹음 중 서버가 재시작됐고, 저장된 소리가 없어요.")
             changed = True
     if changed:
         write_meta(items)
@@ -177,6 +189,27 @@ def translate_foreign(result: dict, cache: dict[tuple[str, str], str] | None = N
     return asyncio.run(run())
 
 
+def untranslated(rec_id: str) -> int:
+    """외국어인데 한국어 번역이 비어 있는 줄 수"""
+    try:
+        lines = json.loads((TRANSCRIPTS_DIR / f"{rec_id}.json").read_text(encoding="utf-8")).get("lines") or []
+    except (OSError, ValueError):
+        return 0
+    return sum(ln.get("lang") not in (None, "ko") and not ln.get("tr") for ln in lines)
+
+
+def summary_sig(rec_id: str) -> str:
+    """요약에 들어가는 글의 지문. 요약을 만든 뒤 대화(글·화자·이름)가 바뀌었는지 알아보는 데 쓴다"""
+    return hashlib.sha1(summary_source(rec_id).encode()).hexdigest()[:16]
+
+
+def keep_summary_sig(rec_id: str) -> None:
+    """대화를 바꾸기 직전에 부른다: 지문이 없는 예전 요약이면 바뀌기 전 글의 지문을 남긴다"""
+    entry = get_meta(rec_id)
+    if entry and not entry.get("summary_sig") and (SUMMARIES_DIR / f"{rec_id}.txt").exists():
+        patch_meta(rec_id, summary_sig=summary_sig(rec_id))
+
+
 def summary_source(rec_id: str) -> str:
     """요약에 넣을 글. 번역이 붙은 줄이 있으면 번역을 함께, 아니면 저장된 글(.txt) 그대로"""
     txt, path = TRANSCRIPTS_DIR / f"{rec_id}.txt", TRANSCRIPTS_DIR / f"{rec_id}.json"
@@ -244,7 +277,9 @@ _meta_lock = threading.RLock()
 # 사용자가 화면에서 바꾸는 값과 요약이 만든 값. 뒤에서 도는 처리는 시작할 때 읽어 둔 entry를 끝에 통째로 쓰는데,
 # 그 사이 바꾼 이름·목록·휴지통이 옛 값으로 돌아가지 않게 저장할 때 늘 지금 저장된 값을 유지한다
 # (이 값들은 patch_meta로만 바꾼다)
-STICKY_FIELDS = ("title", "list_id", "deleted_at", "brief", "summary_title")
+STICKY_FIELDS = ("title", "note", "summary_sig", "list_id", "deleted_at", "brief", "summary_title")
+# 상태 흐름: recording → (converting) → recorded(녹음만 저장됨) → queued → transcribing → done(글 있음, 요약은 없을 수 있음)
+# → summarizing → done. recorded와 done에서는 사용자가 버튼을 눌러야 다음으로 간다
 # 처리 중이라 지울 수 없는 상태
 BUSY_STATUSES = {"recording", "transcribing", "summarizing", "queued", "converting"}
 
@@ -378,13 +413,14 @@ def refresh_glossary_from(rec_id: str, background_tasks: BackgroundTasks):
 @app.get("/api/recordings")
 def list_recordings():
     """휴지통에 넣은 것(deleted_at)까지 모두 준다. 화면이 목록·휴지통으로 나눠 보여 준다"""
-    return [{k: v for k, v in i.items() if k != "summary_orig"} for i in read_meta()]
+    return [{k: v for k, v in i.items() if k not in ("summary_orig", "summary_sig")} for i in read_meta()]
 
 
 # ---------- 녹음 이름·목록·휴지통 ----------
 # 사용자 목록 data/lists.json: [{id, name, created_at}]. 녹음은 meta.list_id로 목록 하나에만 들어간다
 LISTS_FILE = DATA_DIR / "lists.json"
 TITLE_MAX = 80
+NOTE_MAX = 2000  # 사용자가 적는 회의 내용(참석자, 안건, 용어)
 
 
 def read_lists() -> list[dict]:
@@ -417,6 +453,28 @@ def set_title(rec_id: str, title: str = Form("")):
     """녹음 이름 (빈 이름이면 지워서 날짜로 보인다). 처리 중에도 바꿀 수 있다"""
     _must_meta(rec_id)
     return patch_meta(rec_id, title=_clean_name(title, TITLE_MAX) or None)
+
+
+class NoteEdit(BaseModel):
+    title: str | None = None  # None이면 그대로 둔다
+    note: str | None = None
+
+
+def note_fields(title: str | None, note: str | None) -> dict:
+    out = {}
+    if title is not None:
+        out["title"] = _clean_name(title, TITLE_MAX) or None
+    if note is not None:
+        out["note"] = note.replace("\r\n", "\n").replace("\x00", "").strip()[:NOTE_MAX] or None
+    return out
+
+
+@app.put("/api/recordings/{rec_id}/note")
+def set_note(rec_id: str, body: NoteEdit):
+    """제목(주제)과 간단한 내용. 녹음 중·처리 중에도 바꿀 수 있고, 다음에 텍스트나 요약을 만들 때 쓴다"""
+    _must_meta(rec_id)
+    entry = patch_meta(rec_id, **note_fields(body.title, body.note))
+    return {"id": rec_id, "title": entry.get("title"), "note": entry.get("note")}
 
 
 @app.post("/api/recordings/{rec_id}/list")
@@ -526,6 +584,11 @@ def get_recording(rec_id: str):
     entry["transcript"] = txt_path.read_text(encoding="utf-8") if txt_path.exists() else None
     entry["summary"] = summary_path.read_text(encoding="utf-8") if summary_path.exists() else None
     entry["summary_edited"] = bool(entry.pop("summary_orig", None))
+    sig = entry.pop("summary_sig", None)
+    # 요약을 만든 뒤 대화가 바뀌었나 (화면이 "요약을 다시 만들까요?"라고 알린다)
+    entry["summary_stale"] = bool(entry["summary"] and sig and entry.get("status") == "done" and sig != summary_sig(rec_id))
+    # 정밀 처리 전 실시간으로 나온 글
+    entry["draft"] = bool(entry["transcript"] and not (TRANSCRIPTS_DIR / f"{rec_id}.json").exists())
     # 이번 녹음에서 용어 고치기가 바꾼 곳 (원래 표기 → 용어집 표기). 결과 화면에 "고친 용어 N곳"으로 보여 준다
     json_path = TRANSCRIPTS_DIR / f"{rec_id}.json"
     if entry.get("status") == "done" and json_path.exists():
@@ -555,15 +618,17 @@ MAX_ATTEMPTS = 3
 
 
 def process_recording(rec_id: str, audio_path: Path, attempt: int = 1) -> None:
+    """녹음을 글로 만든다 (받아쓰기·화자 나누기·외국어 줄 번역). 요약은 사용자가 "요약 만들기"를 누를 때 한다"""
     entry = dict(get_meta(rec_id) or {"id": rec_id, "created_at": utc_now()})
     entry.update(status="transcribing", attempts=attempt)
-    for k in ("error", "lang_check", "lang_hint"):
+    for k in ("error", "lang_check", "lang_hint", "interrupted"):
         entry.pop(k, None)
     upsert_meta(entry)
     try:
         started = time.perf_counter()
         langs = entry.get("stt_langs") or ["ko"]  # 다시 처리에서 고른 언어. 재시도 때도 그대로
         result = call_worker(audio_path, language="multi" if len(langs) > 1 else "ko", diarize=True, initial_prompt=glossary(),
+                             context=hint_context(entry),
                              num_speakers=entry.get("num_speakers") or 0, job=rec_id,
                              **({"languages": ",".join(langs)} if len(langs) > 1 else {}))
         fix_terms(result)
@@ -574,44 +639,60 @@ def process_recording(rec_id: str, audio_path: Path, attempt: int = 1) -> None:
             anchors = name_anchors(entry, json.loads(old_json.read_text(encoding="utf-8")).get("lines") or [])
             names, dropped = remap_names(anchors, result.get("lines") or [])
             entry.update(speaker_names=names or None, names_dropped=dropped or None, speaker_anchors=anchors or None)
-        transcript = format_transcript(result, names)
+        keep_summary_sig(rec_id)  # 다시 처리: 앞서 만든 요약은 그대로 두고, 대화가 바뀌었다고만 알린다
 
-        (TRANSCRIPTS_DIR / f"{rec_id}.txt").write_text(transcript, encoding="utf-8")
+        (TRANSCRIPTS_DIR / f"{rec_id}.txt").write_text(format_transcript(result, names), encoding="utf-8")
         # 구간별 시간/단어/화자까지 담은 원본 결과. 나중에 다시 포맷하거나 검증할 때 쓴다.
         (TRANSCRIPTS_DIR / f"{rec_id}.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
 
         # voices: 찾아낸 목소리 묶음 수. 녹음 후 화자 수를 고르는 선택지(1~voices)로 쓴다
-        entry.update(status="summarizing", duration=result.get("duration"), speakers=result.get("speakers"),
+        entry.update(duration=result.get("duration"), speakers=result.get("speakers"),
                      voices=len(result.get("voices") or []),
-                     timing={**result.get("timing", {}), "total": round(time.perf_counter() - started, 3)})
-        upsert_meta(entry)
-
+                     timing={**result.get("timing", {}), "total": round(time.perf_counter() - started, 3)},
+                     processed_at=utc_now(), status="summarizing" if len(langs) > 1 else "done")
+        for k in ("glossary_update", "summary_error", "tr_failed"):  # 앞서 처리한 결과의 기록
+            entry.pop(k, None)
         if len(langs) > 1:
-            patch_meta(rec_id, translating=True)
-            wait_live_done(rec_id)
-            entry["tr_failed"] = translate_foreign(result) or None
-            (TRANSCRIPTS_DIR / f"{rec_id}.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
-            patch_meta(rec_id, translating=None, tr_failed=entry["tr_failed"])
-        write_summary(rec_id, summary_source(rec_id) if len(langs) > 1 else transcript)
-        entry = dict(get_meta(rec_id) or entry)  # write_summary가 남긴 summary_info·summary_error를 덮어쓰지 않게 다시 읽는다
-
-        entry["status"] = "done"
-        entry["processed_at"] = utc_now()
-        if len(langs) == 1:
+            entry["translating"] = True
+        else:
             entry["lang_check"] = "running"
         upsert_meta(entry)
     except Exception as e:
         process_failed(rec_id, audio_path, attempt, entry, e)
         return
-    if len(langs) == 1:
+    if len(langs) > 1:
+        translate_new_lines(rec_id)
+    else:
         check_language(rec_id, audio_path, entry["processed_at"])
-    # 다음 녹음부터 더 정확히 받아쓰도록 이번 전사본으로 용어집을 갱신한다 (실패해도 녹음 처리에는 영향 없음)
-    update_glossary(rec_id, transcript)
+
+
+def hint_context(entry: dict) -> str:
+    """받아쓰기 힌트로 줄 제목·내용. 문장보다 낱말 나열이 안전해서(Whisper가 힌트 문장을 이어 쓰려 한다) 줄바꿈과 문장 부호를
+    쉼표로 바꾼다. 길이는 워커가 토큰 수로 자른다"""
+    text = "\n".join(x for x in (entry.get("title"), entry.get("note")) if x)
+    parts = [" ".join(x.split()).strip(" -•*·#\"'") for x in re.split(r"[\n,;:。.!?]+(?=\s|$)|\n", text)]
+    return ", ".join(dict.fromkeys(x for x in parts if x))
+
+
+def fill_translation(rec_id: str) -> None:
+    """외국어 줄에 빠진 한국어 번역을 채운다 (부르는 쪽이 status를 summarizing으로 둔 동안)"""
+    path = TRANSCRIPTS_DIR / f"{rec_id}.json"
+    patch_meta(rec_id, translating=True)
+    failed = None
+    try:
+        result = json.loads(path.read_text(encoding="utf-8"))
+        wait_live_done(rec_id)
+        failed = translate_foreign(result)
+        path.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+    except Exception as e:
+        print(f"[voice-notes] {rec_id} 외국어 줄 번역 실패: {e}")
+        failed = untranslated(rec_id)
+    patch_meta(rec_id, translating=None, summary_wait=None, tr_failed=failed or None)
 
 
 def check_language(rec_id: str, audio_path: Path, processed_at: str) -> None:
     """한국어로만 받아쓴 녹음에 외국어가 이어서 들리는지 가볍게 확인해 lang_hint를 남긴다 (화면이 "다시 처리"를 제안한다).
-    결과와 요약을 이미 보여 준 뒤에 돌고, 실패해도 조용히 넘어간다"""
+    글을 이미 보여 준 뒤에 돌고, 실패해도 조용히 넘어간다"""
     hint = None
     try:
         wait_live_done()
@@ -661,17 +742,22 @@ def write_summary(rec_id: str, transcript: str) -> None:
     (요약이 안 돼도 받아쓰기 결과는 정상으로 끝나야 한다)"""
     if summary.backend() == "ollama":
         wait_live_done(rec_id)
+    now = get_meta(rec_id) or {}
+    user_title, sig = now.get("title") or "", summary_sig(rec_id)
     try:
-        res = summary.summarize(transcript) if transcript else None
+        res = summary.summarize(transcript, user_title, now.get("note") or "") if transcript else None
     except Exception as e:  # 연결 실패·시간 초과·빈 응답
         print(f"[voice-notes] {rec_id} 요약 실패: {e}")
-        upsert_meta({**(get_meta(rec_id) or {}), "summary_error": str(e)[:300], "summary_wait": None})
+        patch_meta(rec_id, summary_error=str(e)[:300], summary_wait=None)
         return
     fields = {"summary_error": None, "summary_wait": None}
     if res:
         fields["summary_orig"] = None  # 새 요약이 직접 고친 요약을 대신한다
         text, info = res
+        if user_title:  # 사용자가 적은 제목은 모델이 바꾸지 않는다
+            text = summary.with_title(text, user_title)
         text, title, brief = summary.split(text)
+        fields["summary_sig"] = sig
         (SUMMARIES_DIR / f"{rec_id}.txt").write_text(text, encoding="utf-8")
         fields.update(summary_info={**info, "label": summary.label(info), "at": utc_now("seconds")},
                       summary_title=title or None, brief=brief or None)
@@ -684,38 +770,35 @@ def write_summary(rec_id: str, transcript: str) -> None:
     patch_meta(rec_id, **fields)
 
 
-def resummarize(rec_id: str, transcript: str, translate: bool = False) -> None:
-    if translate:  # 화자 수를 바꿔 새로 생긴 외국어 줄에 번역을 붙인 뒤 요약한다
-        path = TRANSCRIPTS_DIR / f"{rec_id}.json"
-        result = json.loads(path.read_text(encoding="utf-8"))
-        patch_meta(rec_id, translating=True)
-        wait_live_done(rec_id)
-        failed = translate_foreign(result)
-        path.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
-        patch_meta(rec_id, translating=None, tr_failed=failed or None)
+def resummarize(rec_id: str) -> None:
+    """"요약 만들기": 빠진 번역을 채우고 요약한 뒤, 이 글로 아직 안 했으면 용어집도 갱신한다"""
+    try:
+        if untranslated(rec_id) and (get_meta(rec_id) or {}).get("mode") != "translate":
+            fill_translation(rec_id)
         transcript = summary_source(rec_id)
-    write_summary(rec_id, transcript)
-    entry = get_meta(rec_id)
-    if entry and entry.get("status") == "summarizing":
-        upsert_meta({**entry, "status": "done"})
+        write_summary(rec_id, transcript)
+    finally:
+        patch_meta(rec_id, status="done", summary_wait=None)
+    entry = get_meta(rec_id) or {}
+    # 다음 녹음부터 더 정확히 받아쓰도록 이 글로 용어집을 갱신한다 (실패해도 녹음에는 영향 없음). 요약만 다시 만들 때는
+    # 같은 용어를 또 세지 않게 건너뛴다. 번역 녹음은 전과 같이 하지 않는다
+    if entry.get("mode") != "translate" and (entry.get("glossary_update") or {}).get("status") in (None, "error"):
+        txt = TRANSCRIPTS_DIR / f"{rec_id}.txt"
+        update_glossary(rec_id, txt.read_text(encoding="utf-8") if txt.exists() else "")
 
 
 @app.post("/api/recordings/{rec_id}/summary")
 def remake_summary(rec_id: str, background_tasks: BackgroundTasks):
-    """요약 다시 만들기 (받아쓴 내용은 그대로)"""
-    entry = get_meta(rec_id)
-    if entry is None:
-        raise HTTPException(404, "not found")
-    if entry.get("status") != "done":
-        raise HTTPException(409, "처리가 끝난 녹음만 요약을 다시 만들 수 있어요")
+    """요약 만들기·다시 만들기 (받아쓴 내용은 그대로)"""
     if summary.backend() is None:
         raise HTTPException(409, "요약이 꺼져 있어요 (SUMMARY_BACKEND=off)")
-    transcript = summary_source(rec_id)
-    if not transcript.strip():
-        raise HTTPException(409, "받아쓴 내용이 없어 요약할 수 없어요")
-    upsert_meta({**entry, "status": "summarizing"})
-    # 여러 언어로 받아쓴 녹음에 번역이 빠진 줄이 있으면(실패·중단) 먼저 채운다
-    background_tasks.add_task(resummarize, rec_id, transcript, len(entry.get("stt_langs") or []) > 1)
+    with _meta_lock:  # 두 번 눌러도 한 번만
+        if _must_meta(rec_id).get("status") != "done":
+            raise HTTPException(409, "텍스트로 만든 녹음만 요약할 수 있어요")
+        if not summary_source(rec_id).strip():
+            raise HTTPException(409, "받아쓴 내용이 없어 요약할 수 없어요")
+        patch_meta(rec_id, status="summarizing")
+    background_tasks.add_task(resummarize, rec_id)
     return {"id": rec_id, "status": "summarizing"}
 
 
@@ -739,11 +822,13 @@ def find_audio_path(rec_id: str) -> Path | None:
 
 @app.post("/api/recordings")
 def create_recording(
-    background_tasks: BackgroundTasks,
     audio: UploadFile = File(...),
     num_speakers: int = Form(0),  # 0이면 자동 추정
     stt_langs: str = Form("ko"),  # 회의 언어: ko | ko,ja | ko,ja,en
+    title: str = Form(""),
+    note: str = Form(""),
 ):
+    """녹음을 저장만 한다. 글은 POST .../transcribe로 만든다"""
     picked = parse_stt_langs(stt_langs)
     rec_id = datetime.now().strftime("%Y%m%d_%H%M%S_") + uuid.uuid4().hex[:6]
     ext = ".webm"
@@ -758,15 +843,31 @@ def create_recording(
     entry = {
         "id": rec_id,
         "created_at": utc_now(),
-        "status": "transcribing",
+        "status": "recorded",
         "num_speakers": num_speakers or None,
         **({"stt_langs": picked} if picked else {}),
+        **{k: v for k, v in note_fields(title, note).items() if v},
     }
     upsert_meta(entry)
+    return {"id": rec_id, "status": "recorded"}
 
-    background_tasks.add_task(process_recording, rec_id, audio_path)
 
-    return {"id": rec_id, "status": "transcribing"}
+@app.post("/api/recordings/{rec_id}/transcribe")
+def make_transcript(rec_id: str, background_tasks: BackgroundTasks, langs: str = Form(""), num_speakers: int = Form(-1)):
+    """"텍스트로 만들기": 저장만 해 둔 녹음을 받아쓴다. langs·num_speakers를 비우면 녹음할 때 고른 것"""
+    with _meta_lock:  # 두 번 눌러도 한 번만
+        entry = _must_meta(rec_id)
+        if entry.get("status") != "recorded":
+            raise HTTPException(409, "이미 텍스트로 만들었거나 처리하는 중이에요")
+        audio_path = find_audio_path(rec_id)
+        if audio_path is None:
+            raise HTTPException(404, "원본 음성 파일을 찾을 수 없어요")
+        entry = {**entry, "status": "queued", "stt_langs": parse_stt_langs(langs) if langs else entry.get("stt_langs")}
+        if num_speakers >= 0:
+            entry["num_speakers"] = num_speakers or None
+        upsert_meta(entry)
+    background_tasks.add_task(reprocess_when_free, rec_id, audio_path)
+    return {"id": rec_id, "status": "queued"}
 
 
 # ---------- 녹음 파일 올리기 (조각 업로드) ----------
@@ -781,7 +882,8 @@ def _upload_dir(uid: str) -> Path:
 
 
 @app.post("/api/uploads")
-def start_upload(filename: str = Form(...), size: int = Form(...), num_speakers: int = Form(0), stt_langs: str = Form("ko")):
+def start_upload(filename: str = Form(...), size: int = Form(...), num_speakers: int = Form(0), stt_langs: str = Form("ko"),
+                 title: str = Form(""), note: str = Form("")):
     picked = parse_stt_langs(stt_langs)
     ext = Path(filename).suffix.lower()
     if ext not in UPLOAD_EXTS:
@@ -793,7 +895,8 @@ def start_upload(filename: str = Form(...), size: int = Form(...), num_speakers:
     d.mkdir()
     (d / "data").touch()
     (d / "info.json").write_text(json.dumps({"filename": Path(filename).name[:200], "size": size, "ext": ext,
-                                             "num_speakers": num_speakers, "stt_langs": picked}, ensure_ascii=False), encoding="utf-8")
+                                             "num_speakers": num_speakers, "stt_langs": picked,
+                                             **note_fields(title, note)}, ensure_ascii=False), encoding="utf-8")
     return {"upload_id": uid, "chunk_size": UPLOAD_CHUNK, "received": 0}
 
 
@@ -836,13 +939,13 @@ def finish_upload(uid: str, background_tasks: BackgroundTasks):
     shutil.rmtree(d, ignore_errors=True)
     upsert_meta({"id": rec_id, "created_at": utc_now(), "status": "converting", "source": "upload",
                  "filename": info["filename"], "file_size": info["size"], "num_speakers": info["num_speakers"] or None,
-                 **({"stt_langs": info["stt_langs"]} if info.get("stt_langs") else {})})
-    background_tasks.add_task(convert_and_process, rec_id, orig)
+                 **{k: info[k] for k in ("stt_langs", "title", "note") if info.get(k)}})
+    background_tasks.add_task(convert_upload, rec_id, orig)
     return {"id": rec_id, "status": "converting"}
 
 
-def convert_and_process(rec_id: str, orig: Path) -> None:
-    """워커가 원본에서 소리만 뽑아 16kHz wav로 바꾸고(컨테이너엔 ffmpeg가 없음), 녹음과 같은 정밀 처리를 탄다"""
+def convert_upload(rec_id: str, orig: Path) -> None:
+    """워커가 원본에서 소리만 뽑아 16kHz wav로 바꾼다 (컨테이너엔 ffmpeg가 없음). 글은 사용자가 버튼을 누르면 만든다"""
     wav = RECORDINGS_DIR / f"{rec_id}.wav"
     try:
         res = requests.post(f"{WORKER_URL}/convert", timeout=(5, 3600), data={
@@ -856,11 +959,9 @@ def convert_and_process(rec_id: str, orig: Path) -> None:
         except ValueError:
             why = res.text[:300]
     if res is None or not res.ok:
-        upsert_meta({**(get_meta(rec_id) or {"id": rec_id, "created_at": utc_now()}),
-                     "status": "error", "error": f"파일 변환 실패: {why}"})
+        patch_meta(rec_id, status="error", error=f"파일 변환 실패: {why}")
         return
-    upsert_meta({**get_meta(rec_id), "duration": res.json()["duration"]})
-    process_recording(rec_id, wav)
+    patch_meta(rec_id, status="recorded", duration=res.json()["duration"], error=None)
 
 
 @app.post("/api/recordings/partial")
@@ -885,7 +986,7 @@ def transcribe_partial(
 # ---------- 다시 처리 / 되돌리기 ----------
 # 끝난 녹음을 지금 용어집·거르기·VAD 건너뛰기로 처음부터 다시 받아쓴다. 덮어쓰기 전 결과를 직전 1개 보관한다.
 RESULT_FIELDS = ("speakers", "voices", "timing", "processed_at", "glossary_update", "summary_info", "summary_error", "speaker_names", "speaker_anchors",
-                 "brief", "summary_title", "stt_langs", "tr_failed", "summary_orig")
+                 "brief", "summary_title", "stt_langs", "tr_failed", "summary_orig", "summary_sig")
 
 
 def _result_files(rec_id: str, suffix: str = "") -> list[tuple[Path, Path]]:
@@ -925,7 +1026,8 @@ def reprocess_recording(rec_id: str, background_tasks: BackgroundTasks, langs: s
         prev.unlink(missing_ok=True)
         if cur.exists():
             shutil.copyfile(cur, prev)
-    entry = {**entry, "prev": {k: entry.get(k) for k in RESULT_FIELDS}, "status": "queued",
+    keep_summary_sig(rec_id)
+    entry = {**_must_meta(rec_id), "status": "queued", "prev": {k: entry.get(k) for k in RESULT_FIELDS},
              "stt_langs": picked}
     for k in ("error", "lang_check", "lang_hint"):
         entry.pop(k, None)
@@ -966,13 +1068,14 @@ def retry_recording(rec_id: str, background_tasks: BackgroundTasks):
         if orig is None:
             raise HTTPException(404, "원본 음성 파일을 찾을 수 없어요")
         upsert_meta({**entry, "status": "converting", "error": None})
-        background_tasks.add_task(convert_and_process, rec_id, orig)
+        background_tasks.add_task(convert_upload, rec_id, orig)
         return {"id": rec_id, "status": "converting"}
 
     if entry.get("mode") == "translate":
-        upsert_meta({**entry, "status": "summarizing", "error": None})
-        background_tasks.add_task(resummarize, rec_id, summary_source(rec_id))
-        return {"id": rec_id, "status": "summarizing"}
+        # 실시간 결과가 이미 최종본이다: 요약은 버튼으로 만든다. 결과가 없으면(녹음 중 서버가 재시작됨) 아래에서 받아쓴다
+        if (TRANSCRIPTS_DIR / f"{rec_id}.json").exists():
+            patch_meta(rec_id, status="done", error=None)
+            return {"id": rec_id, "status": "done"}
 
     upsert_meta({**entry, "status": "transcribing"})
     background_tasks.add_task(process_recording, rec_id, audio_path)
@@ -1008,17 +1111,22 @@ def set_speakers(rec_id: str, background_tasks: BackgroundTasks, num_speakers: i
     glossary_fix.carry_edits(old, result)  # 시각이 그대로인 줄은 직접 고친 글을 이어받는다
     transcript = format_transcript(result, names)
     left = translate_foreign(result, cache, local_only=True)  # 앞서 번역한 줄은 다시 쓰고, 새로 생긴 줄은 뒤에서 번역한다
+    keep_summary_sig(rec_id)
     (TRANSCRIPTS_DIR / f"{rec_id}.txt").write_text(transcript, encoding="utf-8")
     json_path.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
-    # 화자 번호가 바뀌었으니 요약도 다시 만든다 (요약을 끈 설정이면 그대로)
-    resum = summary.backend() is not None and bool(transcript)
+    # 요약은 그대로 두고 화면이 "대화가 바뀌었어요"라고 알린다. 새로 생긴 외국어 줄만 번역한다
     entry = {**entry, "speakers": result["speakers"], "num_speakers": num_speakers or None,
              "speaker_names": names or None, "names_dropped": dropped or None, "speaker_anchors": anchors or None,
-             "status": "summarizing" if resum else "done"}
+             **({"status": "summarizing", "translating": True} if left else {})}
     upsert_meta(entry)
-    if resum:
-        background_tasks.add_task(resummarize, rec_id, transcript if not cache else summary_source(rec_id), bool(left))
+    if left:
+        background_tasks.add_task(translate_new_lines, rec_id)
     return get_recording(rec_id)
+
+
+def translate_new_lines(rec_id: str) -> None:
+    fill_translation(rec_id)
+    patch_meta(rec_id, status="done")
 
 
 def _load_result(rec_id: str) -> tuple[dict, dict, Path]:
@@ -1050,6 +1158,7 @@ def set_speaker_name(rec_id: str, speaker: int = Form(...), name: str = Form("")
     if name:
         names[str(speaker)] = name
     anchors = refresh_anchors(names, anchors, lines)
+    keep_summary_sig(rec_id)
     (TRANSCRIPTS_DIR / f"{rec_id}.txt").write_text(format_transcript(result, names), encoding="utf-8")
     upsert_meta({**entry, "speaker_names": names or None, "speaker_anchors": anchors or None,
                  "names_dropped": [n for n in anchors if n not in names.values()] or None})
@@ -1071,6 +1180,7 @@ def set_line_speaker(rec_id: str, idx: int, speaker: int = Form(...)):
     result["speakers"] = len({ln["speaker"] for ln in lines})
     names = {k: v for k, v in (entry.get("speaker_names") or {}).items() if int(k) in {ln["speaker"] for ln in lines}}
     anchors = refresh_anchors(names, name_anchors(entry, lines), lines)  # 옮긴 줄이 이름의 기준 구간에도 반영된다
+    keep_summary_sig(rec_id)
     json_path.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
     (TRANSCRIPTS_DIR / f"{rec_id}.txt").write_text(format_transcript(result, names), encoding="utf-8")
     upsert_meta({**entry, "speakers": result["speakers"], "speaker_names": names or None, "speaker_anchors": anchors or None})
@@ -1088,6 +1198,7 @@ def fix_term(rec_id: str, line: int = Form(...), src: str = Form(...), dst: str 
         raise HTTPException(404, "그런 줄이 없어요")
     if not glossary_fix.relabel(result, line, src, dst, action):
         raise HTTPException(409, "이미 바뀌었거나 없는 바꾸기예요. 화면을 새로 고쳐 주세요")
+    keep_summary_sig(rec_id)
     json_path.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
     names = entry.get("speaker_names") or {}
     (TRANSCRIPTS_DIR / f"{rec_id}.txt").write_text(format_transcript(result, names), encoding="utf-8")
@@ -1121,6 +1232,7 @@ class SummaryEdit(BaseModel):
 
 def _save_result(rec_id: str, entry: dict, result: dict, json_path: Path) -> None:
     """고친 결과를 .json과 .txt에 함께 쓴다"""
+    keep_summary_sig(rec_id)
     json_path.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
     (TRANSCRIPTS_DIR / f"{rec_id}.txt").write_text(format_transcript(result, entry.get("speaker_names") or {}), encoding="utf-8")
 
@@ -1293,6 +1405,8 @@ def export_recording(rec_id: str, fmt: str = "md", tz: int = 0):
         media = "text/plain; charset=utf-8"
     else:
         summ = (data.get("summary") or "요약이 없어요.").strip()
+        if data.get("title") and data.get("summary"):
+            summ = summary.with_title(summ, data["title"])
         summ = "\n".join("#" + l if l.startswith("#") else l for l in summ.splitlines())  # 요약의 ## → ###
         if data.get("brief") and data.get("summary"):
             summ = f"{data['brief']}\n\n{summ}"
@@ -1332,14 +1446,6 @@ def summary_input(result: dict, names: dict | None = None) -> str:
             text = f"{text} (한국어: {ln['tr']})"
         out.append(f"[{speaker_label(ln['speaker'], names)}] {text}" if multi or names else text)
     return "\n".join(out)
-
-
-def finish_translate_recording(rec_id: str, transcript: str) -> None:
-    """번역 녹음 마무리: 실시간 결과(원문·번역)를 그대로 최종 결과로 두고 요약만 한다 (한국어 정밀 처리를 하면 영어 줄이 망가진다)"""
-    try:
-        write_summary(rec_id, transcript)
-    finally:
-        upsert_meta({**(get_meta(rec_id) or {"id": rec_id}), "status": "done", "processed_at": utc_now()})
 
 
 # ---------- 실시간 스트리밍 ----------
@@ -1434,7 +1540,7 @@ async def finalize_stream(sess: StreamSession) -> None:
         (TRANSCRIPTS_DIR / f"{sess.id}.live.txt").write_text(live_text, encoding="utf-8")
         (TRANSCRIPTS_DIR / f"{sess.id}.live.json").write_text(
             json.dumps({"lines": sess.lines, "stats": sess.stats}, ensure_ascii=False, indent=1), encoding="utf-8")
-        # 정밀 처리가 끝날 때까지는 실시간 결과를 전사본으로 보여준다 (끝나면 덮어씀)
+        # 텍스트로 만들 때까지는 실시간 결과를 임시 글로 보여준다 (정밀 처리가 끝나면 덮어씀)
         (TRANSCRIPTS_DIR / f"{sess.id}.txt").write_text(live_text, encoding="utf-8")
 
     if sess.langs:
@@ -1442,7 +1548,7 @@ async def finalize_stream(sess: StreamSession) -> None:
         return
 
     entry = dict(get_meta(sess.id) or {"id": sess.id, "created_at": utc_now()})
-    entry.update(status="transcribing", duration=round(sess.now, 3))
+    entry.update(status="recorded", duration=round(sess.now, 3))
     sess._close_zero()
     # 화면 꺼짐 등으로 녹음이 멈춘 구간: 결과 화면에 알려 준다
     entry.update(muted=sess.muted or None, gaps=sess.gaps or None)
@@ -1451,12 +1557,7 @@ async def finalize_stream(sess: StreamSession) -> None:
                              "recluster_sec": round(sess.stats["recluster_sec"], 2),
                              "recluster_max_sec": round(sess.stats["recluster_max_sec"], 3),
                              "speakers": len({ln["speaker"] for ln in sess.lines})})
-    if not getattr(sess, "post", True):
-        entry.update(status="error", error="시험 녹음: 정밀 처리를 하지 않았어요 (post=0)")
-        upsert_meta(entry)
-        return
     upsert_meta(entry)
-    asyncio.get_running_loop().run_in_executor(None, process_recording, sess.id, wav)
 
 
 async def finalize_translate(sess: StreamSession) -> None:
@@ -1479,13 +1580,13 @@ async def finalize_translate(sess: StreamSession) -> None:
         {"langs": sess.langs, "lines": lines, "utterances": utts, "stats": stats}, ensure_ascii=False, indent=1), encoding="utf-8")
     sess._close_zero()
     entry = dict(get_meta(sess.id) or {"id": sess.id, "created_at": utc_now()})
-    entry.update(status="summarizing", duration=round(sess.now, 3), speakers=speakers,
+    # 실시간 결과(원문·번역)가 그대로 최종 결과다 (한국어 정밀 처리를 하면 영어 줄이 망가진다). 요약은 버튼으로 만든다
+    entry.update(status="done", processed_at=utc_now(), duration=round(sess.now, 3), speakers=speakers,
                  muted=sess.muted or None, gaps=sess.gaps or None, translation=stats,
                  live_stats={**sess.stats, "stt_sec": round(sess.stats["stt_sec"], 2),
                              "recluster_sec": round(sess.stats["recluster_sec"], 2),
                              "recluster_max_sec": round(sess.stats["recluster_max_sec"], 3), "speakers": speakers})
     upsert_meta(entry)
-    asyncio.get_running_loop().run_in_executor(None, finish_translate_recording, sess.id, summary_input(result))
 
 
 async def expire_if_abandoned(sess: StreamSession, seq: int) -> None:
@@ -1534,7 +1635,7 @@ async def ticker(sess: StreamSession) -> None:
 @app.websocket("/ws/stream")
 async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_sim: float = 0.0, mode: str = "",
                     reload: int = 0, langs: str = "ko,en", engine: str = "", glossary_on: int = 0, refine: int = -1,
-                    post: int = 1, light: int = 0, stt_langs: str = "ko"):
+                    light: int = 0, stt_langs: str = "ko"):
     await ws.accept()
     sess = SESSIONS.get(resume) if resume else None
     if resume and sess is None:
@@ -1568,8 +1669,6 @@ async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_
                              glossary=glossary(), terms=GLOSSARY.load()["terms"], record_only=record_only,
                              translate=pair, engine=eng, tr_glossary=bool(glossary_on),
                              refine=None if refine < 0 else bool(refine))
-        # post=0: 시험용. 녹음을 멈춘 뒤 정밀 처리·요약을 하지 않는다 (실시간 결과만 재고 바로 지울 때 whisper·gemma가 안 돌게)
-        sess.post = bool(post)
         sess.set_light(light)  # 가볍게 (번역 속도 우선): 한·일(+영어)만, 녹음 중에도 {"type": "light"}로 바꾼다
         SESSIONS[rec_id] = sess
         upsert_meta({"id": rec_id, "created_at": utc_now(), "status": "recording",

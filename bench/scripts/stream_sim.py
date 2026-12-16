@@ -15,7 +15,7 @@
 
 사용법: python stream_sim.py <wav> <정답 json> [속도배수=1.0] [--disconnect 초] [--speakers 녹음전인원] [--translate ko,en]
                              [--engine apple|whisper] [--no-post] [--out 결과.json]
-- --no-post: 멈춘 뒤 정밀 처리·요약을 하지 않는다 (서버 post=0). 실시간 결과만 재고 정밀 결과는 비운다
+- --no-post: 멈춘 뒤 "텍스트로 만들기"를 하지 않는다. 실시간 결과만 재고 정밀 결과는 비운다
 - --light: 번역 녹음 '가볍게(번역 속도 우선)'를 켜고 시작한다 (서버 light=1)
 """
 import asyncio
@@ -200,7 +200,7 @@ async def main():
     url = f"ws://{WEB}/ws/stream"
     q = "&".join(x for x in (f"spk_sim={spk_sim}" if spk_sim else "", f"num_speakers={speakers}" if speakers else "",
                              f"mode=translate&langs={translate}" if translate else "",
-                             f"engine={engine}" if engine else "", "post=0" if no_post else "", "light=1" if light else "") if x)
+                             f"engine={engine}" if engine else "", "light=1" if light else "") if x)
     ws = await websockets.connect(url + (f"?{q}" if q else ""), max_size=None)
     rx = asyncio.create_task(receiver(ws))
     t0 = time.perf_counter()
@@ -231,7 +231,9 @@ async def main():
 
     while True:
         meta = json.loads(urllib.request.urlopen(f"http://{WEB}/api/recordings/{rec_id}").read())
-        if meta["status"] in ("done", "error"):
+        if meta["status"] == "recorded" and not no_post:  # 녹음은 저장만 된다: "텍스트로 만들기"
+            urllib.request.urlopen(urllib.request.Request(f"http://{WEB}/api/recordings/{rec_id}/transcribe", method="POST"))
+        if meta["status"] in ("done", "error") or (no_post and meta["status"] == "recorded"):
             break
         await asyncio.sleep(0.3)
     done_sec = time.perf_counter() - stop_at

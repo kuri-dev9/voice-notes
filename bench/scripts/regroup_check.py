@@ -55,6 +55,8 @@ with wav.open("rb") as f:
                            data={"num_speakers": pre}).json()["id"]
 t0 = time.time()
 while (d := requests.get(f"{WEB}/api/recordings/{rec_id}").json())["status"] not in ("done", "error"):
+    if d["status"] == "recorded":  # 녹음은 저장만 된다: "텍스트로 만들기"
+        requests.post(f"{WEB}/api/recordings/{rec_id}/transcribe")
     time.sleep(1)
 print(json.dumps({"step": f"정밀 처리 (녹음 전 {pre or '자동'})", "status": d["status"], "sec": round(time.time() - t0, 1),
                   "speakers": d.get("speakers"), "num_speakers": d.get("num_speakers"), "voices": d.get("voices"),
