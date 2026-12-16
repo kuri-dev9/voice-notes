@@ -422,12 +422,30 @@ modeSelects.forEach(sel => {
 drawSetNow();
 // 새 녹음의 "녹음 설정"과 녹음 중 화면의 실시간 받아쓰기 엔진 표시: Apple(한국어, 이 Mac 안에서, GPU 안 씀) | Whisper(까닭).
 // 녹음 중에 Apple이 실패해 Whisper로 바뀌면 update 메시지로 바뀐 엔진과 까닭이 온다. 저전력(녹음만)이면 숨긴다
+// 받아쓰기 프로그램(추론 워커)이 꺼져 있으면 새 녹음 화면과 [텍스트로 만들기] 자리에 알린다 (.worker-off 칸을 모두 채운다)
+let workerOff = false, workerTimer = null;
+const workerOffHtml = (what = "녹음은 저장돼요.") => `<b>받아쓰기 프로그램이 꺼져 있어요.</b> ${what}<br>켜려면 터미널의 voice-notes 폴더에서 <code>./vn.sh worker start</code>`;
+function drawWorkerOff() {
+  document.querySelectorAll(".worker-off").forEach(el => { el.hidden = !workerOff; el.innerHTML = workerOff ? workerOffHtml(el.dataset.what) : ""; });
+  document.querySelectorAll(".make-text").forEach(b => { b.disabled = workerOff; });
+  drawNotesEngine();
+}
+async function checkWorker() {
+  clearTimeout(workerTimer);
+  try {
+    const was = workerOff;
+    workerOff = !(await (await fetch("/health")).json()).worker.ok;
+    if (was && !workerOff) refreshNotesEngine();
+  } catch (e) { /* 서버에 닿지 않으면 앞서 안 것을 그대로 */ }
+  drawWorkerOff();
+  if (workerOff) workerTimer = setTimeout(checkWorker, 15000);  // 켜면 알림이 저절로 사라지게
+}
 const notesEngineEls = document.querySelectorAll(".notes-engine");
 let notesEngine = null;
 function drawNotesEngine() {
   const e = notesEngine;
   notesEngineEls.forEach(el => {
-    el.hidden = !e || recMode() === "record";
+    el.hidden = !e || workerOff || recMode() === "record";
     el.textContent = !e ? "" : e.engine === "apple" ? "받아쓰기: Apple (이 Mac 안에서)"
       : `받아쓰기: Whisper${e.note ? ` (${e.note})` : ""}`;
     el.title = e && e.engine === "apple" ? "녹음 중에는 Apple 받아쓰기(한국어)로 가볍게 보여 주고, '텍스트로 만들기'를 누르면 더 정확하게 다시 받아써요" : "";
@@ -441,6 +459,8 @@ async function refreshNotesEngine() {
   drawNotesEngine();
 }
 refreshNotesEngine();
+checkWorker();
+document.addEventListener("visibilitychange", () => { if (!document.hidden) checkWorker(); });
 // 서버 시각(UTC, 예전 기록은 시간대 없이 저장됨)을 이 기기의 현지 시각 "MM-DD HH:mm"으로 보여 준다
 function localStamp(iso) {
   if (!iso) return "";
@@ -2038,6 +2058,8 @@ function drawStep(data, opened) {
     const now = () => { stepBar.querySelector(".mt-now").textContent = `${sels[0].selectedOptions[0].text}, 화자 수 ${sels[1].selectedOptions[0].text}`; };
     sels.forEach(x => x.addEventListener("change", now));
     now();
+    stepBar.insertAdjacentHTML("beforeend", `<div class="worker-off" hidden></div>`);
+    drawWorkerOff();
     stepBar.querySelector(".make-text").addEventListener("click", e => makeText(data.id, e.target));
   } else if (st === "error") {
     stepBar.innerHTML = `<div class="nx"><span class="error-text">처리하지 못했어요: ${escapeHtml(data.error || "알 수 없는 오류")}</span></div><button class="btn btn-primary retry-go">다시 시도</button>`;
@@ -2545,6 +2567,7 @@ function showTab(name) {
   page = name;
   closeTmp();
   toastEl.hidden = true;
+  if (name === "new") checkWorker();
   document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.dataset.tab === name));
   document.querySelectorAll(".page").forEach(p => p.hidden = p.dataset.panel !== name);
   sidebarEl.classList.toggle("on-new", name === "new");

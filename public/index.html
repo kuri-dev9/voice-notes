@@ -112,6 +112,8 @@
   .set-body code { background: var(--sidebar); border-radius: 6px; padding: 1px 6px; font-size: 0.92em; }
   .set-state { font-size: max(12px, 0.8125rem); font-weight: 600; color: var(--muted); background: var(--sidebar); border-radius: 99px; padding: 2px 10px; }
   .set-state.on { color: #14653a; background: #e3f5ea; }
+  .worker-off { flex: 1 1 100%; margin: 8px 0; background: #fff4e5; border-radius: var(--r); padding: 10px 14px; font-size: max(13px, 0.9rem); }
+  .worker-off code { background: #fff; border-radius: 6px; padding: 1px 6px; }
   .set-note { margin: 0; background: #fff4e5; border-radius: var(--r); padding: 10px 14px; }
   .set-btns { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .set-btns .sub { flex: 1 1 200px; }
@@ -694,6 +696,7 @@
         <textarea class="nf-note" maxlength="2000" placeholder="참석자, 안건, 나올 용어를 적어 두면 더 정확해요 (안 적어도 돼요)" aria-label="녹음할 회의 메모"></textarea>
         <span class="note-state"></span>
       </div>
+      <div class="worker-off" data-what="녹음은 저장돼요. 말하는 동안 글은 안 나오고, 텍스트는 켠 뒤에 만들 수 있어요." hidden></div>
       <button class="btn btn-primary rec-btn rec-big">● 녹음 시작</button>
       <div class="status-text status-el center" role="status"></div>
       <div class="center"><button class="btn btn-text upload-btn" title="휴대폰 녹음(m4a·3gp·amr), 음원(mp3·wav·flac·ogg), 동영상(mp4·mov·mkv·webm)을 올려요. 창에 끌어다 놓아도 돼요">녹음 파일 올리기</button></div>
@@ -806,12 +809,12 @@
 <button class="toast" hidden></button>
 
 <!-- v는 화면을 크게 바꿨을 때 올린다 (브라우저에 남은 옛 JS가 새 화면과 섞이지 않게) -->
-<script src="speakers.js?v=20261218a"></script>
-<script src="calendar.js?v=20261218a"></script>
-<script src="app.js?v=20261218a"></script>
-<script src="summary.js?v=20261218a"></script>
-<script src="sumedit.js?v=20261218a"></script>
-<script src="share.js?v=20261218a"></script>
-<script src="settings.js?v=20261218a"></script>
+<script src="speakers.js?v=20261218b"></script>
+<script src="calendar.js?v=20261218b"></script>
+<script src="app.js?v=20261218b"></script>
+<script src="summary.js?v=20261218b"></script>
+<script src="sumedit.js?v=20261218b"></script>
+<script src="share.js?v=20261218b"></script>
+<script src="settings.js?v=20261218b"></script>
 </body>
 </html>

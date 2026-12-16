@@ -69,15 +69,16 @@ function drawView() {
 }
 
 // ---------- AI 연결 ----------
+const offNote = what => (workerOff ? `<p class="set-note">${workerOffHtml(what)}</p>` : "");
 const state = (on, t) => `<span class="set-state${on ? " on" : ""}">${t}</span>`;
 async function drawAi(fresh) {
-  const [ai, ol, pull, now] = await Promise.all([safeFetchJson(`${SET}/ai${fresh ? "?fresh=true" : ""}`, undefined, 0), safeFetchJson(SET + "/ollama", undefined, 0), safeFetchJson(SET + "/ollama/pull", undefined, 0), safeFetchJson(SET, undefined, 0)]);
+  const [ai, ol, pull, now] = await Promise.all([safeFetchJson(`${SET}/ai${fresh ? "?fresh=true" : ""}`, undefined, 0), safeFetchJson(SET + "/ollama", undefined, 0), safeFetchJson(SET + "/ollama/pull", undefined, 0), safeFetchJson(SET, undefined, 0), checkWorker()]);
   takeSettings(now);
   if (setTab !== "ai" || page !== "settings") return;
   const cli = name => {
     const s = ai.cli && ai.cli[name], label = name === "claude" ? "Claude" : "Codex", on = now.connected.includes(name), using = engineNow && engineNow.backend === name;
     const head = t => `<h2>${label} ${t}</h2><p class="sub">이 맥에 깔린 ${name} 프로그램과 거기에 된 로그인을 그대로 써요. 요약에만 쓰고, 고르기 전에는 아무것도 보내지 않아요.</p>`;
-    if (!s) return `<div class="set-card">${head(state(false, "확인 못 함"))}<p class="error-text">${escapeHtml(ai.why || "")}</p></div>`;
+    if (!s) return `<div class="set-card">${head(state(false, "확인 못 함"))}<p>${workerOff ? "받아쓰기 프로그램을 켜야 연결할 수 있어요." : escapeHtml(ai.why || "")}</p></div>`;
     const why = !s.installed ? `이 맥에 ${name} 프로그램이 없어요.` : !s.logged_in ? `로그인이 안 돼 있어요. 터미널에서 <code>${escapeHtml(s.login_cmd)}</code> 를 실행한 뒤 '다시 확인'을 눌러 주세요.` : "";
     return `<div class="set-card" data-cli="${name}">${head(state(on && !why, on ? (why ? "연결됨 · 로그인 필요" : using ? "연결됨 · 요약에 쓰는 중" : "연결됨") : "연결 안 함"))}
       <p>${s.installed ? `설치됨 ${escapeHtml(s.version)} · ${s.logged_in ? `로그인됨${s.method ? ` (${escapeHtml(s.method)})` : ""}` : "로그인 안 됨"}` : "설치 안 됨"}</p>${why ? `<p>${why}</p>` : ""}
@@ -85,7 +86,7 @@ async function drawAi(fresh) {
         <button class="btn cli-check" title="'안녕' 한마디만 보내 답이 오는지 봐요"${why || !on ? " disabled" : ""}>연결 확인</button></div><p class="sub cli-out" role="status">${on && !using ? "요약에 쓰려면 '모델'에서 요약 모델을 바꿔 주세요." : ""}</p></div>`;
   };
   const t = ai.translate, cloud = [["Claude", "claude", t.claude_key, t.claude_model, "ANTHROPIC_API_KEY"], ["OpenAI", "openai", t.openai_key, t.openai_model, "OPENAI_API_KEY"]];
-  setBody.innerHTML = cli("claude") + cli("codex") + `
+  setBody.innerHTML = offNote("Claude·Codex는 이 프로그램을 거쳐 연결해요.") + cli("claude") + cli("codex") + `
     <div class="set-btns"><button class="btn ai-fresh">설치·로그인 다시 확인</button></div>
     <div class="set-card"><h2>Ollama ${state(ol.ok, ol.ok ? `연결됨 · 모델 ${ol.models.length}개` : "연결 안 됨")}</h2><p class="sub">내 컴퓨터에서 AI 모델을 돌리는 프로그램이에요. 요약, 번역, 용어집이 써요.</p>
       <form class="set-form ol-url"><label>주소 <input name="url" value="${attr(ol.url)}" autocomplete="off" spellcheck="false" inputmode="url"></label><button class="btn">저장하고 확인</button></form>
@@ -154,7 +155,7 @@ function drawPull(p) {
 
 // ---------- 모델 ----------
 async function drawModels() {
-  const [r, ol, now] = await Promise.all([safeFetchJson(SET + "/models", undefined, 0), safeFetchJson(SET + "/ollama", undefined, 0), safeFetchJson(SET, undefined, 0)]);
+  const [r, ol, now] = await Promise.all([safeFetchJson(SET + "/models", undefined, 0), safeFetchJson(SET + "/ollama", undefined, 0), safeFetchJson(SET, undefined, 0), checkWorker()]);
   const ai = now.connected.length ? await safeFetchJson(SET + "/ai", undefined, 0) : null;  // 고를 수 있는 모델 이름. 연결했을 때만 묻는다
   takeSettings(now);
   if (setTab !== "models" || page !== "settings") return;
@@ -179,8 +180,14 @@ async function drawModels() {
     ["요약", sumSel, !eng ? "-" : eng.company ? `인터넷 (${eng.company})` : here, "[요약 만들기]를 눌러 간략·상세 요약을 만들 때", "모델 칸에서 골라요. 다음 요약부터 써요. Claude·Codex는 'AI 연결'에서 연결하면 보여요."],
     ["용어집 채우기", escapeHtml(r.glossary_model || "꺼짐"), here, "요약을 처음 만든 뒤 회의 글에서 업무 용어를 고를 때", "요약에 고른 Ollama 모델을 같이 써요. 요약을 Claude·Codex로 해도 이 일은 Ollama가 해요."],
   ];
+  // 켜짐·꺼짐: 번역까지는 받아쓰기 프로그램이 켜져 있어야 하고, 번역·요약·용어집은 Ollama도 있어야 한다
+  rows.forEach((row, i) => {
+    const needOll = i > 5 ? !(i === 6 && eng && eng.company) : i === 5 && !cloud, needWorker = i < 6 || (i === 6 && eng && eng.backend in now.company);
+    const on = !(needWorker && workerOff) && !(needOll && !ol.ok);
+    row[2] += `<br>${state(on, on ? "켜짐" : "꺼짐")}`;
+  });
   const heads = ["하는 일", "지금 쓰는 모델", "도는 곳", "언제 쓰나", "바꾸는 방법"];
-  setBody.innerHTML = `${r.worker ? "" : `<p class="set-note">지금 추론 워커가 꺼져 있어요. 받아쓰기, 화자 구분, 번역, Claude·Codex가 되지 않아요. 터미널에서 <code>./vn.sh worker start</code> 로 켜 주세요.</p>`}
+  setBody.innerHTML = `${offNote("받아쓰기, 화자 구분, 번역, Claude·Codex가 되지 않아요. 녹음은 저장돼요.")}
     ${ol.ok ? "" : `<p class="set-note">${escapeHtml(ol.why)}</p>`}
     <table class="md"><thead><tr>${heads.map(h => `<th scope="col">${h}</th>`).join("")}</tr></thead><tbody>${rows.map(row => `<tr>${row.map((c, i) => i ? `<td data-h="${heads[i]}">${c}</td>` : `<th scope="row">${c}</th>`).join("")}</tr>`).join("")}</tbody></table>
     <div class="set-card"><h2>바꾸는 순서</h2><ol><li>'AI 연결'에서 Claude·Codex를 연결하거나 Ollama에 새 모델을 받아요.</li><li>위 표에서 '요약'이나 '번역 다듬기'의 모델을 골라요.</li><li>다음에 만드는 것부터 그 모델을 써요. 만들고 있던 요약과 번역은 처음 고른 모델로 끝나요.</li></ol>
