@@ -227,7 +227,12 @@ async function openSpeaker(chip, data, n) {
   openPop(chip, `<b>누구의 목소리인가요?</b> <span class="sub who-sec">${mine.length}줄</span>
     <div class="who-says"><div class="sub">대표 발언을 고르는 중...</div></div>
     <form class="who-form"><input maxlength="30" placeholder="이름" aria-label="화자 ${n}의 이름" autocomplete="off" enterkeyhint="done" value="${escapeHtml(name).replace(/"/g, "&quot;")}"><button class="btn btn-primary">저장</button></form>
-    <div class="who-tips"></div><div class="sub">${name ? "비우면 이름을 지워요. " : ""}두 화자가 같은 사람이면 같은 이름을 적어 합쳐요.</div>`);
+    <div class="who-tips"></div><div class="sub">${name ? "비우면 이름을 지워요. " : ""}두 화자가 같은 사람이면 같은 이름을 적어 합쳐요.</div>
+    <button class="btn btn-text danger who-remove"${mine.length === data.lines.length ? " disabled" : ""}>이 화자의 대화 모두 지우기</button>`);
+  popEl.querySelector(".who-remove").addEventListener("click", async () => {
+    if (!confirm(`${spkName(data, n)}의 대화 ${mine.length}개를 모두 지울까요?\n글만 없어지고 녹음 소리는 그대로예요. 지운 뒤에도 되돌릴 수 있어요.`)) return;
+    if (await removeLines(data, { speaker: n }, `${spkName(data, n)}의 대화 ${mine.length}개를 지웠어요.`)) closePop();
+  });
   const form = popEl.querySelector("form"), inp = form.querySelector("input"), tips = popEl.querySelector(".who-tips");
   const save = async v => { if (await saveName(data, n, v)) closePop(); };
   form.addEventListener("submit", e => { e.preventDefault(); save(inp.value); });
@@ -391,7 +396,22 @@ function lineMenu(btn, data, i) {
     { label: "두 줄로 나누기", run: () => openSplitter(data, i) },
     ...(i + 1 < data.lines.length ? [{ label: "아랫줄과 합치기", run: () => mergeNext(data, i) }] : []),
     { label: "글 고치기", run: () => openLineEditor(data, i) },
+    "-",
+    { label: "이 대화 지우기", danger: true, disabled: data.lines.length < 2, run: () => removeLines(data, { lines: [i] }, "대화를 지웠어요.") },
   ]);
+}
+
+// 대화 지우기: 글은 없어지고 시간은 앞 줄에 이어 붙는다. 소리는 그대로. 알림에서 바로 되돌릴 수 있다
+async function removeLines(data, body, done) {
+  const res = await lineJob(data, "/lines/remove", { ...body, rev: data.lines_rev });
+  if (!res) return false;
+  setStatus(done + (hasSummary(res) ? " 이미 만든 요약은 그대로예요." : ""));
+  const b = document.createElement("button");
+  b.className = "btn toast-undo";
+  b.textContent = "되돌리기";
+  b.addEventListener("click", () => { if (viewedId === res.id) undoChange(viewedData); });
+  toastEl.append(" ", b);
+  return true;
 }
 
 function undoChange(data) {

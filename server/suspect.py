@@ -140,6 +140,8 @@ def find(result: dict, terms: list[dict], speech: list | None = None) -> list[di
         elif not has_p and lp < SEG_LOGPROB and len(_letters(piece)) >= SEG_MIN_LETTERS and not all(_plain(w["word"]) for w in mine):
             add("low", "잘 못 알아들었어요", i, a, a + len(piece), s["start"], min(1.15, -lp / 2))
 
+    for x, y in result.get("removed") or []:  # 지운 대화의 말소리는 글자가 없는 것이 맞다
+        speech = [p for a, b in speech or [] for p in ((a, min(b, x)), (max(a, y), b)) if p[1] > p[0]]
     if speech:
         flat = [(i, k, w) for i, ws in enumerate(by_line) for k, w in enumerate(ws)]
         for (i, k, w), nxt in zip(flat, flat[1:] + [None]):

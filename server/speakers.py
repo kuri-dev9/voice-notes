@@ -303,6 +303,46 @@ def merge(result: dict, i: int) -> None:
     _retext(result)
 
 
+# ---------- 줄 지우기 ----------
+def remove(result: dict, idx: list[int]) -> list[list]:
+    """고른 줄의 글과 낱말을 뺀다. 그 시간은 남은 줄 가운데 바로 앞 줄에 (앞이 없으면 뒤 줄에) 이어 붙인다.
+    지운 구간은 result["removed"]에 남긴다 (화자 수를 다시 맞출 때와 "글자가 없는 곳"을 찾을 때 쓴다). 되돌릴 때 쓸 [[자리, 낱말], ...]을 돌려준다"""
+    gone, lines = set(idx), result["lines"]
+    if len(gone) >= len(lines):
+        raise ValueError("마지막 남은 대화까지 모두 지울 수는 없어요")
+    words = result.get("words") or []
+    drop = {id(w) for i, ws in enumerate(suspect._line_words(result)) if i in gone for w in ws}
+    back = [[k, w] for k, w in enumerate(words) if id(w) in drop]
+    if back:
+        result["words"] = [w for w in words if id(w) not in drop]
+    spans = [[lines[i]["start"], lines[i]["end"]] for i in sorted(gone)]
+    new = {old: k for k, old in enumerate(i for i in range(len(lines)) if i not in gone)}
+    result["lines"] = [ln for i, ln in enumerate(lines) if i not in gone]
+    result["removed"] = sorted((result.get("removed") or []) + spans)
+    for i, (a, b) in zip(sorted(gone), spans):
+        _absorb(result["lines"], sum(k < i for k in new) - 1, a, b)
+    result["glossary_fix"] = [f if f.get("line") is None else {**f, "line": new[f["line"]]}
+                              for f in result.get("glossary_fix") or [] if f.get("line") is None or f["line"] in new]
+    result["line_original"] = {str(new[int(k)]): v for k, v in (result.get("line_original") or {}).items() if int(k) in new}
+    _retext(result)
+    return back
+
+
+def _absorb(lines: list[dict], prev: int, a: float, b: float) -> None:
+    ln = lines[max(prev, 0)]
+    if prev >= 0:
+        ln["end"] = max(ln["end"], b)
+    else:
+        ln["start"] = min(ln["start"], a)
+
+
+def absorb_removed(result: dict) -> None:
+    """줄을 낱말로 다시 만든 뒤: 지운 구간의 시간을 다시 앞 줄에 이어 붙인다 (낱말은 이미 없어서 글은 되살아나지 않는다)"""
+    lines = result.get("lines") or []
+    for a, b in (result.get("removed") or []) if lines else []:
+        _absorb(lines, max((k for k, ln in enumerate(lines) if ln["start"] <= a), default=-1), a, b)
+
+
 # ---------- 화자 정리 칸 ----------
 def _chunks(ws: list[dict]) -> list[list[dict]]:
     """줄의 낱말을 쉼과 문장 끝에서 잘라 들어 보기 좋은 길이로 나눈다"""

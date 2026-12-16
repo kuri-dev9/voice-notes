@@ -695,6 +695,7 @@ def get_recording(rec_id: str):
                                **({"lang": ln.get("lang"), "tr": ln.get("tr")} if "tr" in ln else {})}
                               for ln in res.get("lines") or []]
             entry["lines_rev"] = speakers.rev(res.get("lines") or [])
+            entry["removed"] = len(res.get("removed") or [])  # 지운 대화 수
             entry["pins"] = sum(bool(ln.get("edited")) for ln in res.get("lines") or [])
         except ValueError:
             pass
@@ -1310,7 +1311,9 @@ def set_speakers(rec_id: str, background_tasks: BackgroundTasks, num_speakers: i
         old, old_lines = dict(result), result.get("lines") or []
         cache = {(ln.get("lang"), ln["text"]): ln["tr"] for ln in old_lines if ln.get("tr")}
         result.update(res.json())  # lines를 words로 다시 만들었으므로 용어 고치기도 다시 한다
+        speakers.absorb_removed(result)
         fields = speakers.carry(entry, old, result)
+        speakers.absorb_removed(result)  # carry가 낱말로 다시 나눈 줄도
         if dry:
             now = {(ln["start"], ln["end"]) for ln in result["lines"]}
             texts = [ln for ln in old_lines if ln.get("before_edit")]
@@ -1436,6 +1439,32 @@ def set_lines_speaker(rec_id: str, body: LineSpeakers):
     return get_recording(rec_id)
 
 
+class LineRemove(BaseModel):
+    lines: list[int] = []
+    speaker: int = 0      # 0보다 크면 이 화자의 줄을 모두
+    rev: str = ""
+
+
+@app.post("/api/recordings/{rec_id}/lines/remove")
+def remove_lines(rec_id: str, body: LineRemove):
+    """대화를 지운다: 글과 낱말이 빠지고 그 시간은 앞 줄에 이어 붙는다. 소리와 이미 만든 요약은 그대로다"""
+    with _edit_lock:
+        entry, result, json_path = _load_result(rec_id)
+        _check_rev(result, body.rev)
+        lines = result.get("lines") or []
+        idx = [i for i, ln in enumerate(lines) if ln["speaker"] == body.speaker] if body.speaker > 0 else sorted(set(body.lines))
+        if not idx or idx[0] < 0 or idx[-1] >= len(lines):
+            raise HTTPException(404, "그런 대화가 없어요")
+        try:
+            words = speakers.remove(result, idx)
+        except ValueError as e:
+            raise HTTPException(409, str(e)) from e
+        left = sum(ln.get("lang") not in (None, "ko") and not ln.get("tr") for ln in result["lines"])
+        _save_result(rec_id, result, json_path, "화자의 대화 지우기" if body.speaker > 0 else "대화 지우기", words,
+                     **_speaker_fields(entry, result, entry.get("speaker_names") or {}), tr_failed=left or None)
+    return get_recording(rec_id)
+
+
 def _assign(entry: dict, result: dict, idx: list[int], speaker: int, name: str) -> dict:
     """줄의 화자를 바꾸고 (0이면 name으로 새 화자) 이름표를 돌려준다"""
     names, name = dict(entry.get("speaker_names") or {}), _speaker_name(name)
@@ -1502,9 +1531,9 @@ def _save_lines(rec_id: str, entry: dict, result: dict, json_path: Path, label: 
 
 
 # ---------- 바로 전 상태로 ----------
-# 대화를 바꿀 때마다 바꾸기 전 줄과 화자 정보를 {id}.undo.json에 쌓는다 (최근 10개). 낱말·목소리 묶음은 바뀌지 않아 넣지 않는다
+# 대화를 바꿀 때마다 바꾸기 전 줄과 화자 정보를 {id}.undo.json에 쌓는다 (최근 10개). 목소리 묶음은 바뀌지 않아 넣지 않고, 낱말은 줄을 지울 때 뺀 것만 words에 넣는다
 UNDO_MAX = 10
-UNDO_RESULT = ("lines", "text", "speakers", "glossary_fix", "line_original")
+UNDO_RESULT = ("lines", "text", "speakers", "glossary_fix", "line_original", "removed")
 UNDO_META = ("speakers", "num_speakers", "speaker_names", "speaker_anchors", "names_dropped", "pins_lost")
 
 
@@ -1530,6 +1559,8 @@ def undo_change(rec_id: str):
         for k in UNDO_RESULT:
             result.pop(k, None)
         result.update(last["result"])
+        for k, w in last.get("words") or []:  # 지운 줄의 낱말을 제자리에
+            result["words"].insert(k, w)
         _write_result(rec_id, result, json_path, last["meta"].get("speaker_names") or {})
         path.write_text(json.dumps(stack, ensure_ascii=False), encoding="utf-8")
         patch_meta(rec_id, **{k: last["meta"].get(k) for k in UNDO_META}, undo=stack[-1]["label"] if stack else None,
@@ -1660,12 +1691,12 @@ def _write_result(rec_id: str, result: dict, json_path: Path, names: dict) -> No
     (TRANSCRIPTS_DIR / f"{rec_id}.txt").write_text(format_transcript(result, names), encoding="utf-8")
 
 
-def _save_result(rec_id: str, result: dict, json_path: Path, label: str, **meta) -> None:
-    """바꾼 대화와 meta 값을 저장한다. 바꾸기 전 상태는 되돌리기 기록에 쌓는다. label: 되돌리기에 보일 이름"""
+def _save_result(rec_id: str, result: dict, json_path: Path, label: str, words: list | None = None, **meta) -> None:
+    """바꾼 대화와 meta 값을 저장한다. 바꾸기 전 상태는 되돌리기 기록에 쌓는다. label: 되돌리기에 보일 이름. words: 뺀 낱말 [[자리, 낱말]]"""
     before, entry, path = json.loads(json_path.read_text(encoding="utf-8")), _must_meta(rec_id), _undo_path(rec_id)
     stack = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
     stack.append({"label": label, "result": {k: before[k] for k in UNDO_RESULT if k in before},
-                  "meta": {k: entry.get(k) for k in UNDO_META}})
+                  "meta": {k: entry.get(k) for k in UNDO_META}, **({"words": words} if words else {})})
     path.write_text(json.dumps(stack[-UNDO_MAX:], ensure_ascii=False), encoding="utf-8")
     _write_result(rec_id, result, json_path, (meta if "speaker_names" in meta else entry).get("speaker_names") or {})
     patch_meta(rec_id, **keep_numbers(entry, before), speakers=result.get("speakers"), undo=label, **meta)

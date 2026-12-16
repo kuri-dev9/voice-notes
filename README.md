@@ -153,6 +153,8 @@ PC와 폰 브라우저 양쪽에서 쓸 수 있도록 반응형으로 만들어�
   - **Ollama**: 주소, 깔린 모델과 크기, 새 모델 받기(크기·남은 용량·메모리를 본 뒤 [받기], 진행률과 취소). 주소를 이 Mac 밖으로 바꾸면 회의 글이 그 컴퓨터로 간다고 묻습니다.
     모델 지우기는 없습니다(터미널에서 `ollama rm`).
   - **모델**: 하는 일마다 쓰는 모델과 바꾸는 방법. 바꿀 수 있는 것은 요약과 번역 다듬기입니다. 클라우드 번역은 `.env`로만 켭니다.
+- **대화 지우기**: 줄의 이름을 누르면 나오는 메뉴의 "이 대화 지우기", 위의 화자 이름을 누르면 나오는 칸의 "이 화자의 대화 모두 지우기". 글과 낱말이 빠지고 그 시간은 바로 앞 줄(맨 앞이면 뒤 줄)에
+  이어 붙습니다. 소리는 그대로이고 [되돌리기]로 살립니다. 화자 수를 바꿔도 되살아나지 않지만(결과 json의 `removed`), 텍스트를 처음부터 다시 만들면 되살아납니다. 이미 만든 요약은 다시 만들어야 바뀝니다.
 - **중지**: 텍스트를 만들거나 요약하는 동안 [중지]로 멈춥니다(차례를 기다리는 것도). 녹음과 앞서 만든 글·요약은 그대로 남고, 새 결과는 다 만들어졌을 때만 바꿔 넣습니다.
   이어서 하기는 없고 다시 만들면 처음부터 합니다. 받아쓰기는 지금 조각까지 하고 빠져나오고(`worker/cancel.py`), Ollama는 이 앱이 보낸 요청의 연결을 끊어 멈춥니다.
 - **공유**: 회의 화면 위의 [공유]를 누르면 [요약 복사](간략)와 [상세 복사]가 나오고, 누르면 바로 복사됩니다(`public/share.js`). 제목·날짜·요약만 담고 대화·메모·음성은 넣지 않습니다.
@@ -409,6 +411,7 @@ voice-notes/
 | `POST /api/recordings/{id}/lines/speaker` | 여러 줄의 화자 바꾸기 (json: lines, speaker — 0이면 새 화자, name, rev) |
 | `POST /api/recordings/{id}/lines/{i}/speaker` | 줄 하나의 화자 바꾸기 (form: speaker, 0이면 새 화자) |
 | `POST /api/recordings/{id}/lines/{i}/split` | 줄 나누기 (json: at — 글자 자리, speaker·name — 뒷줄 화자, rev, `dry`면 나뉠 시각만) |
+| `POST /api/recordings/{id}/lines/remove` | 대화 지우기 (json: lines 또는 speaker, rev) |
 | `POST /api/recordings/{id}/lines/{i}/merge` | 아랫줄과 합치기 (json: rev) |
 | `POST /api/recordings/{id}/undo` | 대화에서 마지막으로 바꾼 것 하나 되돌리기 (최근 10개) |
 | `DELETE /api/recordings/{id}/audio` | 소리만 지우기 (되살릴 수 없음, localhost에서만). `dry=true`면 지우지 않고 크기만 |

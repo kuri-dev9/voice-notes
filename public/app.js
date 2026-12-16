@@ -2136,7 +2136,7 @@ function drawStep(data, opened) {
   } else if (st === "done" && data.transcript && !hasSummary(data)) {
     stepBar.innerHTML = `<div class="nx">화자 이름을 확인한 뒤 요약을 만드세요. ${by}</div><button class="btn btn-primary make-sum">요약 만들기</button>`;
   } else if (st === "done" && data.summary_stale) {
-    stepBar.innerHTML = `<div class="nx">대화가 바뀌었어요. <span class="step-sub">지금 요약은 바뀌기 전 대화로 만든 거예요.</span> ${by}</div><button class="btn btn-primary make-sum">요약 다시 만들기</button>`;
+    stepBar.innerHTML = `<div class="nx">${data.removed ? "지운 내용이 요약에 남아 있을 수 있어요. 다시 만들까요?" : `대화가 바뀌었어요. <span class="step-sub">지금 요약은 바뀌기 전 대화로 만든 거예요.</span>`} ${by}</div><button class="btn btn-primary make-sum">요약 다시 만들기</button>`;
   } else stepBar.hidden = true;
   const mb = stepBar.querySelector(".make-sum");
   if (mb) mb.addEventListener("click", () => askSummary(data));
@@ -2207,6 +2207,7 @@ function toggleReprocPanel(data, preset) {
     <label>말한 언어 <select class="reproc-langs">${STT_LANG_OPTS.map(([v, t]) => `<option value="${v}"${v === cur ? " selected" : ""}>${t}</option>`).join("")}</select></label>
     <div class="reproc-lang-note"></div>
     ${edited ? `<div class="reproc-warn">직접 고친 줄 ${edited}개의 고친 내용이 사라져요.</div>` : ""}
+    ${data.removed ? `<div class="reproc-warn">지운 대화 ${data.removed}개가 되살아나요.</div>` : ""}
     ${pins || named ? `<div class="reproc-hint">${[named && `이름 ${named}개`, pins && `직접 정한 화자 ${pins}줄`].filter(Boolean).join("와 ")}은 시각을 맞춰 새 글에 다시 붙여요. 맞는 자리가 없는 곳은 끝난 뒤 몇 곳인지 알려 줘요.</div>` : ""}
     <div class="reproc-hint">지금 용어집과 위에 적은 제목·메모로 다시 해요. ${hasSummary(data) ? "요약은 그대로 두고, 끝나면 다시 만들지 물어봐요. " : ""} 지금 결과는 하나 보관해서 되돌릴 수 있어요.</div>
     <div class="reproc-row"><button class="btn btn-primary reproc-go">다시 만들기 시작</button><button class="btn reproc-cancel">취소</button></div></div>`);
