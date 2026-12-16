@@ -182,7 +182,7 @@ function ollamaOpts(ol, cur) {
 // 받아쓰기: Apple이 먼저면 안 될 때 Whisper로 넘어가고, Whisper를 먼저 쓰면 Whisper만 쓴다 (server/app.py stt_status)
 const STT_JOBS = {
   notes: { title: "녹음 중 받아쓰기", text: "녹음하는 동안 화면에 글을 보여 줘요." },
-  translate: { title: "실시간 번역의 받아쓰기", text: "실시간 번역에서 말을 글로 바꿔요. 애플이 잘 못 알아들은 말은 Whisper로 한 번 더 확인해요.", only: "실시간 번역에서 말을 글로 바꿔요." },
+  translate: { title: "실시간 번역의 받아쓰기", text: "실시간 번역에서 말을 글로 바꿔요. 애플을 먼저 써도 말이 끝나면 Whisper로 한 번 더 확인해요(한·영은 거의 모든 말, 일본어가 있으면 애플이 알아듣기 어려워한 말만).", only: "실시간 번역에서 말을 글로 바꿔요." },
 };
 const APPLE_STT = "Apple 받아쓰기", DRAFT_NAMES = { nllb600m: "NLLB 600M", m2m418m: "M2M 418M" }, HERE = "이 맥 안에서만";
 const whisperName = r => (!r.whisper || /whisper-large-v3-turbo$/.test(r.whisper) ? "Whisper large-v3-turbo" : r.whisper.split("/").pop());
