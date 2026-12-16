@@ -5,6 +5,7 @@ import re
 import shutil
 import threading
 from datetime import datetime, timezone
+from typing import Literal
 
 import requests
 from fastapi import APIRouter, HTTPException, Request
@@ -32,6 +33,8 @@ class Change(BaseModel):
     agree: list[str] = []     # "회의 글이 전송돼요"에 답한 것 (순위에 새로 넣거나 1순위로 올린 방식)
     summary_backend: str | None = None       # 순위가 생기기 전 화면이 보낸다
     translate_model: str | None = None
+    notes_stt: Literal["apple", "whisper"] | None = None      # 녹음 중 받아쓰기에서 먼저 쓸 것
+    translate_stt: Literal["apple", "whisper"] | None = None  # 실시간 번역의 받아쓰기에서 먼저 쓸 것
     ollama_url: str | None = None
     worker_auto: bool | None = None  # 받아쓰기 프로그램을 쓸 때만 켜기
     ok: bool = False          # 주소를 이 맥 밖으로 바꿀 때 알림에 답했는지
@@ -183,6 +186,7 @@ def make_router(only_this_mac, data_dir, stt_status, why_busy) -> APIRouter:
             raise HTTPException(409, "화면이 예전 버전이에요. 새로고침한 뒤 'AI 연결'에서 골라 주세요")
         if body.summary_order is not None:
             settings.save_order(check_order([{"backend": x.backend, "model": x.model} for x in body.summary_order], body.agree))
+        new |= {k: v for k in ("notes_stt", "translate_stt") if (v := getattr(body, k))}
         if body.worker_auto is not None:
             new["worker_auto"] = None if body.worker_auto else False  # 기본은 켜짐
         if new:
@@ -377,7 +381,8 @@ def make_router(only_this_mac, data_dir, stt_status, why_busy) -> APIRouter:
         guard(request)
         health = power.info("health", "/health", 2)  # 꺼져 있으면 지난번 값 (모델 이름만 쓴다)
         order = [e.public() for e in settings.engines()]
-        return {"live": stt_status(["ko"], notes=True),
+        return {"stt": {"notes": [stt_status(["ko"], notes=True)],
+                        "translate": [{"langs": f"한국어·{n}", **stt_status(["ko", x])} for x, n in (("en", "영어"), ("ja", "일본어"))]},
                 "whisper": (health or {}).get("model"), "speaker": (health or {}).get("diarization"),
                 "draft": (health or {}).get("draft_mt") or {"name": "apple", "note": None},
                 "translate": tr.BACKEND, "translate_model": settings.translate_model(), "summary": order,

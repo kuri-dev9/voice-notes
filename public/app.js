@@ -1000,6 +1000,8 @@ function abortStream() {
 }
 // 녹음이 끝난 뒤: 저장된 회의를 보여 준다. 번역 화면은 번역 글을 더 볼 수 있게 그대로 두고 여는 단추만 붙인다
 function afterStop(id, translated) {
+  refreshNotesEngine();  // 다음 녹음에 쓸 받아쓰기 (방금 녹음에서 바뀌었거나, 녹음하는 동안 설정을 바꿨을 수 있다)
+  refreshSttStatus();
   if (!id) { if (page === "notes") showTab("new"); return; }
   pollRecording(id);
   if (!translated) { if (page === "new") showTab("notes"); return; }

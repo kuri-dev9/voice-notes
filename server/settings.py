@@ -4,6 +4,7 @@
 시작할 때 값을 읽으므로 돌고 있는 일은 바뀌지 않는다. 키나 로그인 정보는 저장하지 않는다.
 {"ollama_url", "summary_order": [{"backend": ollama|claude|codex|anthropic, "model"}] (요약에 쓸 AI의 순위), "summary_model"(용어집이 쓰는 Ollama 모델), "translate_model",
  예전 설정: "summary_backend", "claude_model", "codex_model" (summary_order가 없을 때만 1순위로 읽고, 순위를 저장할 때 지운다),
+ "notes_stt", "translate_stt": apple|whisper (녹음 중·실시간 번역의 받아쓰기에서 먼저 쓸 것),
  "worker_auto": false(받아쓰기 프로그램을 직접 켜고 끈다. 없으면 쓸 때만 켠다), "connected": {"claude": true}, "consent": {"claude": 동의한 시각}}
 """
 import asyncio
@@ -25,6 +26,7 @@ ANTHROPIC_MODEL = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-5")
 CLI = {"claude": {"name": "Claude", "company": "Anthropic"}, "codex": {"name": "Codex", "company": "OpenAI"}}
 THIS_MAC = {"localhost", "127.0.0.1", "::1", "host.docker.internal"}
 ORDER_MAX = 3
+ENV_STT = {"notes": os.environ.get("NOTES_STT_ENGINE", "auto").lower(), "translate": os.environ.get("STT_ENGINE", "auto").lower()}
 _lock = threading.Lock()
 
 
@@ -209,6 +211,12 @@ def engines(order: list[dict] | None = None) -> list[Engine]:
 def summary_engine() -> Engine | None:
     """1순위. None이면 요약하지 않는다"""
     return next(iter(engines()), None)
+
+
+def stt_engine(kind: str) -> str:
+    """실시간 받아쓰기 엔진: auto·apple(Apple 먼저, 안 되면 Whisper) | whisper(Whisper만). kind: notes(일반 녹음) | translate(실시간 번역).
+    화면에서 고른 적이 없으면 .env. 녹음을 시작할 때만 읽으므로 하고 있는 녹음은 바뀌지 않는다"""
+    return load().get(kind + "_stt") or ENV_STT[kind]
 
 
 def translate_model() -> str:

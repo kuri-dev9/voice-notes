@@ -2114,17 +2114,22 @@ RECORD_RESUME_SEC = int(os.environ.get("STREAM_RECORD_RESUME_SEC", "600"))
 
 # 실시간 받아쓰기 엔진: auto(기본) | apple | whisper.
 # auto: 워커에 Apple 받아쓰기 도우미가 있고 고른 언어의 언어팩이 모두 설치돼 있으면 apple (macOS 26 이상 Mac),
-# 아니면 whisper. STT_ENGINE은 실시간 번역 탭, NOTES_STT_ENGINE은 녹음·요약 탭(한국어 ko-KR 하나)이다.
+# 아니면 whisper. 설정 화면에서 고른 값이 먼저고(settings.stt_engine), 없으면 .env의 STT_ENGINE(실시간 번역 탭)과
+# NOTES_STT_ENGINE(녹음·요약 탭, 한국어 ko-KR 하나)이다. whisper를 고르면 Whisper만 쓴다: 녹음 도중에 Apple로 넘어가지 않는다
 # 녹음·요약 탭은 Apple로 바꿔도 녹음 뒤 정밀 처리(whisper)·화자 분리·요약은 그대로다
-STT_ENGINE = os.environ.get("STT_ENGINE", "auto").lower()
-NOTES_STT_ENGINE = os.environ.get("NOTES_STT_ENGINE", "auto").lower()
+STT_LANG_NAMES = {"ko": "한국어", "en": "영어", "ja": "일본어"}
 
 
 def stt_status(pair: list[str], notes: bool = False) -> dict:
-    """{"engine": 쓸 엔진, "reason": whisper인 까닭, "missing": 언어팩이 없는 언어, "installable": 받을 수 있는 언어}"""
-    if (NOTES_STT_ENGINE if notes else STT_ENGINE) == "whisper":
-        name = "NOTES_STT_ENGINE" if notes else "STT_ENGINE"
-        return {"engine": "whisper", "reason": f"설정({name}=whisper)", "missing": [], "installable": []}
+    """{"setting": 고른 값, "engine": 쓸 엔진, "reason": whisper인 까닭, "missing": 언어팩이 없는 언어, "installable": 받을 수 있는 언어}"""
+    setting = settings.stt_engine("notes" if notes else "translate")
+    if setting == "whisper":
+        return {"setting": setting, "engine": "whisper", "reason": "설정에서 고름", "missing": [], "installable": []}
+    return {"setting": setting, **apple_status(pair)}
+
+
+def apple_status(pair: list[str]) -> dict:
+    """Apple을 먼저 쓸 때 실제로 쓸 엔진과, Apple을 못 쓰면 그 까닭"""
     info = power.info("locales", "/live/locales", 20)  # 워커가 꺼져 있으면 지난번에 안 값
     if info is None:  # 한 번도 물은 적이 없다: Apple로 시작해 보고, 안 되면 녹음 중에 Whisper로 바꾼다
         return {"engine": "apple", "reason": None, "missing": [], "installable": []}
@@ -2133,24 +2138,25 @@ def stt_status(pair: list[str], notes: bool = False) -> dict:
                 "missing": [], "installable": []}
     locs = info.get("map", {})
     supported, installed = set(info.get("supported", [])), set(info.get("installed", []))
+    names = lambda xs: ", ".join(STT_LANG_NAMES.get(x, x) for x in xs)
     unsupported = [x for x in pair if locs.get(x) not in supported]
     missing = [x for x in pair if x not in unsupported and locs.get(x) not in installed]
     if unsupported:
-        return {"engine": "whisper", "reason": f"Apple이 지원하지 않는 언어: {', '.join(unsupported)}",
+        return {"engine": "whisper", "reason": f"Apple이 지원하지 않는 언어: {names(unsupported)}",
                 "missing": missing, "installable": missing}
     if missing:
-        return {"engine": "whisper", "reason": f"언어팩이 없어요: {', '.join(missing)}", "missing": missing,
+        return {"engine": "whisper", "reason": f"언어팩이 없어요: {names(missing)}", "missing": missing,
                 "installable": missing}
     return {"engine": "apple", "reason": None, "missing": [], "installable": []}
 
 
 @app.get("/api/stt/status")
 def get_stt_status(langs: str = "ko,en", notes: int = 0):
-    """notes=1: 녹음·요약 탭 (한국어 하나, NOTES_STT_ENGINE)"""
+    """notes=1: 녹음·요약 탭 (한국어 하나)"""
     if notes:
-        return {"setting": NOTES_STT_ENGINE, **stt_status(["ko"], notes=True)}
+        return stt_status(["ko"], notes=True)
     pair = [x for x in langs.split(",") if x in TRANSLATE_LANGS][:2]
-    return {"setting": STT_ENGINE, **stt_status(pair)}
+    return stt_status(pair)
 
 
 @app.post("/api/stt/install")
