@@ -13,6 +13,9 @@ TUNNEL_PID_FILE=/tmp/vn_cf_tunnel.pid
 # 터널 감시: 주소가 죽으면 새로 띄운다 (임시 터널이라 주소가 바뀐다)
 WATCH_LOG=/tmp/vn_cf_watch.log
 WATCH_PID_FILE=/tmp/vn_cf_watch.pid
+# 설정 화면이 지금 외부 주소를 보여 줄 수 있게 적어 둔다 (끄면 지운다). 비밀번호는 설정 화면에서 정한다
+TUNNEL_FILE=data/tunnel.json
+AUTH_FILE=data/auth.json
 WATCH_SEC="${VN_WATCH_SEC:-30}"  # 확인 간격(초). 시험할 때만 줄인다
 
 # 추론 워커: Docker는 Mac GPU에 접근할 수 없어서 모델 추론만 macOS에서 직접 실행한다.
@@ -141,9 +144,37 @@ usage() {
 USAGE
 }
 
+# 비밀번호를 정하기 전에는 밖으로 열지 않는다
+may_tunnel() {
+  grep -q '"hash"' "$AUTH_FILE" 2>/dev/null && return 0
+  echo "터널을 켜지 않았어요: 아직 비밀번호가 없어요." >&2
+  echo "  이 노트북에서 http://localhost:${PORT} 를 열고 [설정] → [휴대폰]에서 비밀번호를 정한 뒤 다시 실행해 주세요." >&2
+  return 1
+}
+
+# 지금 터널 주소를 설정 화면이 읽을 파일에 맞춘다
+save_url() {
+  local url
+  url=$(tunnel_running && tunnel_url || true)
+  if [ -n "$url" ]; then
+    printf '{"url": "%s"}\n' "$url" > "$TUNNEL_FILE.tmp" && mv "$TUNNEL_FILE.tmp" "$TUNNEL_FILE"
+  else
+    rm -f "$TUNNEL_FILE"
+  fi
+}
+
+# 터널과 감시를 켠다 (비밀번호가 있을 때만)
+open_tunnel() {
+  may_tunnel || return 0
+  ensure_tunnel >/dev/null || true
+  save_url
+  start_watch >/dev/null
+}
+
 start_tunnel() {
+  may_tunnel || return 1
   rm -f "$TUNNEL_LOG"
-  nohup cloudflared tunnel --url "http://localhost:${PORT}" > "$TUNNEL_LOG" 2>&1 &
+  nohup cloudflared tunnel --url "http://127.0.0.1:${PORT}" > "$TUNNEL_LOG" 2>&1 &
   echo $! > "$TUNNEL_PID_FILE"
   local url
   url=$(wait_for_url)
@@ -157,6 +188,7 @@ start_tunnel() {
     fi
     return 1
   fi
+  save_url
   echo "--- 접속 URL (PC/폰 공용, HTTPS) ---"
   echo "$url"
 }
@@ -192,8 +224,7 @@ ensure_tunnel() {
 # restart/rebuild 뒤 접속 주소를 보여 준다. --local이면 터널은 건드리지 않는다.
 after_restart() {
   if [ "${1:-}" != "--local" ]; then
-    ensure_tunnel >/dev/null || true
-    start_watch >/dev/null
+    open_tunnel
   fi
   show_access
 }
@@ -203,6 +234,7 @@ stop_tunnel() {
     kill "$(cat "$TUNNEL_PID_FILE")" 2>/dev/null || true
     rm -f "$TUNNEL_PID_FILE"
   fi
+  rm -f "$TUNNEL_FILE"
 }
 
 tunnel_url() {
@@ -212,6 +244,7 @@ tunnel_url() {
 # 접속 주소와 터널·감시 상태를 한눈에 보여 준다 (status, start/restart 뒤, tunnel status).
 show_access() {
   local url since age last
+  save_url
   echo "--- 접속 주소 ---"
   if curl -s -m 3 -o /dev/null "http://127.0.0.1:${PORT}/health"; then
     echo "로컬:  http://localhost:${PORT}"
@@ -223,7 +256,7 @@ show_access() {
     since=$(ps -o etime= -p "$(cat "$TUNNEL_PID_FILE")" 2>/dev/null | tr -d ' ' || true)
     age=$(ps -o etimes= -p "$(cat "$TUNNEL_PID_FILE")" 2>/dev/null | tr -d ' ' || true)
     if tunnel_alive; then
-      echo "터널:  ${url:-주소 확인 중} (응답 OK, pid $(cat "$TUNNEL_PID_FILE"), 켜진 지 ${since:-?})"
+      echo "터널:  ${url:-주소 확인 중} (응답 OK, 휴대폰에서는 비밀번호로 로그인, pid $(cat "$TUNNEL_PID_FILE"), 켜진 지 ${since:-?})"
     elif [ "${age:-0}" -lt 90 ]; then
       echo "터널:  ${url:-주소 받는 중} (방금 띄움: 주소가 퍼지는 데 1분쯤 걸릴 수 있어요, pid $(cat "$TUNNEL_PID_FILE"))"
     else
@@ -324,8 +357,7 @@ case "${1:-}" in
       echo "[3/3] 터널 생략 (--local)"
     else
       echo "[3/3] cloudflared 터널 확인..."
-      ensure_tunnel >/dev/null || true
-      start_watch >/dev/null
+      open_tunnel
     fi
     show_access
     ;;
@@ -376,9 +408,10 @@ case "${1:-}" in
     ;;
   tunnel)
     case "${2:-start}" in
-      start) ensure_tunnel >/dev/null || true; start_watch >/dev/null; show_access ;;
+      start) open_tunnel; show_access ;;
       stop) stop_watch; stop_tunnel; echo "터널 감시와 터널을 껐어요 (웹·워커는 그대로)" ;;
       restart)
+        may_tunnel || exit 1
         stop_tunnel
         echo "터널을 새로 띄워요 (주소가 바뀌어요)..."
         start_tunnel >/dev/null || true

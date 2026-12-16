@@ -2,7 +2,8 @@ services:
   voice-notes:
     build: .
     ports:
-      - "${VOICE_NOTES_PORT:-8095}:8000"
+      # 이 노트북에서만 연다. 같은 와이파이의 다른 기기는 노트북 IP로 열 수 없고, 휴대폰은 터널의 외부 주소로 로그인해서 쓴다
+      - "127.0.0.1:${VOICE_NOTES_PORT:-8095}:8000"
     volumes:
       - ./data:/app/data
       - ./public:/app/public

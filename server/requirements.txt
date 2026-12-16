@@ -5,3 +5,4 @@ anthropic==0.125.0
 requests==2.32.3
 numpy==2.2.6
 httpx==0.28.1
+segno==1.6.6

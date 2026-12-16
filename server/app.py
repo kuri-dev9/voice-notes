@@ -17,7 +17,7 @@ from pydantic import BaseModel
 
 from server import glossary as glossary_ai
 from server.glossary import Glossary
-from server import glossary_fix, publish, settings, settings_api, speakers, sumdoc, summary, suspect
+from server import auth, glossary_fix, publish, settings, settings_api, speakers, sumdoc, summary, suspect
 from server import translate as tr
 from server.stream import StreamSession, pcm_to_wav
 
@@ -51,6 +51,7 @@ GLOSSARY_FIX = os.environ.get("GLOSSARY_FIX", "1").lower() in ("1", "true", "on"
 
 
 app = FastAPI(title="voice-notes")
+app.add_middleware(auth.Gate)  # 이 노트북 말고는 모두 로그인 (server/auth.py)
 
 
 class WorkerUnavailable(RuntimeError):
@@ -1433,11 +1434,8 @@ AUDIO_MAX_SEC = 900
 
 
 def _only_this_mac(request: Request, what: str = "소리는 이 노트북에서 localhost 주소로 열었을 때만 들을 수 있어요") -> None:
-    """회의 소리와 게시는 이 Mac의 브라우저에서만. 이 앱에는 로그인이 없어서, 임시 주소(터널)나 같은 공유기의 다른 기기에는 열지 않는다.
-    컨테이너 안에서는 모든 요청의 IP가 같으므로 주소(Host)와 터널이 붙이는 헤더로 가린다"""
-    host = re.sub(r":\d+$", "", request.headers.get("host", "")).lower()
-    relayed = any(k.startswith(("cf-", "x-forwarded", "x-real-ip", "forwarded")) for k in request.headers.keys())
-    if host not in ("localhost", "127.0.0.1", "[::1]") or relayed or request.headers.get("sec-fetch-site") in ("cross-site", "same-site"):
+    """회의 소리·설정·게시는 이 Mac의 브라우저에서만. 외부 주소로 로그인한 기기에도 열지 않는다"""
+    if not auth.is_local(request.scope) or request.headers.get("sec-fetch-site") in ("cross-site", "same-site"):
         raise HTTPException(403, what)
 
 
@@ -2207,5 +2205,6 @@ async def client_log(request: Request):
     return {"ok": True}
 
 
+app.include_router(auth.make_router(_only_this_mac))
 app.include_router(settings_api.make_router(_only_this_mac, WORKER_URL, DATA_DIR, stt_status))
 app.mount("/", StaticFiles(directory="/app/public", html=True), name="public")
