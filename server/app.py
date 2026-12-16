@@ -684,7 +684,7 @@ def get_recording(rec_id: str):
     entry["draft"] = bool(entry["transcript"] and not (TRANSCRIPTS_DIR / f"{rec_id}.json").exists())
     # 이번 녹음에서 용어 고치기가 바꾼 곳 (원래 표기 → 용어집 표기). 결과 화면에 "고친 용어 N곳"으로 보여 준다
     json_path = TRANSCRIPTS_DIR / f"{rec_id}.json"
-    if entry.get("status") == "done" and json_path.exists():
+    if json_path.exists():  # 처리 중에도 앞서 만든 줄을 준다 (화면이 같은 색과 시각으로 그린다)
         try:
             res = json.loads(json_path.read_text(encoding="utf-8"))
             entry["glossary_fix"] = res.get("glossary_fix")

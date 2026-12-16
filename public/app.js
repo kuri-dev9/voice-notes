@@ -1490,11 +1490,17 @@ function speakerColorByNum(n) {
   return SPEAKER_COLORS[(Number(n) - 1 + SPEAKER_COLORS.length) % SPEAKER_COLORS.length];
 }
 
-function speakerColor(name) {
-  const num = name.replace(/[^0-9]/g, "");
-  if (num) return speakerColorByNum(num);
-  const idx = [...name].reduce((a, c) => a + c.charCodeAt(0), 0) % SPEAKER_COLORS.length;
-  return SPEAKER_COLORS[idx];
+// 줄 자료가 없는 글(옛 녹음, 임시 글)의 화자 이름 → 번호. "화자 N"은 그 번호로, 이름은 나온 순서대로 남은 번호를 준다 (색이 겹치지 않게)
+function speakerNums(names) {
+  const out = new Map();
+  names.forEach(n => { const m = n.match(/^화자 ?(\d+)$/); if (m) out.set(n, Number(m[1])); });
+  let next = 1;
+  names.forEach(n => {
+    if (out.has(n)) return;
+    while ([...out.values()].includes(next)) next++;
+    out.set(n, next);
+  });
+  return out;
 }
 
 // 용어 고치기가 바꾼 단어를 글 안에서 살짝 표시한다. fixes: [{line, from, to}] (line은 결과 줄 번호, 없으면 전체 글)
@@ -1526,9 +1532,10 @@ function renderTranscript(text, fixes) {
   const speakerLine = /^\[(.+?)\]\s*(.*)$/;
   const matched = lines.map(l => l.match(speakerLine));
   if (lines.length && matched.every(Boolean)) {
+    const nums = speakerNums(matched.map(m => m[1]));
     return matched.map((m, i) => {
       const [, speaker, body] = m;
-      return `<div class="transcript-line plain"><span class="who" style="--c:${speakerColor(speaker)}">${escapeHtml(speaker)}</span>
+      return `<div class="transcript-line plain"><span class="who" style="--c:${speakerColorByNum(nums.get(speaker))}">${escapeHtml(speaker)}</span>
         <div class="text">${markFixed(escapeHtml(body), fixesOf(i))}</div></div>`;
     }).join("");
   }
@@ -1554,7 +1561,11 @@ function glossaryFixHtml(data) {
 
 // 끝난 녹음의 대화 줄: 시각(누르면 거기부터 듣기), 이름(누르면 이 줄의 화자 바꾸기·나누기·합치기), 글(누르면 고치기)
 const fmtClock = sec => fmtTime(sec || 0);
-function renderLines(data) {
+// 처리 중(locked)에는 색·시각·이름은 같고 누를 수만 없다
+function renderLines(data, locked) {
+  if (locked) return data.lines.map((l, i) => `<div class="transcript-line" data-i="${i}"><span class="line-time">${fmtClock(l.start)}</span>
+        <div><span class="who" style="--c:${speakerColorByNum(l.speaker)}">${escapeHtml(spkName(data, l.speaker))}</span>
+          <div class="text">${escapeHtml(l.text)}${l.tr ? `<span class="tr-under">${escapeHtml(l.tr)}</span>` : ""}</div></div></div>`).join("");
   const fixes = new Map();
   (data.glossary_fix || []).forEach(f => fixes.set(f.line, [...(fixes.get(f.line) || []), f]));
   const time = (l, i) => (hasSound() ? `<button class="line-time" data-i="${i}" title="여기부터 듣기">${fmtClock(l.start)}</button>` : `<span class="line-time">${fmtClock(l.start)}</span>`);
@@ -2014,7 +2025,7 @@ function renderResult(data) {
   drawPlayer(data, opened);
   if (!data.id && !data.status && page === "notes") showTab("new");  // 보던 녹음을 지웠다
   if (data.transcript) {
-    transcriptEl.innerHTML = (data.status === "done" && (data.lines || []).length ? renderLines(data)
+    transcriptEl.innerHTML = ((data.lines || []).length ? renderLines(data, data.status !== "done")
       : renderTranscript(data.transcript, data.status === "done" ? data.glossary_fix : null));
     if (data.draft) transcriptEl.insertAdjacentHTML("afterbegin", `<div class="lines-hint">임시 글이에요. 녹음 중에 빠르게 받아쓴 글이라, 텍스트로 만들면 더 정확한 글로 바뀌어요.</div>`);
   } else if (data.status === "recording") {
