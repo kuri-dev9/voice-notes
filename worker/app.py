@@ -14,12 +14,14 @@ import tempfile
 import threading
 import time
 from concurrent.futures import Future
+from difflib import SequenceMatcher
 from pathlib import Path
 
 import mlx_whisper
 import mlx.core as mx
 import numpy as np
 import requests
+from mlx_whisper.tokenizer import get_tokenizer
 from mlx_whisper.audio import N_FRAMES, N_SAMPLES, log_mel_spectrogram, pad_or_trim
 from mlx_whisper.transcribe import ModelHolder
 import soundfile as sf
@@ -167,11 +169,86 @@ def _clean(segments: list[dict]) -> list[dict]:
             and not _REPEAT.search(s["text"])]
 
 
+# 사용자가 적은 제목·내용(context)을 용어집과 함께 힌트로 줄 때. Whisper는 힌트의 뒤쪽 223토큰만 보므로 그 안에 맞춘다
+HINT_TOKENS = 220
+CONTEXT_TOKENS = 100     # 제목·내용이 쓸 수 있는 몫. 남는 자리는 용어집이 쓴다
+LEAK_MIN = 10            # 힌트와 이만큼(글자) 넘게 똑같이 이어지는 조각은 힌트가 새어 나온 것인지 확인한다
+_LETTERS = re.compile(r"[^0-9a-z가-힣]+")
+
+
+def _hint(glossary: str, context: str) -> str:
+    """용어집 힌트 + 제목·내용. 쉼표로 나눈 항목 단위로 앞에서부터 한도까지 담는다 (용어집은 앞쪽이 중요한 용어다)"""
+    if not context.strip():
+        return glossary
+    tok = get_tokenizer(True, num_languages=100, language="ko", task="transcribe")
+
+    def fit(text: str, limit: int) -> str:
+        out = ""
+        for part in (p.strip() for p in text.split(",")):
+            new = f"{out}, {part}" if out else part
+            if part and len(tok.encode(" " + new)) <= limit:
+                out = new
+            elif part and not out:  # 첫 항목부터 길면 낱말 단위로 자른다
+                for w in part.split():
+                    if len(tok.encode(f" {out} {w}")) > limit:
+                        break
+                    out = f"{out} {w}".strip()
+                break
+            elif part:
+                break
+        return out
+    ctx = fit(context, CONTEXT_TOKENS)
+    room = HINT_TOKENS - len(tok.encode(" " + ctx)) - 2
+    gl = fit(glossary, room)
+    return ", ".join(x for x in (gl, ctx) if x)
+
+
+def _copied(text: str, hint: str) -> int:
+    """text와 hint에 똑같이 이어지는 가장 긴 글자 수 (띄어쓰기·부호 무시). 낱말 한두 개짜리 항목(용어, 이름) 안에서만 겹치면
+    0: 용어를 힌트대로 적은 것이지 새어 나온 것이 아니다"""
+    a, b = _LETTERS.sub("", text.lower()), _LETTERS.sub("", hint.lower())
+    if not a or not b:
+        return 0
+    m = SequenceMatcher(None, a, b, autojunk=False).find_longest_match(0, len(a), 0, len(b))
+    same = a[m.a:m.a + m.size]
+    if any(len(x.split()) <= 2 and same in _LETTERS.sub("", x.lower()) for x in hint.split(",")):
+        return 0
+    return m.size
+
+
+def _repeated(text: str) -> int:
+    """겹치지 않게 두 번 나오는 가장 긴 글자 수. 힌트가 길면 Whisper가 앞 문장을 되풀이하며 다음 말을 덮어쓰곤 한다"""
+    a = _LETTERS.sub("", text.lower())
+    best, prev = 0, [0] * (len(a) + 1)
+    for i in range(1, len(a) + 1):
+        cur = [0] * (len(a) + 1)
+        for j in range(i + 1, len(a) + 1):
+            if a[i - 1] == a[j - 1]:
+                cur[j] = min(prev[j - 1] + 1, j - i)
+                best = max(best, cur[j])
+        prev = cur
+    return best
+
+
+def _hint_spoiled(hinted: list[dict], audio: np.ndarray, hint: str, opts: dict) -> dict | None:
+    """힌트 글이 받아쓴 글에 새어 나왔거나 같은 문장이 되풀이되면 힌트 없이 받아쓴 결과를, 아니면 None. 실제로 그 말을 했을 수도
+    있으므로(제목을 읽는 등) 힌트 없이 받아써도 비슷하게 나오면 그대로 둔다"""
+    def look(segs):
+        return max((_copied(s["text"], hint) for s in segs), default=0), _repeated("".join(s["text"] for s in segs))
+    leak, again = look(hinted)
+    if max(leak, again) < LEAK_MIN:
+        return None
+    plain = mlx_whisper.transcribe(audio, **opts)
+    leak2, again2 = look(plain["segments"])
+    return plain if (leak >= LEAK_MIN and leak2 < leak / 2) or (again >= LEAK_MIN and again2 < again / 2) else None
+
+
 LIVE_NO_FALLBACK = os.environ.get("WORKER_LIVE_NO_FALLBACK", "1") != "0"
 
 
 def _transcribe(audio: np.ndarray, language: str, initial_prompt: str, words: bool, live: bool = False,
-                on_chunk=None) -> dict:
+                on_chunk=None, guard: bool = False) -> dict:
+    """guard: 힌트 글이 새어 나오거나 되풀이가 생기지 않았는지 조각마다 확인한다 (사용자가 적은 글을 힌트로 줄 때)"""
     opts = dict(
         path_or_hf_repo=MODEL,
         language=language,
@@ -194,13 +271,16 @@ def _transcribe(audio: np.ndarray, language: str, initial_prompt: str, words: bo
     # 용어집 같은 힌트가 녹음 전체에 적용되도록 조용한 지점에서 직접 잘라 조각마다 힌트를 넣는다.
     # 힌트가 대화 내용과 맞지 않으면(LTE 용어집으로 다른 주제 대화를 받아쓸 때) Whisper가 엉뚱한 말을 지어내거나
     # 같은 글자를 반복하거나 구간을 통째로 빠뜨린다. 그런 조각은 힌트 없이 다시 받아쓴다.
-    segments, texts, rejected = [], [], 0
+    segments, texts, rejected, leaks = [], [], 0, 0
     for start, end in _split_at_silence(audio):
         # 힌트를 준 첫 시도는 온도 재시도(fallback) 없이 한 번만: 실패하면 어차피 힌트 없이 다시 받아쓴다
         r = mlx_whisper.transcribe(audio[start:end], initial_prompt=initial_prompt, **{**opts, "temperature": 0.0})
         if _bad(r["segments"]):
             rejected += 1
             r = mlx_whisper.transcribe(audio[start:end], **opts)
+        elif guard and (plain := _hint_spoiled(r["segments"], audio[start:end], initial_prompt, opts)):
+            leaks += 1
+            r = plain
         r["segments"] = _clean(r["segments"])
         r["text"] = "".join(s["text"] for s in r["segments"])
         off = start / dz.SR
@@ -214,7 +294,7 @@ def _transcribe(audio: np.ndarray, language: str, initial_prompt: str, words: bo
         texts.append(r["text"].strip())
         if on_chunk:
             on_chunk(end / dz.SR)
-    return {"text": " ".join(t for t in texts if t), "segments": segments, "prompt_rejected": rejected}
+    return {"text": " ".join(t for t in texts if t), "segments": segments, "prompt_rejected": rejected, "hint_leaks": leaks}
 
 
 # 정밀 처리: 말소리가 있는 구간만 받아쓴다. 조용한 사무실 녹음(9분 27초 중 말소리 41초)은 말 없는 조각마다 Whisper가
@@ -255,21 +335,22 @@ def _speech_regions(audio: np.ndarray) -> list[tuple[int, int]] | None:
     return [(int(a * dz.SR), int(b * dz.SR)) for a, b in regions]
 
 
-def _transcribe_speech(audio: np.ndarray, language: str, initial_prompt: str, words: bool, job: str = "") -> dict:
+def _transcribe_speech(audio: np.ndarray, language: str, initial_prompt: str, words: bool, job: str = "",
+                       guard: bool = False) -> dict:
     """말소리 구간마다 _transcribe를 돌리고 시간을 원래 녹음 기준으로 되돌려 합친다."""
     regions = _speech_regions(audio) if PRECISE_VAD else None
     if regions is None:
         total = len(audio) / dz.SR
         _progress(job, 0.0, total)
-        r = _transcribe(audio, language, initial_prompt, words, on_chunk=lambda t: _progress(job, t, total))
+        r = _transcribe(audio, language, initial_prompt, words, on_chunk=lambda t: _progress(job, t, total), guard=guard)
         r["vad_regions"] = None
         return r
-    segments, texts, rejected = [], [], 0
+    segments, texts, rejected, leaks = [], [], 0, 0
     total, base = sum(e - s for s, e in regions) / dz.SR, 0.0
     _progress(job, 0.0, total)
     for start, end in regions:
         r = _transcribe(audio[start:end], language, initial_prompt, words,
-                        on_chunk=lambda t, b=base: _progress(job, b + t, total))
+                        on_chunk=lambda t, b=base: _progress(job, b + t, total), guard=guard)
         base += (end - start) / dz.SR
         off = start / dz.SR
         for seg in r["segments"]:
@@ -281,7 +362,8 @@ def _transcribe_speech(audio: np.ndarray, language: str, initial_prompt: str, wo
             segments.append(seg)
         texts.append(r["text"].strip())
         rejected += r.get("prompt_rejected", 0)
-    return {"text": " ".join(t for t in texts if t), "segments": segments, "prompt_rejected": rejected,
+        leaks += r.get("hint_leaks", 0)
+    return {"text": " ".join(t for t in texts if t), "segments": segments, "prompt_rejected": rejected, "hint_leaks": leaks,
             "vad_regions": [[round(a / dz.SR, 2), round(b / dz.SR, 2)] for a, b in regions]}
 
 
@@ -380,7 +462,8 @@ def _decide_langs(probs: list[dict | None], cands: list[str], secs: list[float])
     return out
 
 
-def _transcribe_multi(audio: np.ndarray, cands: list[str], initial_prompt: str, words: bool, job: str = "") -> dict:
+def _transcribe_multi(audio: np.ndarray, cands: list[str], initial_prompt: str, words: bool, job: str = "",
+                      guard: bool = False) -> dict:
     units = _lang_units(audio)
     dur = len(audio) / dz.SR
     speech = sum(b - a for a, b in units) or 0.1
@@ -398,7 +481,7 @@ def _transcribe_multi(audio: np.ndarray, cands: list[str], initial_prompt: str, 
             regions[-1][1] = b
         else:
             regions.append([a, b, lg])
-    segments, texts, rejected, done, used = [], [], 0, 0.0, []
+    segments, texts, rejected, leaks, done, used = [], [], 0, 0, 0.0, []
     for i, (a, b, lg) in enumerate(regions):
         # 앞뒤 여유는 옆 구간과의 쉼 절반까지만 (옆 사람의 다른 언어 말을 물고 오지 않게)
         lo = max(0.0, a - PRECISE_VAD_PAD, (regions[i - 1][1] + a) / 2 if i else 0.0)
@@ -417,21 +500,26 @@ def _transcribe_multi(audio: np.ndarray, cands: list[str], initial_prompt: str, 
             segments.append(s)
         texts.append(r["text"].strip())
         rejected += r.get("prompt_rejected", 0)
+        leaks += r.get("hint_leaks", 0)
         used.append([round(lo, 2), round(hi, 2), lg])
-    return {"text": " ".join(t for t in texts if t), "segments": segments, "prompt_rejected": rejected,
+    return {"text": " ".join(t for t in texts if t), "segments": segments, "prompt_rejected": rejected, "hint_leaks": leaks,
             "vad_regions": [u[:2] for u in used], "lang_regions": used,
             "lang_units": [[round(a, 2), round(b, 2), lg, p] for (a, b), lg, p in zip(units, langs, probs)]}
 
 
 def _run(audio: np.ndarray, language: str, initial_prompt: str, word_timestamps: bool,
          diarize: bool, num_speakers: int, spk_threshold: float, live: bool = False, vad_gain: float = 0.0,
-         job: str = "", lang_opts: dict | None = None) -> dict:
+         job: str = "", lang_opts: dict | None = None, context: str = "") -> dict:
+    """context: 사용자가 적은 제목·내용 (쉼표로 나눈 항목). 정밀 처리의 한국어 조각에만 용어집과 함께 힌트로 준다"""
+    guard = bool(context.strip())
+    if guard:
+        initial_prompt = _hint(initial_prompt, context)
     t0 = time.perf_counter()
     lang_probs = None
     multi = language == "multi"
     if multi:
         cands = (lang_opts or {}).get("cands") or ["ko"]
-        result = _transcribe_multi(audio, cands, initial_prompt, word_timestamps or diarize, job)
+        result = _transcribe_multi(audio, cands, initial_prompt, word_timestamps or diarize, job, guard)
     elif language == "auto":
         o = lang_opts or {}
         language, lang_probs = _pick_language(audio, o.get("cands") or ["ko", "en"], o.get("prev", ""),
@@ -441,7 +529,7 @@ def _run(audio: np.ndarray, language: str, initial_prompt: str, word_timestamps:
     elif live:
         result = _transcribe(audio, language, initial_prompt, word_timestamps or diarize, live)
     else:
-        result = _transcribe_speech(audio, language, initial_prompt, word_timestamps or diarize, job)
+        result = _transcribe_speech(audio, language, initial_prompt, word_timestamps or diarize, job, guard)
     stt_sec = time.perf_counter() - t0
     # 무음에서 지어낸 조각("다음 영상에서 만나요" 등)을 버린다. 화자 구분 전에 버려야 그 조각이 새 화자가 되지 않는다
     speech: list = []
@@ -470,6 +558,7 @@ def _run(audio: np.ndarray, language: str, initial_prompt: str, word_timestamps:
     ]
     out = {"text": result["text"].strip(), "segments": segments, "timing": {"stt": round(stt_sec, 3)},
            "prompt_rejected": result.get("prompt_rejected", 0),  # 힌트가 맞지 않아 힌트 없이 다시 받아쓴 조각 수
+           **({"hint": initial_prompt, "hint_leaks": result.get("hint_leaks", 0)} if guard else {}),  # 힌트 글이 새어 나오거나 같은 문장이 되풀이돼 다시 받아쓴 조각 수
            "hallucinations": dropped,
            "vad_regions": result.get("vad_regions"),
            "language": language, "language_probs": lang_probs}  # 정밀 처리에서 받아쓴 말소리 구간 (None이면 전체)  # 지어낸 것으로 보고 버린 조각 (되짚어 볼 수 있게 남긴다)
@@ -498,6 +587,7 @@ def transcribe(
     audio: UploadFile = File(...),
     language: str = Form("ko"),
     initial_prompt: str = Form(""),
+    context: str = Form(""),            # 사용자가 적은 제목·내용. 용어집(initial_prompt)과 함께 토큰 한도 안에서 힌트로 쓴다
     word_timestamps: bool = Form(False),
     diarize: bool = Form(False),
     num_speakers: int = Form(0),        # 0이면 자동 추정
@@ -524,7 +614,7 @@ def transcribe(
         lang_opts = {"cands": [c.strip() for c in languages.split(",") if c.strip()], "prev": lang_prev,
                      "from": lang_from, "switch": lang_switch} if language in ("auto", "multi") else None
         out = gpu.submit(_run, samples, language, initial_prompt, word_timestamps, diarize, num_speakers,
-                         spk_threshold, priority == "live", vad_gain, job, lang_opts, priority=priority).result()
+                         spk_threshold, priority == "live", vad_gain, job, lang_opts, context, priority=priority).result()
     finally:
         PROGRESS.pop(job, None)
     out["duration"] = round(len(samples) / dz.SR, 3)
