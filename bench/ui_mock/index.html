@@ -1,0 +1,76 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>음성 노트 새 화면 시안</title>
+<!-- 눌러 보는 시안. 내용은 지어낸 것이고 서버에 아무것도 보내지 않는다 -->
+<style>
+/* 색·모서리·간격은 github.com/VoltAgent/awesome-design-md의 분석(notion, perplexity, todoist, linear.app)을 참고해 이 앱에 맞게 고른 값.
+   글꼴과 로고는 쓰지 않는다 */
+:root{--p:#5645d4;--on:#fff;--pl:#f0eefb;--pt:#4534b3;--ln:#e5e3df;--tx:#37352f;--h:#1a1a1a;--sub:#6b6963;--bg:#fff;--side:#f6f5f4;--hov:#ecebe8;--seg:#f0eeec;--up:#fff;--now:#fef7d6;--warn:#a34400;--r:8px;--rl:12px;--c0:#005bab;--c1:#18722b;--c2:#a02e6d}
+[data-skin=perplexity]{--p:#252525;--on:#fbfbfb;--pl:#e1ecec;--pt:#016a71;--ln:#e2e6e7;--tx:#0b2833;--h:#15171b;--sub:#475d65;--bg:#fbfbfb;--side:#f3f3f3;--hov:#e8eaea;--seg:#ebebeb;--up:#fff;--now:#dbeaea;--warn:#a23544;--r:8px;--rl:16px;--c0:#1f5fa8;--c1:#016b1d;--c2:#a23544}
+[data-skin=todoist]{--p:#cf3726;--on:#fff;--pl:#fff1e8;--pt:#b32f20;--ln:#e6e3e0;--tx:#3d3935;--h:#25221e;--sub:#6f6c69;--bg:#fefdfc;--side:#faf6f2;--hov:#f3ece6;--seg:#f0efef;--up:#fff;--now:#fff5db;--warn:#a85400;--r:9px;--rl:15px;--c0:#0f66ae;--c1:#4c7a45;--c2:#a8487f}
+[data-skin=linear]{--p:#5e6ad2;--on:#fff;--pl:#1b1d2e;--pt:#a5adff;--ln:#2a2c32;--tx:#d0d6e0;--h:#f7f8f8;--sub:#9a9fa8;--bg:#0f1011;--side:#08090a;--hov:#1d1f22;--seg:#1d1f22;--up:#2c2e33;--now:#22243a;--warn:#f0b35e;--r:8px;--rl:12px;--c0:#7cb7ff;--c1:#6fd08c;--c2:#f29ac4;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;font:15px/1.6 -apple-system,"Apple SD Gothic Neo",sans-serif;color:var(--tx);height:100vh;display:grid;grid-template-columns:260px 1fr;background:var(--bg)}
+button,input,textarea,select{font:inherit;color:inherit}button{cursor:pointer;border:1px solid var(--ln);background:var(--up);border-radius:var(--r);padding:6px 12px}
+button.p{background:var(--p);border-color:var(--p);color:var(--on);font-weight:600}button.t{border:0;background:none;padding:6px 8px;color:var(--sub)}button.t:hover{background:var(--hov)}
+input,textarea,select{border:1px solid var(--ln);border-radius:8px;padding:8px 10px;width:100%;background:var(--up)}
+aside{background:var(--side);border-right:1px solid var(--ln);display:flex;flex-direction:column;padding:16px 12px;min-height:0}
+aside .p{width:100%;padding:10px}.list{flex:1;overflow:auto;margin:14px 0}.it{padding:9px 10px;border-radius:var(--r);cursor:pointer}.it:hover{background:var(--hov)}.it.on{background:var(--pl)}
+.it b{display:block;color:var(--h);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.it small,.sub{color:var(--sub);font-size:13px}.badge{color:var(--warn)}
+nav button{display:block;width:100%;text-align:left}
+main{display:flex;flex-direction:column;min-width:0;min-height:0;height:100vh}[hidden]{display:none!important}
+header{display:flex;align-items:center;gap:8px;padding:14px 24px 10px;border-bottom:1px solid var(--ln)}header .h{flex:1;min-width:0}h1{font-size:22px;color:var(--h);margin:0;line-height:1.35;border-radius:6px}[contenteditable]{outline:0;border-radius:6px}[contenteditable]:hover{background:var(--hov)}[contenteditable]:focus{background:var(--up);box-shadow:0 0 0 2px var(--p)}
+.next{display:flex;align-items:center;gap:12px;background:var(--pl);padding:10px 24px}.next span{flex:1}
+.cols{flex:1;display:grid;grid-template-columns:1.15fr 1fr;min-height:0}.col{overflow:auto;padding:14px 24px 30px;min-width:0}.col+.col{border-left:1px solid var(--ln)}
+.chips{display:flex;gap:6px;flex-wrap:wrap;position:sticky;top:-14px;background:var(--bg);padding:10px 0;z-index:2;align-items:center}.chip{display:flex;gap:6px;align-items:center;border-radius:99px;padding:4px 12px}.dot{width:9px;height:9px;border-radius:9px;background:var(--c)}
+.row{display:grid;grid-template-columns:52px 1fr;gap:4px;padding:8px 6px;border-radius:8px}.row.now{background:var(--now)}.row time{color:var(--sub);font-size:13px;cursor:pointer;padding-top:2px}.row time:hover{color:var(--pt);text-decoration:underline}.who{border:0;background:none;padding:0;font-weight:600;font-size:13px;color:var(--c)}
+.q{text-decoration:underline wavy #dc2626 1px;text-underline-offset:4px}
+.seg{display:inline-flex;background:var(--seg);border-radius:var(--r);padding:3px}.seg button{border:0;background:none;padding:4px 12px}.seg .on{background:var(--up);box-shadow:0 1px 2px #0002;font-weight:600}
+h3{font-size:15px;color:var(--h);margin:22px 0 6px}ul{margin:0;padding-left:20px}li{margin:5px 0}.todo{list-style:none;padding:0}.todo li{display:flex;gap:8px;align-items:baseline}.tag{background:var(--pl);color:var(--pt);border-radius:99px;font-size:12px;padding:1px 8px;white-space:nowrap}
+.player{display:flex;align-items:center;gap:8px;padding:10px 24px;border-top:1px solid var(--ln);background:var(--bg)}.player input{flex:1;padding:0;accent-color:var(--p)}
+.pop{position:fixed;z-index:9;background:var(--bg);border:1px solid var(--ln);border-radius:var(--rl);box-shadow:0 10px 30px #0002;padding:12px;width:290px}.pop.menu{width:220px;padding:6px}.pop.menu button{display:block;width:100%;text-align:left;border:0}.pop.menu button{background:none}.pop.menu button:hover{background:var(--hov)}.pop p{margin:6px 0}.say{display:flex;gap:8px;align-items:center;font-size:13px;margin:5px 0}
+.new{flex:1;display:grid;place-items:center;padding:24px;overflow:auto}.new>div{width:min(520px,100%)}.new h2{font-size:24px;margin:0 0 16px}.new input{font-size:18px;font-weight:600}.new textarea{margin:8px 0 6px;min-height:96px}.rec{display:block;width:100%;padding:16px!important;font-size:17px;margin:18px 0 10px}details{margin-top:12px}summary{cursor:pointer;color:var(--sub)}details label{display:grid;grid-template-columns:110px 1fr;align-items:center;margin-top:8px}
+.tabs,.ham{display:none}.toast{position:fixed;bottom:80px;left:50%;transform:translateX(-50%);background:#222;color:#fff;border-radius:8px;padding:8px 16px;z-index:20}
+@media(max-width:860px){body{grid-template-columns:1fr}aside{position:fixed;inset:0 20% 0 0;z-index:10;display:none;box-shadow:0 0 0 100vw #0005}aside.open{display:flex}.ham{display:block}.cols{grid-template-columns:1fr}.tabs{display:flex;padding:8px 16px 0}.tabs .seg{width:100%}.tabs .seg button{flex:1}.col{padding:10px 16px 24px}.col.off{display:none}.col+.col{border:0}header,.next,.player{padding-left:16px;padding-right:16px}header .wide{display:none}}
+.pop a{color:var(--pt)}.skins{position:fixed;right:16px;bottom:74px;z-index:15;display:flex;gap:4px;align-items:center;background:#222;color:#fff;border-radius:12px;padding:6px 8px;font-size:13px;box-shadow:0 6px 20px #0004}.skins button{border:0;background:none;color:#ccc;padding:4px 9px;border-radius:8px}.skins .on{background:#fff;color:#111;font-weight:600}@media(max-width:860px){.skins{left:8px;right:8px;justify-content:center}.skins span{display:none}}
+</style></head><body>
+<aside id="side"><button class="p" onclick="go('new')">● 새 녹음</button>
+<div class="list"><div class="it on" onclick="go('note',this)"><b>신제품 일정 점검 회의</b><small>오늘 15:00 · 48분 · 3명</small></div>
+<div class="it" onclick="go('note',this,1)"><b>파트너사 주간 회의</b><small>어제 16:18 · 43분 · <span class="badge">텍스트 만들기 전</span></small></div>
+<div class="it" onclick="go('note',this)"><b>디자인 리뷰</b><small>12월 1일 · 12분 · 2명</small></div></div>
+<nav><button class="t">실시간 번역</button><button class="t">용어집</button><button class="t">휴지통</button></nav></aside>
+<main>
+<section id="new" class="new" hidden><div><button class="t ham" onclick="side.classList.toggle('open')">☰ 목록</button><h2>어떤 회의인가요?</h2><input placeholder="제목"><textarea placeholder="참석자, 안건, 나올 용어를 적어 두면 더 정확해요 (안 적어도 돼요)"></textarea>
+<button class="p rec" onclick="toast('시안이라 실제로 녹음하지 않아요')">● 녹음 시작</button><div style="text-align:center"><button class="t">녹음 파일 올리기</button></div>
+<details><summary>녹음 설정 · 한국어, 화자 수 자동</summary><label>회의 언어<select><option>한국어<option>한국어 + 일본어<option>한국어 + 일본어 + 영어</select></label><label>화자 수<select><option>자동<option>2명<option>3명</select></label><label>녹음 중 글 보기<select><option>보기<option>끄기 (배터리 절약)</select></label></details></div></section>
+<section id="note" style="display:contents">
+<header class="nt"><button class="t ham" onclick="side.classList.toggle('open')">☰</button><div class="h"><h1 contenteditable>신제품 일정 점검 회의</h1><span class="sub">12월 16일 15:00 · 48분 · 한국어 · <a href="#" onclick="memo.hidden=!memo.hidden;return false" style="color:inherit">메모 보기</a></span></div><button onclick="toast('간략 요약을 복사했어요')">복사</button><button class="wide">게시</button><button onclick="menu(event)" aria-label="더 보기">⋯</button></header>
+<div class="nt" id="memo" hidden style="padding:8px 24px"><textarea>참석: 김하나, 이두리, 박세찬 / 안건: 시제품 일정, 원가</textarea></div>
+<div class="next nt" id="next"><span id="nextT">화자 이름을 확인한 뒤 요약을 만드세요.</span><button class="p" id="nextB" onclick="toast('시안이라 실제로 만들지 않아요')">요약 만들기</button></div>
+<div class="tabs nt"><div class="seg"><button class="on" onclick="tab(0,this)">대화</button><button onclick="tab(1,this)">요약</button></div></div>
+<div class="cols nt"><div class="col" id="c0"><div class="chips" id="chips"></div><div id="rows"></div></div>
+<div class="col off" id="c1"><div style="display:flex;align-items:center;gap:8px"><div class="seg"><button class="on" onclick="sw(this)">간략</button><button onclick="sw(this)">상세</button></div><span class="sub">글을 누르면 바로 고쳐요</span></div>
+<h3>핵심 내용</h3><ul><li contenteditable>첫 시제품을 다음 주 화요일까지 마무리하기로 함</li><li contenteditable>대기전력이 목표보다 높아 무선 모듈 설정을 다시 확인</li><li contenteditable>부품 단가가 올라 원가표를 새로 작성</li></ul>
+<h3>결정 사항</h3><ul><li contenteditable>데모는 금요일 오전에 진행</li></ul>
+<h3>할 일</h3><ul class="todo"><li><input type="checkbox" style="width:auto"><span contenteditable>무선 모듈 설정 확인</span><span class="tag" data-s="1"></span><span class="sub">목요일</span></li><li><input type="checkbox" style="width:auto"><span contenteditable>원가표 다시 작성</span><span class="tag" data-s="2"></span><span class="sub">금요일</span></li></ul></div></div>
+<div class="player nt"><button class="t" onclick="seek(-5)">-5초</button><button class="p" id="pl" onclick="play()">▶</button><button class="t" onclick="seek(5)">+5초</button><span class="sub" id="tm">0:00</span><input type="range" id="bar" max="120" value="0" oninput="at=+this.value;draw()"><button class="t" onclick="this.textContent={'1배속':'1.5배속','1.5배속':'2배속','2배속':'1배속'}[this.textContent]">1배속</button></div>
+</section></main>
+<div class="skins"><span>시안 색</span><button class="on" data-k="notion">Notion</button><button data-k="perplexity">Perplexity</button><button data-k="todoist">Todoist</button><button data-k="linear">Linear</button></div>
+<script>
+const C=["var(--c0)","var(--c1)","var(--c2)"],N=["화자 1","화자 2","화자 3"];
+const L=[[0,0,"오늘은 시제품 일정부터 확인하겠습니다. 다음 주 화요일까지 첫 번째를 마무리하는 게 목표예요."],[12,1,"화요일은 조금 빠듯해요. <span class=q title='확신이 낮은 말이에요'>대기전녁</span>이 목표보다 높게 나와서요."],[24,0,"원인은 찾으셨어요?"],[28,1,"무선 모듈이 화면을 꺼도 계속 켜져 있는 것 같아요. 목요일까지 확인해 볼게요."],[41,2,"원가도 다시 봐야 해요. 지난달에 부품 단가가 올랐거든요."],[52,0,"그럼 원가표는 새로 만들어 주시고, 데모는 금요일 오전으로 잡을까요?"],[63,2,"네, 금요일 오전 좋습니다."],[70,1,"저도 괜찮습니다."]];
+let at=0,on=null,pop=null;const $=i=>document.getElementById(i),side=$("side"),memo=$("memo"),f=t=>Math.floor(t/60)+":"+String(Math.floor(t%60)).padStart(2,0);
+function render(){$("chips").innerHTML=N.map((n,i)=>`<button class="chip" style="--c:${C[i]}" onclick="who(event,${i})"><i class="dot"></i>${n}${/^화자/.test(n)?' <span class="sub">이름 넣기</span>':''}</button>`).join("");
+$("rows").innerHTML=L.map((l,k)=>`<div class="row" data-k="${k}"><time title="여기부터 듣기" onclick="at=${l[0]};if(!on)play();draw()">${f(l[0])}</time><div><button class="who" style="--c:${C[l[1]]}" onclick="line(event,${k})">${N[l[1]]} ▾</button><div contenteditable>${l[2]}</div></div></div>`).join("");document.querySelectorAll("[data-s]").forEach(e=>e.textContent=N[e.dataset.s]);draw()}
+function draw(){$("tm").textContent=f(at);$("bar").value=at;let k=L.findLastIndex(l=>l[0]<=at);document.querySelectorAll(".row").forEach((r,i)=>r.classList.toggle("now",!!on&&i==k))}
+function play(){if(on){clearInterval(on);on=null}else on=setInterval(()=>{at=Math.min(120,at+1);draw()},1000);$("pl").textContent=on?"❚❚":"▶";draw()}
+function seek(d){at=Math.max(0,Math.min(120,at+d));draw()}
+function open_(e,h,c=""){e.stopPropagation();close_();pop=document.createElement("div");pop.className="pop "+c;pop.innerHTML=h;document.body.append(pop);const r=e.currentTarget.getBoundingClientRect();pop.style.left=Math.max(8,Math.min(r.left,innerWidth-pop.offsetWidth-8))+"px";pop.style.top=Math.min(r.bottom+6,innerHeight-pop.offsetHeight-8)+"px";pop.onclick=x=>x.stopPropagation()}
+function close_(){pop?.remove();pop=null}document.onclick=close_;
+function who(e,i){open_(e,`<b>누구의 목소리인가요?</b>${L.filter(l=>l[1]==i).slice(0,2).map(l=>`<div class="say"><button onclick="toast('시안이라 소리는 나지 않아요')">▶</button><span>${l[2].replace(/<[^>]+>/g,"").slice(0,32)}…</span></div>`).join("")}<form onsubmit="N[${i}]=this.n.value.trim()||N[${i}];close_();render();return false" style="display:flex;gap:6px;margin-top:8px"><input name="n" placeholder="이름" value="${/^화자/.test(N[i])?"":N[i]}"><button class="p" style="white-space:nowrap">저장</button></form><p class="sub">메모의 참석자: ${["김하나","이두리","박세찬"].map(n=>`<a href="#" onclick="N[${i}]='${n}';close_();render();return false">${n}</a>`).join(" · ")}</p>`);pop.querySelector("input").focus()}
+function line(e,k){open_(e,`<p class="sub" style="padding:0 8px">이 줄을 말한 사람</p>${N.map((n,i)=>`<button onclick="L[${k}][1]=${i};close_();render()">${i==L[k][1]?"✓ ":""}${n}</button>`).join("")}<button>+ 새 화자</button><hr style="border:0;border-top:1px solid var(--ln)"><button>여기부터 여러 줄 바꾸기</button><button>두 줄로 나누기</button>`,"menu")}
+function menu(e){open_(e,`<button>용어집으로 고치기</button><button>이상한 부분 보기 (1)</button><button>화자 수 다시 맞추기</button><hr style="border:0;border-top:1px solid var(--ln)"><button>텍스트 다시 만들기</button><button>요약 다시 만들기</button><hr style="border:0;border-top:1px solid var(--ln)"><button>게시</button><button>파일로 내보내기</button><button>휴지통으로</button>`,"menu")}
+function tab(i,b){$("c0").classList.toggle("off",i==1);$("c1").classList.toggle("off",i==0);sw(b)}function sw(b){[...b.parentNode.children].forEach(x=>x.classList.toggle("on",x==b))}
+function go(v,el,raw){$("new").hidden=v!="new";document.querySelectorAll(".nt").forEach(x=>{if(x.id!="memo")x.hidden=v=="new"});memo.hidden=true;side.classList.remove("open");document.querySelectorAll(".it").forEach(x=>x.classList.toggle("on",x==el));if(el){document.querySelector("h1").textContent=el.querySelector("b").textContent;$("nextT").textContent=raw?"녹음이 저장됐어요. 이제 텍스트로 만들 수 있어요.":"화자 이름을 확인한 뒤 요약을 만드세요.";$("nextB").textContent=raw?"텍스트로 만들기":"요약 만들기";document.querySelector(".cols").style.visibility=raw?"hidden":""}}
+function toast(t){const d=document.createElement("div");d.className="toast";d.textContent=t;document.body.append(d);setTimeout(()=>d.remove(),1800)}
+function skin(k){document.documentElement.dataset.skin=k;document.querySelectorAll(".skins button").forEach(b=>b.classList.toggle("on",b.dataset.k==k));try{history.replaceState(0,"","#"+k)}catch(e){}}
+document.querySelectorAll(".skins button").forEach(b=>b.onclick=()=>skin(b.dataset.k));if(["perplexity","todoist","linear"].includes(location.hash.slice(1)))skin(location.hash.slice(1));
+render();
+</script></body></html>
