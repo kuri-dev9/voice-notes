@@ -45,6 +45,8 @@ window.addEventListener("unhandledrejection", e => clog("js_reject", { msg: errN
 let activeViewId = null;
 let rec = null; // 진행 중인 녹음 상태 (stream 또는 legacy)
 
+let page = "new";  // 지금 보는 화면 (showTab)
+const newBtn = document.querySelector(".new-btn");
 const recBtns = document.querySelectorAll(".rec-btn");
 const statusEls = document.querySelectorAll(".status-el");
 const spkSelects = document.querySelectorAll(".spk-select");
@@ -53,8 +55,6 @@ const summaryEl = document.querySelector(".result-summary");
 const resultSpkEl = document.querySelector(".result-spk");
 const resultSpkSelect = document.querySelector(".result-spk-select");
 const histListEl = document.querySelector(".hist-list");
-const histListMobileEl = document.querySelector(".hist-list-mobile");
-const resultViewsEl = document.querySelector(".result-views");
 const activityEls = document.querySelectorAll(".live-activity");
 
 // ---------------------------------------------------------------------------
@@ -111,17 +111,19 @@ function progressHtml(data) {
 }
 const transcriptCard = document.querySelector(".card-transcript");
 const summaryCard = document.querySelector(".card-summary");
+const colsEl = document.querySelector(".cols");
+const resultViewsEl = document.querySelector(".views");
+const taskHost = document.querySelector(".task-host");  // ⋯ 메뉴에서 연 칸(텍스트 다시 만들기)이 들어간다
 
-// 끝난 녹음은 요약만 먼저 보이고, 화자별 대화 줄과 화자 수 맞추기는 "대화 내용"에서 본다.
-// 녹음 중(실시간 글자)과 녹음 후 업로드 중에는 둘 다 그대로 보인다.
+// 넓은 화면은 대화와 요약을 나란히, 좁은 화면(860px 이하)은 탭으로 하나씩 보여 준다 (어느 쪽을 감출지는 CSS가 정한다)
 let resultView = "summary";
 let viewedId = null;
 let viewedStage = null;
 const PENDING = new Set(["transcribing", "summarizing", "queued", "converting"]);  // recording은 비정상 종료로 남을 수 있어 넣지 않는다
 function applyResultView(recordShown) {
-  resultViewsEl.hidden = !recordShown;
-  transcriptCard.hidden = recordShown && resultView !== "transcript";
-  summaryCard.hidden = recordShown && resultView !== "summary";
+  const one = recordShown && colsEl.classList.contains("one");  // 글이 아직 없으면 요약 칸도 없다
+  resultViewsEl.hidden = !recordShown || one;
+  colsEl.dataset.view = !recordShown || one ? "transcript" : resultView;
   resultViewsEl.querySelectorAll(".rv-btn").forEach(b => {
     b.classList.toggle("active", b.dataset.view === resultView);
     b.setAttribute("aria-selected", String(b.dataset.view === resultView));
@@ -132,12 +134,11 @@ function setResultView(view) {
   if (view !== "transcript") stopPick();
   applyResultView(true);
   document.querySelectorAll(".line-editor textarea, .sum-editor textarea").forEach(autoGrow);  // 감춰진 동안에는 높이를 못 잰다
-  resultViewsEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
 resultViewsEl.querySelectorAll(".rv-btn").forEach(b => b.addEventListener("click", () => setResultView(b.dataset.view)));
 
 // ---------------------------------------------------------------------------
-// 제목과 내용: 왼쪽(폰은 녹음 카드) 칸은 "다음에 녹음할·지금 녹음 중인" 회의, 결과 위 칸은 "보고 있는" 녹음의 것이다.
+// 제목과 메모: 새 녹음·녹음 중 화면의 칸은 "다음에 녹음할·지금 녹음 중인" 회의, 회의 화면 머리글은 "보고 있는" 녹음의 것이다.
 // 적는 대로 저장한다: 먼저 이 브라우저(localStorage)에 남기고 서버로 보낸다. 서버가 받으면 지운다 (새로고침·연결 끊김 대비)
 // ---------------------------------------------------------------------------
 const noteCard = document.querySelector(".note-card");
@@ -146,7 +147,7 @@ const hintHost = document.querySelector(".hint-host");
 const nextNoteEls = [...document.querySelectorAll(".next-note")];
 const noteVals = el => ({ title: el.querySelector(".nf-title").value, note: el.querySelector(".nf-note").value });
 const readStore = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch { return d; } };
-let noteTarget = null;  // 왼쪽 칸이 가리키는 녹음 id. null이면 아직 시작하지 않은 다음 녹음
+let noteTarget = null;  // 새 녹음 칸이 가리키는 녹음 id. null이면 아직 시작하지 않은 다음 녹음
 let noteTimer = null, noteSending = false;
 
 function setNextNote(v) {
@@ -156,7 +157,7 @@ function setNextNote(v) {
     el.querySelector(".note-state").textContent = "";
   });
 }
-function bindNextNote(id, vals) {  // id의 녹음이 왼쪽 칸을 쓴다. id가 없으면 다음 녹음을 위해 비운다
+function bindNextNote(id, vals) {  // id의 녹음이 새 녹음 칸을 쓴다. id가 없으면 다음 녹음을 위해 비운다
   noteTarget = id || null;
   if (!id) localStorage.removeItem("vn.nextnote");
   if (!id || vals) setNextNote(vals || {});
@@ -217,40 +218,75 @@ nextNoteEls.forEach(el => el.addEventListener("input", e => {
 setNextNote(readStore("vn.nextnote", {}));
 
 let viewedData = null;
+const titleEl = noteCard.querySelector(".nf-title");
 noteCard.addEventListener("input", e => {
   if (!viewedId) return;
-  const key = e.target.classList.contains("nf-title") ? "title" : "note";
+  const key = e.target === titleEl ? "title" : "note";
+  if (key === "title" && /\n/.test(e.target.value)) e.target.value = e.target.value.replace(/\s*\n\s*/g, " ");  // 붙여 넣은 줄바꿈
   noteState(viewedId, "");
   if (viewedData) viewedData[key] = e.target.value.trim();
-  if (key === "title") {
+  if (key === "title") {  // 제목을 적으면 요약이 지은 제목은 감춘다 (제목은 한 곳에만)
     const h = summaryEl.querySelector(".sum-title");
-    if (h && e.target.value.trim()) h.textContent = e.target.value.trim();
-  } else autoGrow(e.target);
+    if (h) h.hidden = !!e.target.value.trim();
+  }
+  autoGrow(e.target);
   queueNote(viewedId, { [key]: e.target.value });
 });
+titleEl.addEventListener("keydown", e => { if (!e.isComposing && (e.key === "Enter" || e.key === "Escape")) { e.preventDefault(); titleEl.blur(); } });
+window.addEventListener("resize", () => autoGrow(titleEl));
+document.querySelectorAll(".memo-btn").forEach(b => b.addEventListener("click", () => {
+  const box = b.closest(".note-card, .next-note"), memo = box.querySelector(".memo");
+  memo.hidden = !memo.hidden;
+  b.textContent = memo.hidden ? "메모 보기" : "메모 닫기";
+  if (!memo.hidden) { const t = memo.querySelector("textarea"); autoGrow(t); t.focus(); }
+}));
+// 머리글: 제목(눌러서 고치기), 날짜·길이·언어·사람 수, 메모, 복사·게시·⋯
 function drawNoteCard(data, changed) {
   noteCard.hidden = !data.id || !!rec;
   if (noteCard.hidden) return;
-  if (changed) noteCard.querySelector(".note-state").textContent = "";
+  if (changed) {
+    noteCard.querySelector(".note-state").textContent = "";
+    noteCard.querySelector(".memo").hidden = true;
+    noteCard.querySelector(".memo-btn").textContent = "메모 보기";
+  }
+  const langs = data.mode === "translate" ? (data.langs || []) : data.stt_langs || ["ko"];
+  noteCard.querySelector(".note-meta").innerHTML = [dayStamp(data.created_at), data.duration && fmtDur(data.duration),
+    langs.map(l => LANG_NAME[l] || l).join("+"), data.mode === "translate" && "번역 녹음", data.filename, ""]
+    .filter((x, i, all) => x || i === all.length - 1).map(x => escapeHtml(x)).join(" · ");
+  const s = hasSummary(data), busy = data.status !== "done";
+  noteCard.querySelector(".head-copy").hidden = !s;
+  noteCard.querySelector(".head-pub").hidden = !s || busy;
   const mine = { title: data.title, note: data.note, ...readStore("vn.notes", {})[data.id] };
   for (const key of ["title", "note"]) {
     const f = noteCard.querySelector(".nf-" + key);
     if (!changed && document.activeElement === f) continue;  // 적는 중에는 건드리지 않는다
     f.value = mine[key] || "";
-    if (key === "note") autoGrow(f);
+    autoGrow(f);
   }
 }
 
-const SPEAKER_COLORS = ["#2563eb", "#16a34a", "#db2777", "#eab308", "#7c3aed",
-                        "#0891b2", "#ea580c", "#4f46e5", "#65a30d", "#be123c"];
+// 이름 글자색으로도 쓰므로 흰 바탕에서 잘 읽히는 색만
+const SPEAKER_COLORS = ["#005bab", "#18722b", "#a02e6d", "#8a5200", "#5645d4",
+                        "#00707a", "#b03a12", "#3a4a9f", "#566400", "#a3233b"];
 
+// 알림: 새 녹음·녹음 중 화면에는 글로 남고, 다른 화면에서는 아래에 잠깐 떴다가 사라진다
+const toastEl = document.querySelector(".toast");
+let toastTimer = null;
 function setStatus(text) {
   statusEls.forEach(el => el.textContent = text || "");
+  clearTimeout(toastTimer);
+  toastEl.hidden = !text || page === "new" || page === "translate" || (page === "notes" && !!rec);
+  toastEl.textContent = text || "";
+  if (text) toastTimer = setTimeout(() => { toastEl.hidden = true; }, Math.min(12000, 3000 + text.length * 70));
 }
+toastEl.addEventListener("click", () => { toastEl.hidden = true; });
 
 function setRecordingUi(isRecording) {
+  document.body.classList.toggle("recording", isRecording);
+  newBtn.textContent = isRecording ? "● 녹음 중 · 화면 보기" : "● 새 녹음";
+  newBtn.classList.toggle("recording", isRecording);
   recBtns.forEach(btn => {
-    btn.textContent = isRecording ? "녹음 중지" : "녹음 시작";
+    btn.textContent = isRecording ? "■ 녹음 중지" : "● 녹음 시작";
     btn.classList.toggle("recording", isRecording);
     btn.disabled = false;
   });
@@ -269,28 +305,21 @@ function setRecordingUi(isRecording) {
     stopPick();
     resultSpkEl.style.display = "none";
     viewedId = viewedStage = null;
-    noteCard.hidden = stepBar.hidden = true;
-    hintHost.innerHTML = "";
+    noteCard.hidden = stepBar.hidden = playerEl.hidden = true;
+    hintHost.innerHTML = taskHost.innerHTML = "";
+    colsEl.classList.remove("one");
     applyResultView(false);
+    closeTmp();
+    showTab(rec && rec.translate ? "translate" : "notes");
   }
 }
 
-// 사이드바/모바일 두 곳의 화자 수 선택을 같은 값으로 맞춘다
-spkSelects.forEach(sel => sel.addEventListener("change", () => {
-  spkSelects.forEach(other => other.value = sel.value);
-  // 끝난 녹음을 보고 있을 때 위쪽 칸을 바꾸면 그 녹음은 바뀌지 않는다: 결과 카드의 칸을 쓰라고 알려 준다
-  if (resultSpkEl.style.display !== "none") {
-    setStatus("이 값은 다음 녹음에 써요. 지금 결과는 '대화 내용'의 '화자 수 맞추기'에서 바꿔요.");
-    setResultView("transcript");
-    resultSpkEl.classList.add("flash");
-    resultSpkEl.scrollIntoView({ behavior: "smooth", block: "center" });
-    setTimeout(() => resultSpkEl.classList.remove("flash"), 2500);
-  }
-}));
 const numSpeakers = () => Number(spkSelects[0]?.value || 0);
 
 // 회의 언어: 멈춘 뒤 정밀 처리가 받아쓸 언어. 여러 언어는 느려서 지난번 선택을 기억하지 않는다: 새 녹음은 늘 한국어에서 시작하고,
 // 고르는 걸 깜빡하면 끝난 뒤 "외국어가 들려요"로 알려 준다
+const modeSelects = document.querySelectorAll(".mode-select");
+const recMode = () => modeSelects[0]?.value === "record" ? "record" : "live";
 const STT_LANG_OPTS = [["ko", "한국어"], ["ko,ja", "한국어 + 일본어"], ["ko,ja,en", "한국어 + 일본어 + 영어"]];
 let langUsed = false;
 const langSelects = document.querySelectorAll(".lang-select");
@@ -298,7 +327,15 @@ const sttLangs = () => langSelects[0]?.value || "ko";
 function setSttLangs(v) {
   langSelects.forEach(s => s.value = v);
   document.querySelectorAll(".lang-note").forEach(n => n.hidden = v === "ko");
+  drawSetNow();
 }
+// 접어 둔 "녹음 설정" 줄에 지금 고른 값을 보여 준다
+function drawSetNow() {
+  const n = numSpeakers();
+  document.querySelector(".set-now").textContent = [(STT_LANG_OPTS.find(([v]) => v === sttLangs()) || ["", ""])[1], `화자 수 ${n ? n + "명" : "자동"}`,
+    recMode() === "record" && "녹음 중 글 끔"].filter(Boolean).join(", ");
+}
+spkSelects.forEach(sel => sel.addEventListener("change", drawSetNow));
 langSelects.forEach(sel => {
   sel.innerHTML = STT_LANG_OPTS.map(([v, t]) => `<option value="${v}">${t}</option>`).join("");
   sel.addEventListener("change", () => setSttLangs(sel.value));
@@ -306,17 +343,17 @@ langSelects.forEach(sel => {
 setSttLangs("ko");  // 새로 고치면 브라우저가 앞서 고른 값을 되살리기도 한다
 
 // 녹음 방식: live(실시간 받아쓰기) | record(저전력, 녹음만 하고 멈춘 뒤 한 번에 받아씀). 마지막에 고른 값을 기억한다
-const modeSelects = document.querySelectorAll(".mode-select");
-const recMode = () => modeSelects[0]?.value === "record" ? "record" : "live";
 modeSelects.forEach(sel => {
   sel.value = localStorage.getItem("vn.mode") === "record" ? "record" : "live";
   sel.addEventListener("change", () => {
     modeSelects.forEach(o => o.value = sel.value);
     localStorage.setItem("vn.mode", sel.value);
     drawNotesEngine();
+    drawSetNow();
   });
 });
-// 녹음·요약 탭의 실시간 받아쓰기 엔진 표시: Apple(한국어, 이 Mac 안에서, GPU 안 씀) | Whisper(까닭).
+drawSetNow();
+// 새 녹음의 "녹음 설정"과 녹음 중 화면의 실시간 받아쓰기 엔진 표시: Apple(한국어, 이 Mac 안에서, GPU 안 씀) | Whisper(까닭).
 // 녹음 중에 Apple이 실패해 Whisper로 바뀌면 update 메시지로 바뀐 엔진과 까닭이 온다. 저전력(녹음만)이면 숨긴다
 const notesEngineEls = document.querySelectorAll(".notes-engine");
 let notesEngine = null;
@@ -345,6 +382,20 @@ function localStamp(iso) {
   const p2 = n => String(n).padStart(2, "0");
   return `${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`;
 }
+// 화면에 쓰는 날짜: 목록은 "오늘 15:00", 머리글은 "12월 16일 15:00"
+function dayStamp(iso, near) {
+  const d = new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(iso || "") ? iso : iso + "Z");
+  if (!iso || isNaN(d)) return "";
+  const now = new Date(), hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  const days = Math.round((new Date(now.getFullYear(), now.getMonth(), now.getDate()) - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 864e5);
+  const day = near && days === 0 ? "오늘" : near && days === 1 ? "어제"
+    : `${d.getFullYear() === now.getFullYear() ? "" : d.getFullYear() + "년 "}${d.getMonth() + 1}월 ${d.getDate()}일`;
+  return `${day} ${hm}`;
+}
+const fmtDur = sec => {
+  const m = Math.round(sec / 60);
+  return sec < 60 ? `${Math.round(sec)}초` : m < 60 ? `${m}분` : `${Math.floor(m / 60)}시간${m % 60 ? ` ${m % 60}분` : ""}`;
+};
 const fmtTime = sec => {
   sec = Math.floor(sec);
   const h = Math.floor(sec / 3600), m = Math.floor(sec / 60) % 60, s2 = String(sec % 60).padStart(2, "0");
@@ -495,7 +546,7 @@ async function continueStart(attempt, stream, ctx, resume) {
         stream.getTracks().forEach(t => t.stop());
         localStorage.removeItem("vn.active");
         recBtns.forEach(b => b.disabled = false);
-        setStatus("이어서 녹음할 녹음이 이미 마무리됐어요. 지난 기록에서 볼 수 있어요.");
+        setStatus("이어서 녹음할 녹음이 이미 마무리됐어요. 왼쪽 목록에서 볼 수 있어요.");
         loadHistory();
         return;
       }
@@ -823,13 +874,22 @@ function releaseAudio() {
 }
 
 function abortStream() {
-  const id = rec.id;
+  const id = rec.id, was = rec.translate;
   localStorage.removeItem("vn.active");
   releaseAudio();
   rec = null;
   bindNextNote(null);
   setRecordingUi(false);
-  if (id) pollRecording(id);
+  afterStop(id, was);
+}
+// 녹음이 끝난 뒤: 저장된 회의를 보여 준다. 번역 화면은 번역 글을 더 볼 수 있게 그대로 두고 여는 단추만 붙인다
+function afterStop(id, translated) {
+  if (!id) { if (page === "notes") showTab("new"); return; }
+  pollRecording(id);
+  if (!translated) { if (page === "new") showTab("notes"); return; }
+  trViewEl.insertAdjacentHTML("beforeend", `<button class="btn tr-open">저장된 회의 열기 →</button>`);
+  trViewEl.lastElementChild.addEventListener("click", () => (viewedId === id ? showTab("notes") : openRecording(id)));
+  trViewEl.scrollTop = trViewEl.scrollHeight;
 }
 
 // ---------------------------------------------------------------------------
@@ -858,8 +918,8 @@ function renderMapping(g) {
     <div class="gl-map-row"><span class="gl-map-label">자동 표기</span>${auto.map(f => chip(f, false)).join("") || `<span class="gl-map-none">없음 (약어·발음 표에 없는 용어)</span>`}</div>
     <div class="gl-map-row"><span class="gl-map-label">저장된 표기</span>${t.misheard_as.map(f => chip(f, true)).join("") || `<span class="gl-map-none">없음</span>`}</div>
     ${(t.keep_forms || []).length ? `<div class="gl-map-row"><span class="gl-map-label">바꾸지 않음</span>${t.keep_forms.map(f => `<span class="gl-form-chip">${escapeHtml(f)}<button data-keep="${escapeHtml(f)}" title="다시 바꾸게 하기">×</button></span>`).join("")}</div>` : ""}
-    <form class="gl-map-form"><input name="form" placeholder="이렇게 잘못 받아써요 (예: 핸도버)" autocomplete="off" maxlength="40"><button class="btn btn-ghost" type="submit">표기 추가</button></form>
-    <div class="gl-map-note">${g.fix_enabled ? "정밀 처리 뒤 이 표기들을 용어로 바꿔요. 이미 끝난 녹음은 '다시 처리'를 눌러야 바뀌어요." : "용어 고치기가 꺼져 있어요 (GLOSSARY_FIX=0)."} 한글이 들어간 표기만 바꾸는 데 써요.</div>`;
+    <form class="gl-map-form"><input name="form" placeholder="이렇게 잘못 받아써요 (예: 핸도버)" autocomplete="off" maxlength="40"><button class="btn" type="submit">표기 추가</button></form>
+    <div class="gl-map-note">${g.fix_enabled ? "정밀 처리 뒤 이 표기들을 용어로 바꿔요. 이미 끝난 녹음은 ⋯ 메뉴의 '용어집으로 고치기'를 눌러 주세요." : "용어 고치기가 꺼져 있어요 (GLOSSARY_FIX=0)."} 한글이 들어간 표기만 바꾸는 데 써요.</div>`;
   const path = `/api/glossary/terms/${encodeURIComponent(t.term)}/misheard`;
   box.querySelectorAll("button[data-keep]").forEach(b => b.addEventListener("click", async () => {
     renderGlossary(await safeFetchJson(`/api/glossary/terms/${encodeURIComponent(t.term)}/keep/${encodeURIComponent(b.dataset.keep)}`, { method: "DELETE" }, 0));
@@ -883,7 +943,7 @@ function renderMapping(g) {
 
 function renderGlossary(g) {
   const inPrompt = new Set(g.prompt.split(", ").filter(Boolean));
-  glCountEl.textContent = `· 힌트 ${inPrompt.size}개 / 전체 ${g.terms.length}개`;
+  glCountEl.textContent = `힌트 ${inPrompt.size}개 / 전체 ${g.terms.length}개`;
   glChipsEl.innerHTML = g.terms.map(t => {
     const cls = ["gl-chip", t.source === "manual" ? "manual" : t.source === "ai" ? "ai" : "", inPrompt.has(t.term) ? "" : "out"].join(" ");
     const tip = [`${t.count}회 등장`, t.misheard_as.length ? `잘못 받아쓴 표기: ${t.misheard_as.join(", ")}` : ""].filter(Boolean).join(" · ");
@@ -936,7 +996,7 @@ async function stopStream() {
   while (!(rec.ws && rec.ws.readyState === WebSocket.OPEN) && Date.now() < deadline) {
     await new Promise(r => setTimeout(r, 300));
   }
-  const id = rec.id;
+  const id = rec.id, was = rec.translate;
   if (rec.ws && rec.ws.readyState === WebSocket.OPEN) {
     rec.ws.send(JSON.stringify({ type: "stop" }));
     const waitUntil = Date.now() + 60000;
@@ -954,38 +1014,34 @@ async function stopStream() {
   bindNextNote(null);
   setRecordingUi(false);
   loadHistory();
-  if (id) pollRecording(id);
+  afterStop(id, was);
 }
 
-function lineHtml(speaker, html, pending) {
-  const label = speaker ? `화자 ${speaker}` : "…";
-  const color = speaker ? speakerColorByNum(speaker) : "#9ca3af";
-  return `<div class="transcript-line">
-    <div class="avatar${pending ? " pending" : ""}" style="background:${color}">${speaker || "…"}</div>
-    <div><div class="name" style="color:${color}">${escapeHtml(label)}</div><div class="text">${html}</div></div>
-  </div>`;
+function lineHtml(speaker, html) {
+  const color = speaker ? speakerColorByNum(speaker) : "#6b6963";
+  return `<div class="transcript-line plain"><span class="who" style="--c:${color}">${speaker ? `화자 ${speaker}` : "…"}</span><div class="text">${html}</div></div>`;
 }
 
 function renderLive() {
   if (!rec || rec.recordOnly) return;
   if (rec.translate) {
     renderTranslate();
-    transcriptEl.innerHTML = `<div class="empty-hint">'실시간 번역' 탭에서 녹음 중이에요.</div>`;
+    transcriptEl.innerHTML = `<div class="empty-hint">'실시간 번역' 화면에서 녹음 중이에요.</div>`;
     summaryEl.innerHTML = `<div class="empty-hint">요약은 녹음을 마친 뒤 버튼을 눌러 만들어요.</div>`;
     return;
   }
-  const atBottom = transcriptEl.getBoundingClientRect().bottom <= window.innerHeight + 80;
-  let html = rec.lines.map(l => lineHtml(l.speaker, escapeHtml(l.text), false)).join("");
+  const atBottom = transcriptCard.scrollHeight - transcriptCard.scrollTop - transcriptCard.clientHeight < 80;
+  let html = rec.lines.map(l => lineHtml(l.speaker, escapeHtml(l.text))).join("");
   const openText = rec.open.text ? escapeHtml(rec.open.text) : "";
   const tent = rec.tentative ? `<span class="tentative">${openText ? " " : ""}${escapeHtml(rec.tentative)}</span>` : "";
   if (openText || tent) {
     const last = rec.lines[rec.lines.length - 1];
     // 화자가 아직 안 정해졌으면 직전 화자 자리에 흐리게 표시
-    html += lineHtml(rec.open.speaker || (openText ? null : last && last.speaker), openText + tent, true);
+    html += lineHtml(rec.open.speaker || (openText ? null : last && last.speaker), openText + tent);
   }
   transcriptEl.innerHTML = html || `<div class="empty-hint">듣는 중...</div>`;
   summaryEl.innerHTML = `<div class="empty-hint">요약은 녹음을 마친 뒤 버튼을 눌러 만들어요.</div>`;
-  if (atBottom && rec.lines.length) transcriptEl.lastElementChild?.scrollIntoView({ block: "end" });
+  if (atBottom) transcriptCard.scrollTop = transcriptCard.scrollHeight;
 }
 
 // ---------------------------------------------------------------------------
@@ -1008,10 +1064,8 @@ const LANG_TAG = { ko: "KO", en: "EN", ja: "JA" };
 // 언어 쌍은 마지막에 고른 것을 기억한다 (일본어 회의가 이어질 때 매번 고르지 않게)
 if ([...trLangsSel.options].some(o => o.value === localStorage.getItem("vn.trlangs"))) trLangsSel.value = localStorage.getItem("vn.trlangs");
 trLangsSel.addEventListener("change", () => localStorage.setItem("vn.trlangs", trLangsSel.value));
-// 녹음·요약 탭의 "외국어 회의는 번역하며 녹음": 번역 탭으로 옮긴다 (번역 녹음도 같은 목록에 요약과 함께 저장된다)
-document.querySelectorAll(".go-translate").forEach(b => b.addEventListener("click", () => {
-  document.querySelector('.tab[data-tab="translate"]')?.click();
-}));
+// 새 녹음 화면의 "외국어 회의는 번역하며 녹음": 번역 화면으로 옮긴다 (번역 녹음도 같은 목록에 요약과 함께 저장된다)
+document.querySelector(".go-translate").addEventListener("click", () => showTab("translate"));
 
 trRecBtn.addEventListener("click", async () => {
   if (rec) {
@@ -1145,7 +1199,7 @@ trInstallBtn.addEventListener("click", async () => {
 trLangsSel.addEventListener("change", refreshSttStatus);
 refreshSttStatus();
 
-// 상태 글은 탭 안에도 보여 준다 (전체 화면에서는 위쪽 상태 줄이 안 보인다)
+// 상태 글은 번역 화면 안에도 보여 준다
 const statusObserver = new MutationObserver(() => { trStatusEl.textContent = statusEls[0]?.textContent || ""; });
 if (statusEls[0]) statusObserver.observe(statusEls[0], { childList: true, characterData: true, subtree: true });
 
@@ -1299,7 +1353,7 @@ async function pollRecording(id) {
       continue;
     }
     if (activeViewId !== id) return;
-    setStatus(statusLabel(data));
+    if (statusEls[0].textContent.startsWith("연결 불안정")) setStatus("");
     renderResult(data);
     if (!PENDING.has(data.status) && data.status !== "recording") {
       loadHistory();
@@ -1365,15 +1419,11 @@ function renderTranscript(text, fixes) {
   if (lines.length && matched.every(Boolean)) {
     return matched.map((m, i) => {
       const [, speaker, body] = m;
-      const color = speakerColor(speaker);
-      const initial = speaker.replace(/[^0-9]/g, "") || speaker[0];
-      return `<div class="transcript-line">
-        <div class="avatar" style="background:${color}">${escapeHtml(initial)}</div>
-        <div><div class="name" style="color:${color}">${escapeHtml(speaker)}</div><div class="text">${markFixed(escapeHtml(body), fixesOf(i))}</div></div>
-      </div>`;
+      return `<div class="transcript-line plain"><span class="who" style="--c:${speakerColor(speaker)}">${escapeHtml(speaker)}</span>
+        <div class="text">${markFixed(escapeHtml(body), fixesOf(i))}</div></div>`;
     }).join("");
   }
-  return `<div class="transcript-line"><div class="text">${markFixed(escapeHtml(text), fixes || [])}</div></div>`;
+  return `<div class="transcript-line plain"><div class="text">${markFixed(escapeHtml(text), fixes || [])}</div></div>`;
 }
 
 // "이번 녹음에서 고친 용어 N곳": 펼치면 원래 표기 → 바꾼 표기 (같은 것은 묶어서 횟수)
@@ -1381,7 +1431,7 @@ function glossaryFixHtml(data) {
   const all = data.glossary_fix || [];
   const fx = all.filter(f => !f.suggest);
   const sug = all.filter(f => f.suggest).length;
-  const sugNote = sug ? `<div class="gl-meta">흔한 낱말이라 바꾸지 않고 제안만 한 곳 ${sug}곳: "대화 내용"에서 점선 밑줄을 눌러 바꿀 수 있어요.</div>` : "";
+  const sugNote = sug ? `<div class="gl-meta">흔한 낱말이라 바꾸지 않고 제안만 한 곳 ${sug}곳: 대화에서 점선 밑줄을 눌러 바꿀 수 있어요.</div>` : "";
   if (!fx.length) return sugNote;
   const groups = new Map();
   fx.forEach(f => { const k = `${f.from}\u0000${f.to}`; groups.set(k, (groups.get(k) || 0) + 1); });
@@ -1390,32 +1440,20 @@ function glossaryFixHtml(data) {
     return `<li>${escapeHtml(from)} → <b>${escapeHtml(to)}</b>${n > 1 ? ` <span class="muted">${n}번</span>` : ""}</li>`;
   }).join("");
   return `<details class="gl-fixed"><summary>이번 녹음에서 고친 용어 ${fx.length}곳</summary><ul>${rows}</ul>
-    <div class="gl-meta">잘못 바뀐 곳은 "대화 내용"에서 노란 표시를 눌러 되돌려요.</div></details>` + sugNote;
+    <div class="gl-meta">잘못 바뀐 곳은 대화에서 노란 표시를 눌러 되돌려요.</div></details>` + sugNote;
 }
 
-// 끝난 녹음의 대화 줄: 이름(누르면 이름 붙이기)과 아바타(누르면 이 줄의 화자 바꾸기)
+// 끝난 녹음의 대화 줄: 시각(누르면 거기부터 듣기), 이름(누르면 이 줄의 화자 바꾸기·나누기·합치기), 글(누르면 고치기)
 const fmtClock = sec => fmtTime(sec || 0);
 function renderLines(data) {
-  const names = data.speaker_names || {};
-  const label = n => names[n] || `화자 ${n}`;
   const fixes = new Map();
   (data.glossary_fix || []).forEach(f => fixes.set(f.line, [...(fixes.get(f.line) || []), f]));
-  return `<div class="spk-panel"></div>` + carryNotes(data) + `<div class="lines-tools"><button class="btn btn-ghost pick-btn">줄 골라 화자 바꾸기</button>
-      <button class="btn btn-ghost termcheck-btn">용어집으로 고치기</button>
-      ${data.undo ? `<button class="btn btn-ghost undo-btn" title="바로 전 상태로 되돌려요">되돌리기: ${escapeHtml(data.undo)}</button>` : ""}
-      <label class="sus-toggle"><input type="checkbox"> 이상한 부분 표시</label></div><div class="termcheck"></div><div class="sus-list"></div>
-    <div class="lines-hint">글을 누르면 그 자리에서 고쳐요. 동그라미를 누르면 그 줄의 화자를 바꾸고, ⋯에서 줄을 나누거나 합쳐요.</div>` +
-    data.lines.map((l, i) => {
-      const color = speakerColorByNum(l.speaker);
-      return `<div class="transcript-line" data-i="${i}">
-        <label class="avatar avatar-btn" style="background:${color}" title="이 줄의 화자 바꾸기">${escapeHtml(names[l.speaker] ? names[l.speaker][0] : String(l.speaker))}
-          <select class="line-spk" data-i="${i}" aria-label="이 줄의 화자"><option value="${l.speaker}" selected>${escapeHtml(label(l.speaker))}</option></select></label>
-        <div><div class="name"><button class="name-btn" data-spk="${l.speaker}" style="color:${color}" title="이름 붙이기">${escapeHtml(label(l.speaker))}</button>
-          <span class="line-time">${fmtClock(l.start)}${l.edited ? " · 직접 정함" : ""}</span>${playBtn(l.start, l.end)}
-          ${l.orig != null ? `<button class="line-fixed" data-i="${i}" title="처음 글을 보거나 되돌려요">직접 고침</button>` : ""}<button class="line-more" data-i="${i}" aria-label="이 줄 나누기, 합치기, 고치기" title="나누기, 합치기, 고치기">⋯</button></div>
-          <div class="text" data-i="${i}">${markFixed(escapeHtml(l.text), fixes.get(i) || [], i)}${l.tr ? `<span class="tr-under">${escapeHtml(l.tr)}</span>` : ""}</div></div>
-      </div>`;
-    }).join("");
+  const time = (l, i) => (canListen ? `<button class="line-time" data-i="${i}" title="여기부터 듣기">${fmtClock(l.start)}</button>` : `<span class="line-time">${fmtClock(l.start)}</span>`);
+  return chipsHtml(data) + carryNotes(data) + `<div class="termcheck"></div><div class="sus-list"></div>` +
+    data.lines.map((l, i) => `<div class="transcript-line" data-i="${i}">${time(l, i)}
+        <div><button class="who line-who" data-i="${i}" style="--c:${speakerColorByNum(l.speaker)}" title="화자 바꾸기, 줄 나누기·합치기" aria-haspopup="menu">${escapeHtml(spkName(data, l.speaker))} ▾</button>${l.edited ? `<span class="line-tag">직접 정함</span>` : ""}
+          ${l.orig != null ? `<button class="line-fixed" data-i="${i}" title="처음 글을 보거나 되돌려요">직접 고침</button>` : ""}
+          <div class="text" data-i="${i}">${markFixed(escapeHtml(l.text), fixes.get(i) || [], i)}${l.tr ? `<span class="tr-under">${escapeHtml(l.tr)}</span>` : ""}</div></div></div>`).join("");
 }
 
 // ---------- 줄 글 그 자리에서 고치기 ----------
@@ -1490,10 +1528,10 @@ function openLineEditor(data, i, draft, at = 0, sus = null) {
     <textarea class="le-text" aria-label="이 줄의 글"></textarea>
     ${l.tr != null ? `<label class="le-label">한국어 번역<textarea class="le-tr"></textarea></label>` : ""}
     <label class="le-learn"><input type="checkbox"> 앞으로도 이렇게 고치기 (용어집에 기억)</label><div class="le-pairs"></div>
-    <div class="le-btns"><button class="btn btn-primary le-save">저장</button><button class="btn btn-ghost le-cancel">취소</button></div></div>`);
+    <div class="le-btns"><button class="btn btn-primary le-save">저장</button><button class="btn le-cancel">취소</button></div></div>`);
   const ed = textEl.nextElementSibling;
   if (sus) {
-    ed.insertAdjacentHTML("afterbegin", `<div class="sus-why"><span>${escapeHtml(sus.why)}${sus.b > sus.a ? `: "${escapeHtml(susText(data, sus))}"` : ""}</span><button class="btn btn-ghost sus-ok">괜찮음</button></div>`);
+    ed.insertAdjacentHTML("afterbegin", `<div class="sus-why"><span>${escapeHtml(sus.why)}${sus.b > sus.a ? `: "${escapeHtml(susText(data, sus))}"` : ""}</span><button class="btn sus-ok">괜찮음</button></div>`);
     ed.querySelector(".sus-ok").addEventListener("click", async () => {
       if (lineDirty() && !confirm("고친 글을 저장하지 않고 닫을까요?")) return;
       close();
@@ -1533,8 +1571,8 @@ function openLineEditor(data, i, draft, at = 0, sus = null) {
       if (viewedId !== data.id) return;
       renderResult(res);
       const fix = (res.learned || []).filter(x => x.mode === "fix"), sug = (res.learned || []).filter(x => x.mode !== "fix");
-      setStatus("저장했어요." + (fix.length ? ` 앞으로 ${fix.map(x => `"${x.from}"`).join(", ")}도 고쳐요. 이 녹음의 다른 줄은 '용어집으로 고치기'를 눌러 주세요.` : "")
-        + (sug.length ? ` ${sug.map(x => `"${x.from}"`).join(", ")}은(는) 흔한 말이라 바꾸지 않고 제안만 해요.` : "") + " 요약에는 '요약 다시 만들기'를 눌러야 반영돼요.");
+      setStatus("저장했어요." + (fix.length ? ` 앞으로 ${fix.map(x => `"${x.from}"`).join(", ")}도 고쳐요. 이 녹음의 다른 줄은 ⋯ 메뉴의 '용어집으로 고치기'를 눌러 주세요.` : "")
+        + (sug.length ? ` ${sug.map(x => `"${x.from}"`).join(", ")}은(는) 흔한 말이라 바꾸지 않고 제안만 해요.` : "") + "" + staleNote(data));
     } catch (e) { setStatus("저장 실패: " + e.message); btn.disabled = false; }
   };
   const cancel = () => { if (!lineDirty() || confirm("고친 글을 저장하지 않고 닫을까요?")) close(); };
@@ -1564,14 +1602,15 @@ async function revertLine(id, i) {
 // ---------- 용어집으로 고치기: 다시 받아쓰지 않고 바꿀 곳을 미리 보고 고른 것만 바꾼다 ----------
 async function openTermCheck(data) {
   const box = transcriptEl.querySelector(".termcheck");
-  if (box.innerHTML) { box.innerHTML = ""; return; }
+  setResultView("transcript");
   box.innerHTML = `<div class="tc-panel">바꿀 곳을 찾는 중...</div>`;
+  box.scrollIntoView({ block: "start" });
   let items;
   try { ({ items } = await safeFetchJson(`/api/recordings/${data.id}/termcheck`)); }
   catch (e) { box.innerHTML = `<div class="tc-panel">찾지 못했어요: ${escapeHtml(e.message)}</div>`; return; }
   if (!box.isConnected) return;
   if (!items.length) {
-    box.innerHTML = `<div class="tc-panel">지금 용어집으로 더 바꿀 곳이 없어요. 자주 틀리는 말은 "용어집" 탭에 넣거나, 줄을 고치면서 "앞으로도 이렇게 고치기"를 켜면 여기서 찾아요.</div>`;
+    box.innerHTML = `<div class="tc-panel">지금 용어집으로 더 바꿀 곳이 없어요. 자주 틀리는 말은 왼쪽 아래 "용어집"에 넣거나, 줄을 고치면서 "앞으로도 이렇게 고치기"를 켜면 여기서 찾아요.</div>`;
     return;
   }
   const groups = new Map();
@@ -1588,7 +1627,7 @@ async function openTermCheck(data) {
   }).join("");
   box.innerHTML = `<div class="tc-panel"><b>바꿀 수 있는 곳이에요. 고른 것만 바꿔요.</b>
     <div class="tc-note">누르면 앞뒤 글이 보여요. 확인이 필요한 것은 꺼 두었어요. 바꾼 뒤에도 노란 표시를 눌러 하나씩 되돌릴 수 있어요.</div>${rows}
-    <div class="le-btns"><button class="btn btn-primary tc-apply"></button><button class="btn btn-ghost tc-close">닫기</button></div></div>`;
+    <div class="le-btns"><button class="btn btn-primary tc-apply"></button><button class="btn tc-close">닫기</button></div></div>`;
   const apply = box.querySelector(".tc-apply");
   const sync = () => {
     let n = 0;
@@ -1616,7 +1655,7 @@ async function openTermCheck(data) {
         { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ picks }) }, 0);
       if (viewedId !== data.id) return;
       renderResult(res);
-      setStatus(`${res.changed}곳을 바꿨어요. 요약에도 반영하려면 '요약 다시 만들기'를 눌러 주세요.`);
+      setStatus(`${res.changed}곳을 바꿨어요.` + staleNote(res));
     } catch (e) { setStatus("바꾸기 실패: " + e.message); apply.disabled = false; }
   });
   sync();
@@ -1627,17 +1666,19 @@ async function openTermCheck(data) {
 // 많으면 심한 것부터 top개만 보이고 나머지는 "더 보기". 누르면 그 자리를 고른 채 고치기 칸이 열린다
 const susOn = () => localStorage.getItem("vn.suspect") !== "0";
 let susState = null;  // {id, items, limit}
+let susOpen = null;   // 목록을 펼쳐 둔 녹음 id
 const susText = (data, x) => data.lines[x.line].text.slice(x.a, x.b);
 
 async function loadSuspects(data) {
   const limit = susState && susState.id === data.id ? susState.limit : 0;
   const box = transcriptEl.querySelector(".sus-list");
-  box.innerHTML = limit ? "" : `<div class="tc-note">이상한 부분을 찾는 중...</div>`;
+  const open = susOpen === data.id;
+  box.innerHTML = limit || !open ? "" : `<div class="tc-note">이상한 부분을 찾는 중...</div>`;
   let d;
   try { d = await safeFetchJson(`/api/recordings/${data.id}/suspects`, undefined, 0); }
-  catch (e) { if (box.isConnected) box.innerHTML = `<div class="tc-note">이상한 부분을 찾지 못했어요: ${escapeHtml(e.message)}</div>`; return; }
+  catch (e) { if (box.isConnected && open) box.innerHTML = `<div class="tc-note">이상한 부분을 찾지 못했어요: ${escapeHtml(e.message)}</div>`; return; }
   if (!box.isConnected || !susOn() || (d.rev && d.rev !== data.lines_rev)) return;  // 그 사이 화면이나 대화가 바뀌었거나 껐다
-  susState = { id: data.id, items: d.items, limit: Math.max(limit, d.top), open: susState?.id === data.id && susState.open };
+  susState = { id: data.id, items: d.items, limit: Math.max(limit, d.top) };
   drawSuspects(data);
 }
 
@@ -1652,18 +1693,33 @@ function drawSuspects(data) {
   clearSuspects();
   const st = susState, box = transcriptEl.querySelector(".sus-list");
   const shown = st.items.slice(0, st.limit), rest = st.items.length - shown.length;
-  if (!shown.length) { box.innerHTML = `<div class="tc-note">이상해 보이는 부분이 없어요.</div>`; return; }
   shown.forEach((x, k) => paintSuspect(data, x, k));
+  if (susOpen !== data.id) return;
+
   const ctx = x => { const t = data.lines[x.line].text;
     return x.b > x.a ? `<b>${escapeHtml(t.slice(x.a, x.b))}</b>` : `…${escapeHtml(t.slice(Math.max(0, x.a - 15), x.a))} <b>⋯</b> ${escapeHtml(t.slice(x.a, x.a + 15))}…`; };
-  box.innerHTML = `<details class="tc-panel"${st.open ? " open" : ""}><summary>이상해 보이는 부분 ${st.items.length}곳${rest > 0 ? ` 중 심한 ${shown.length}곳` : ""}</summary>
+  box.innerHTML = !shown.length ? `<div class="tc-panel">이상해 보이는 부분이 없어요. <button class="link sus-close">닫기</button></div>` : `<div class="tc-panel"><b>이상해 보이는 부분 ${st.items.length}곳${rest > 0 ? ` 중 심한 ${shown.length}곳` : ""}</b>
     <div class="tc-note">틀렸다는 뜻은 아니에요. 누르면 그 자리를 고칠 수 있고, 맞으면 "괜찮음"을 눌러 지워요.</div>
     ${shown.map((x, k) => `<button class="sus-row" data-k="${k}"><span class="muted">${fmtClock(x.start)}</span> ${ctx(x)} <span class="muted">${escapeHtml(x.why)}</span></button>`).join("")}
-    ${rest > 0 ? `<button class="btn btn-ghost sus-more">${rest}곳 더 보기</button>` : ""}</details>`;
-  box.querySelector("details").addEventListener("toggle", e => { st.open = e.target.open; });
+    ${rest > 0 ? `<button class="btn sus-more">${rest}곳 더 보기</button>` : ""}<div class="le-btns"><button class="btn sus-close">닫기</button></div></div>`;
+  box.querySelector(".sus-close").addEventListener("click", () => { susOpen = null; box.innerHTML = ""; });
   box.querySelectorAll(".sus-row").forEach(b => b.addEventListener("click", () => openSuspect(data, shown[b.dataset.k])));
   const more = box.querySelector(".sus-more");
   if (more) more.addEventListener("click", () => { st.limit = st.items.length; drawSuspects(data); });
+}
+
+// ⋯ 메뉴: 이상한 부분 보기 / 표시 켜고 끄기
+function showSuspects(data) {
+  setResultView("transcript");
+  susOpen = data.id;
+  localStorage.setItem("vn.suspect", "1");
+  if (susState && susState.id === data.id) drawSuspects(data); else loadSuspects(data);
+  transcriptEl.querySelector(".sus-list").scrollIntoView({ block: "start" });
+}
+function toggleSuspects(data) {
+  const on = !susOn();
+  localStorage.setItem("vn.suspect", on ? "1" : "0");
+  if (on) loadSuspects(data); else { susOpen = null; clearSuspects(); }
 }
 
 function paintSuspect(data, x, k) {
@@ -1719,14 +1775,7 @@ async function okSuspect(data, x) {
 }
 
 function bindLines(data) {
-  const tg = transcriptEl.querySelector(".sus-toggle input");
-  tg.checked = susOn();
-  tg.addEventListener("change", () => {
-    localStorage.setItem("vn.suspect", tg.checked ? "1" : "0");
-    if (tg.checked) loadSuspects(data); else clearSuspects();
-  });
   if (susOn()) loadSuspects(data);
-  transcriptEl.querySelector(".termcheck-btn").addEventListener("click", () => openTermCheck(data));
   transcriptEl.querySelectorAll(".text[data-i]").forEach(t => t.addEventListener("click", e => {
     const sus = e.target.closest(".sus, .sus-gap");
     if (sus && !e.target.closest("mark[data-line]") && window.getSelection().isCollapsed) { openSuspect(data, susState.items[sus.dataset.k]); return; }
@@ -1751,7 +1800,7 @@ function bindLines(data) {
     form.append("action", action);
     try {
       renderResult(await safeFetchJson(`/api/recordings/${data.id}/termfix`, { method: "POST", body: form }, 0));
-      setStatus(done + " 요약에도 반영하려면 '요약 다시 만들기'를 눌러 주세요.");
+      setStatus(done + staleNote(data));
     } catch (e) { setStatus("용어 고치기 실패: " + e.message); }
   };
   transcriptEl.querySelectorAll("mark[data-line]").forEach(m => {
@@ -1783,10 +1832,8 @@ function glossaryAddedHtml(data) {
 // 녹음 후 화자 수 선택: 정밀 처리가 찾은 목소리 묶음(data.voices개)을 고른 인원수로 다시 묶는다.
 // 처리 중이거나 목소리 묶음 정보가 없는 예전 기록이면 숨긴다.
 function renderSpeakerPicker(data) {
-  if (rec || data.status !== "done" || !data.voices) {
-    resultSpkEl.style.display = "none";
-    return;
-  }
+  resultSpkEl.style.display = "none";
+  if (rec || data.status !== "done" || !data.voices) return;
   const opts = [`<option value="0">자동</option>`];
   for (let n = 1; n <= data.voices; n++) opts.push(`<option value="${n}">${n}명</option>`);
   resultSpkSelect.innerHTML = opts.join("");
@@ -1797,8 +1844,10 @@ function renderSpeakerPicker(data) {
   resultSpkSelect.dataset.was = resultSpkSelect.value;
   resultSpkEl.querySelector(".result-spk-hint").textContent =
     `지금 ${data.speakers || 1}명 · 찾은 목소리 ${data.voices}개` + (data.pins ? ` · 직접 정한 ${data.pins}줄과 이름은 다시 나눈 뒤에도 이어 붙여요` : "");
-  resultSpkEl.style.display = "";
+  if (spkOpen === data.id) resultSpkEl.style.display = "";
 }
+let spkOpen = null;  // ⋯ 메뉴에서 "화자 수 다시 맞추기"를 연 녹음 id
+resultSpkEl.querySelector(".result-spk-close").addEventListener("click", () => { spkOpen = null; resultSpkEl.style.display = "none"; });
 
 resultSpkSelect.addEventListener("change", async () => {
   const { id, was } = resultSpkSelect.dataset;
@@ -1826,7 +1875,7 @@ resultSpkSelect.addEventListener("change", async () => {
     }
     const data = await safeFetchJson(`/api/recordings/${id}/speakers`, { method: "POST", body: form }, 0);
     if (activeViewId !== id) return;
-    setStatus(statusLabel(data));
+    setStatus(`화자를 다시 묶었어요. 지금 ${data.speakers || 1}명이에요.`);
     renderResult(data);
     loadHistory();
     if (data.status === "summarizing") pollRecording(id);
@@ -1841,18 +1890,22 @@ function renderResult(data) {
   const stage = hasSummary(data) || (data.status === "summarizing" && !data.translating) || data.summary_error ? "summary" : "transcript";
   const opened = data.id !== viewedId;
   if (opened || stage !== viewedStage) resultView = stage;
-  if (opened) { stopSound(); stopPick(); }
+  if (opened || data.lines_rev !== (viewedData || {}).lines_rev) closeTmp();  // 처리 중 다시 그릴 때 열어 둔 메뉴는 그대로 둔다
+  taskHost.innerHTML = "";
+  if (opened) { stopSound(); stopPick(); spkOpen = susOpen = null; }
   viewedId = data.id || null;
   viewedStage = stage;
   viewedData = data;
+  colsEl.classList.toggle("one", !data.transcript && !hasSummary(data));
   applyResultView(!!data.id && !rec);
   drawNoteCard(data, opened);
   drawStep(data, opened);
   renderSpeakerPicker(data);
+  drawPlayer(data, opened);
+  if (!data.id && !data.status && page === "notes") showTab("new");  // 보던 녹음을 지웠다
   if (data.transcript) {
     transcriptEl.innerHTML = (data.status === "done" && (data.lines || []).length ? renderLines(data)
-      : renderTranscript(data.transcript, data.status === "done" ? data.glossary_fix : null)) +
-"";
+      : renderTranscript(data.transcript, data.status === "done" ? data.glossary_fix : null));
     if (data.draft) transcriptEl.insertAdjacentHTML("afterbegin", `<div class="lines-hint">임시 글이에요. 녹음 중에 빠르게 받아쓴 글이라, 텍스트로 만들면 더 정확한 글로 바뀌어요.</div>`);
   } else if (data.status === "recording") {
     transcriptEl.innerHTML = `<div class="empty-hint">녹음 중인 기록이에요.</div>`;
@@ -1867,58 +1920,27 @@ function renderResult(data) {
                  ...(data.gaps || []).map(g => `${fmtTime(g.at)}에서 끊김${g.lost ? ` (약 ${fmtTime(g.lost)} 녹음 안 됨)` : ""}`)];
   const mutedNote = stops.length ? `<div class="muted-note">녹음이 멈춘 구간: ${stops.join(" · ")}</div>` : "";
   if (mutedNote) transcriptEl.insertAdjacentHTML("afterbegin", mutedNote);
-  const openBtn = label => data.transcript ? `<button class="btn btn-ghost open-transcript">${label}</button>` : "";
-  const langNote = (data.stt_langs || []).length > 1
-    ? `<div class="summary-src">받아쓴 언어: ${data.stt_langs.map(l => LANG_NAME[l] || l).join(" + ")}${data.tr_failed ? ` · 번역하지 못한 줄 ${data.tr_failed}개 ('요약 만들기'를 누르면 다시 번역해요)` : ""}</div>` : "";
+  const langNote = data.tr_failed ? `<div class="summary-src">번역하지 못한 줄 ${data.tr_failed}개 (요약을 만들면 다시 번역해요)</div>` : "";
   prepSummary(data);
   if (data.status === "summarizing") {
     // 앞서 만든 요약은 새로 만드는 동안에도 볼 수 있게 둔다 (고치기만 막는다)
     summaryEl.innerHTML = `<div class="empty-hint">${data.translating ? "번역이 끝나면 요약을 만들 수 있어요." : "요약을 만드는 중이에요." + (hasSummary(data) ? " 아래는 앞서 만든 요약이에요." : "")}</div>`
-      + (hasSummary(data) ? summaryHtml(data, true) : openBtn("대화 내용 보기"));
+      + (hasSummary(data) ? summaryHtml(data, true) : "");
   } else if (data.status === "done") {
     const err = data.summary_error ? `<p class="error-text">요약을 만들지 못했어요: ${escapeHtml(data.summary_error)}</p>` : "";
     summaryEl.innerHTML = err + langNote + (hasSummary(data) ? summaryHtml(data)
-      : (err ? "" : `<div class="empty-hint">아직 요약이 없어요. 글과 화자를 확인한 뒤 '요약 만들기'를 눌러 주세요.</div>`) + openBtn("대화 내용 보기"))
+      : (err ? "" : `<div class="empty-hint">아직 요약이 없어요. 글과 화자를 확인한 뒤 '요약 만들기'를 눌러 주세요.</div>`))
       + glossaryFixHtml(data) + glossaryAddedHtml(data);
     summaryEl.querySelectorAll(".sum-editor textarea").forEach(autoGrow);
     loadGlossary();
   } else if (data.status === "error") {
-    summaryEl.innerHTML = `
-      <p class="error-text">처리 실패: ${escapeHtml(data.error || "알 수 없는 오류")}</p>
-      <button class="retry-btn" id="retryBtn">다시 시도</button>`;
-    const retryBtn = document.getElementById("retryBtn");
-    if (retryBtn) retryBtn.addEventListener("click", () => retryRecording(data.id));
+    summaryEl.innerHTML = hasSummary(data) ? summaryHtml(data, true) : `<div class="empty-hint">요약이 없어요.</div>`;
   } else {
-    summaryEl.innerHTML = `<div class="empty-hint">${data.id ? "요약은 글을 만든 뒤에 할 수 있어요." : "녹음한 뒤 텍스트로 만들고 요약해요."}</div>` + openBtn("대화 내용 보기");
+    summaryEl.innerHTML = `<div class="empty-hint">요약은 글을 만든 뒤에 할 수 있어요.</div>`;
   }
   if (data.status === "converting") transcriptEl.innerHTML = `<div class="empty-hint">올린 파일에서 소리를 뽑는 중이에요.</div>`;
-  if (data.filename) summaryEl.insertAdjacentHTML("afterbegin", `<div class="summary-src">📄 ${escapeHtml(data.filename)}</div>`);
-  if ((data.status === "done" || data.status === "error") && data.id) {
-    // 지금 용어집·거르기로 처음부터 다시 받아쓰기. 덮어쓰기 전 결과는 하나 보관해 되돌릴 수 있다
-    summaryEl.insertAdjacentHTML("beforeend", `<div class="reproc-row">
-      ${data.status === "done" && data.transcript ? `<button class="btn btn-ghost resum-btn">${hasSummary(data) ? "요약 다시 만들기" : "요약 만들기"}</button>` : ""}
-      ${data.status === "done" && (data.lines || []).length ? `<button class="btn btn-ghost goto-termcheck">용어집으로 고치기</button>` : ""}
-      ${data.mode === "translate" ? "" : `<button class="btn btn-ghost reproc-btn">다시 처리</button>`}
-      ${data.status === "done" && data.transcript ? `<a class="btn btn-ghost" href="/api/recordings/${data.id}/export?fmt=md&tz=${new Date().getTimezoneOffset()}" download>내보내기 .md</a>
-      <a class="btn btn-ghost" href="/api/recordings/${data.id}/export?fmt=txt&tz=${new Date().getTimezoneOffset()}" download>.txt</a>` : ""}
-      ${data.prev ? `<button class="btn btn-ghost restore-btn">이전 결과로 되돌리기</button>` : ""}</div>`);
-    const pb = summaryEl.querySelector(".reproc-btn");
-    if (pb) pb.addEventListener("click", () => toggleReprocPanel(data));
-    const tb = summaryEl.querySelector(".goto-termcheck");
-    if (tb) tb.addEventListener("click", () => {
-      setResultView("transcript");
-      if (!transcriptEl.querySelector(".termcheck").innerHTML) openTermCheck(data);
-    });
-    const sb = summaryEl.querySelector(".resum-btn");
-    if (sb) sb.addEventListener("click", () => askSummary(data));
-    const rb = summaryEl.querySelector(".restore-btn");
-    if (rb) rb.addEventListener("click", () => restoreRecording(data.id));
-  }
-  if (mutedNote) summaryEl.insertAdjacentHTML("afterbegin", mutedNote);
   drawLangHint(data);
   if (data.status === "done" && (data.lines || []).length) bindLines(data);
-  const ob = summaryEl.querySelector(".open-transcript");
-  if (ob) ob.addEventListener("click", () => setResultView("transcript"));
 }
 
 // ---------- 다음 단계: 텍스트로 만들기 → (화자·글 정리) → 요약 만들기 ----------
@@ -1930,24 +1952,29 @@ function drawStep(data, opened) {
     const why = st === "converting" ? "올린 파일에서 소리를 뽑는 중" : st === "queued" ? "차례를 기다리는 중 (실시간 받아쓰기 중인 녹음이 있으면 끝난 뒤 시작해요)"
       : st === "summarizing" ? (data.summary_wait ? "실시간 녹음이 끝나면 시작해요 (같은 GPU를 써서 기다려요)"
         : data.translating ? "외국어로 말한 줄을 한국어로 번역하는 중" : "요약하는 중" + (data.summary_step ? ` (${data.summary_step.join("/")}단계)` : "")) : "";
-    stepBar.innerHTML = st === "transcribing" ? `<b>녹음 전체를 들으며 글로 만드는 중이에요.</b>${progressHtml(data)}`
-      : `<div class="progress indet"><i></i></div><div class="progress-text">${why}...</div>`;
+    stepBar.innerHTML = `<div class="nx">${st === "transcribing" ? `<b>녹음 전체를 들으며 글로 만드는 중이에요.</b>${progressHtml(data)}`
+      : `<div class="progress indet"><i></i></div><div class="progress-text">${why}...</div>`}</div>`;
   } else if (st === "recorded") {
     if (!opened && stepBar.querySelector(".make-text")) return;  // 고르던 값을 그대로 둔다
     const cur = (data.stt_langs || ["ko"]).join(",");
     const spk = [["0", "자동"], ...Array.from({ length: 10 }, (_, i) => [String(i + 1), `${i + 1}명`])];
-    stepBar.innerHTML = `<b>녹음을 저장했어요${data.duration ? ` (${fmtTime(data.duration)})` : ""}.</b>
-      <span class="step-sub">${data.interrupted ? "녹음 중에 서버가 다시 시작돼서 여기까지만 저장됐어요. " : ""}제목과 내용을 적어 두면 받아쓰기와 요약에 참고해요.</span>
-      <div class="step-row"><label>회의 언어 <select class="mt-langs">${STT_LANG_OPTS.map(([v, t]) => `<option value="${v}"${v === cur ? " selected" : ""}>${t}</option>`).join("")}</select></label>
-        <label>화자 수 <select class="mt-spk">${spk.map(([v, t]) => `<option value="${v}"${v === String(data.num_speakers || 0) ? " selected" : ""}>${t}</option>`).join("")}</select></label>
-        <button class="btn btn-primary make-text">텍스트로 만들기</button></div>`;
+    stepBar.innerHTML = `<div class="nx">${data.interrupted ? "녹음 중에 서버가 다시 시작돼서 여기까지만 저장됐어요. " : "녹음이 저장됐어요. "}이제 텍스트로 만들 수 있어요.
+        <span class="step-sub">제목과 메모를 적어 두면 더 정확해요.</span></div>
+      <button class="btn btn-primary make-text">텍스트로 만들기</button>
+      <details><summary>만들기 설정 · <span class="mt-now"></span></summary><div class="step-row"><label>회의 언어 <select class="mt-langs">${STT_LANG_OPTS.map(([v, t]) => `<option value="${v}"${v === cur ? " selected" : ""}>${t}</option>`).join("")}</select></label>
+        <label>화자 수 <select class="mt-spk">${spk.map(([v, t]) => `<option value="${v}"${v === String(data.num_speakers || 0) ? " selected" : ""}>${t}</option>`).join("")}</select></label></div></details>`;
+    const sels = [...stepBar.querySelectorAll("select")];
+    const now = () => { stepBar.querySelector(".mt-now").textContent = `${sels[0].selectedOptions[0].text}, 화자 수 ${sels[1].selectedOptions[0].text}`; };
+    sels.forEach(x => x.addEventListener("change", now));
+    now();
     stepBar.querySelector(".make-text").addEventListener("click", e => makeText(data.id, e.target));
+  } else if (st === "error") {
+    stepBar.innerHTML = `<div class="nx"><span class="error-text">처리하지 못했어요: ${escapeHtml(data.error || "알 수 없는 오류")}</span></div><button class="btn btn-primary retry-go">다시 시도</button>`;
+    stepBar.querySelector(".retry-go").addEventListener("click", () => retryRecording(data.id));
   } else if (st === "done" && data.transcript && !hasSummary(data)) {
-    stepBar.innerHTML = `<b>글이 준비됐어요. 화자를 확인해 주세요.</b> <span class="step-sub">아래 '화자 정리' 칸에서 이름을 적고 틀린 글을 고친 뒤 요약하면 더 정확해요.</span>
-      <div class="step-row"><button class="btn btn-primary make-sum">요약 만들기</button></div>`;
+    stepBar.innerHTML = `<div class="nx">화자 이름을 확인한 뒤 요약을 만드세요.</div><button class="btn btn-primary make-sum">요약 만들기</button>`;
   } else if (st === "done" && data.summary_stale) {
-    stepBar.innerHTML = `<b>대화가 바뀌었어요. 요약을 다시 만들까요?</b> <span class="step-sub">지금 요약은 바뀌기 전 대화로 만든 거예요.</span>
-      <div class="step-row"><button class="btn btn-primary make-sum">요약 다시 만들기</button></div>`;
+    stepBar.innerHTML = `<div class="nx">대화가 바뀌었어요. <span class="step-sub">지금 요약은 바뀌기 전 대화로 만든 거예요.</span></div><button class="btn btn-primary make-sum">요약 다시 만들기</button>`;
   } else stepBar.hidden = true;
   const mb = stepBar.querySelector(".make-sum");
   if (mb) mb.addEventListener("click", () => askSummary(data));
@@ -1992,22 +2019,22 @@ async function copyText(text) {
   }
 }
 
-// "다시 처리"를 누르면 어떤 언어로 받아쓸지 고르는 칸을 펼친다 (지난번에 고른 언어가 먼저 골라져 있다)
+// ⋯ 메뉴의 "텍스트 다시 만들기"를 누르면 어떤 언어로 받아쓸지 고르는 칸을 펼친다 (지난번에 고른 언어가 먼저 골라져 있다)
 function toggleReprocPanel(data, preset) {
-  const old = summaryEl.querySelector(".reproc-panel");
+  const old = taskHost.querySelector(".reproc-panel");
   if (old) { old.remove(); if (!preset) return; }
   const cur = preset || (data.stt_langs || ["ko"]).join(",");
   const edited = (data.lines || []).filter(l => l.orig != null).length, pins = data.pins || 0;
   const named = Object.keys(data.speaker_names || {}).length;
-  summaryEl.insertAdjacentHTML("beforeend", `<div class="reproc-panel">
+  taskHost.insertAdjacentHTML("beforeend", `<div class="reproc-panel">
     <b>저장된 녹음을 처음부터 다시 받아써요</b>
     <label>말한 언어 <select class="reproc-langs">${STT_LANG_OPTS.map(([v, t]) => `<option value="${v}"${v === cur ? " selected" : ""}>${t}</option>`).join("")}</select></label>
     <div class="reproc-lang-note"></div>
     ${edited ? `<div class="reproc-warn">직접 고친 줄 ${edited}개의 고친 내용이 사라져요.</div>` : ""}
     ${pins || named ? `<div class="reproc-hint">${[named && `이름 ${named}개`, pins && `직접 정한 화자 ${pins}줄`].filter(Boolean).join("와 ")}은 시각을 맞춰 새 글에 다시 붙여요. 맞는 자리가 없는 곳은 끝난 뒤 몇 곳인지 알려 줘요.</div>` : ""}
-    <div class="reproc-hint">지금 용어집과 위에 적은 제목·내용으로 다시 해요. ${hasSummary(data) ? "요약은 그대로 두고, 끝나면 다시 만들지 물어봐요. " : ""} 지금 결과는 하나 보관해서 되돌릴 수 있어요.</div>
-    <div class="reproc-row"><button class="btn btn-primary reproc-go">다시 처리 시작</button><button class="btn btn-ghost reproc-cancel">취소</button></div></div>`);
-  const panel = summaryEl.querySelector(".reproc-panel");
+    <div class="reproc-hint">지금 용어집과 위에 적은 제목·메모로 다시 해요. ${hasSummary(data) ? "요약은 그대로 두고, 끝나면 다시 만들지 물어봐요. " : ""} 지금 결과는 하나 보관해서 되돌릴 수 있어요.</div>
+    <div class="reproc-row"><button class="btn btn-primary reproc-go">다시 만들기 시작</button><button class="btn reproc-cancel">취소</button></div></div>`);
+  const panel = taskHost.querySelector(".reproc-panel");
   const sel = panel.querySelector(".reproc-langs");
   const note = () => { panel.querySelector(".reproc-lang-note").textContent = sel.value === "ko" ? ""
     : "다른 언어로 말한 부분은 그 언어로 받아쓰고 한국어 번역을 붙여요. 한국어만 쓴 회의라면 '한국어'가 더 빠르고 정확해요."; };
@@ -2018,7 +2045,7 @@ function toggleReprocPanel(data, preset) {
   panel.scrollIntoView({ block: "nearest" });
 }
 
-// 한국어로만 받아쓴 녹음에서 외국어가 이어서 들리면 "다시 처리"를 제안한다. 서버가 결과를 보여 준 뒤에 확인하므로(lang_check),
+// 한국어로만 받아쓴 녹음에서 외국어가 이어서 들리면 텍스트를 다시 만들지 묻는다. 서버가 결과를 보여 준 뒤에 확인하므로(lang_check),
 // 끝날 때까지 가끔 물어보고 제안만 덧붙인다 (화면 전체를 다시 그리지 않아 고치던 글이 그대로다)
 let langCheckTimer = null;
 function drawLangHint(data) {
@@ -2042,9 +2069,9 @@ function drawLangHint(data) {
   const names = h.langs.map(l => LANG_NAME[l] || l).join("와 ");
   const at = (h.at || []).slice(0, 3).map(([a]) => fmtClock(a)).join(", ");
   hintHost.insertAdjacentHTML("afterbegin", `<div class="lang-hint"><b>${names}가 들려요.</b> 이 녹음은 한국어로만 받아썼어요${at ? ` (들린 곳: ${at}${h.at.length > 3 ? " 등" : ""})` : ""}.
-    언어를 바꿔 다시 처리할까요?<div class="le-btns"><button class="btn btn-primary lh-go">언어를 바꿔 다시 처리</button><button class="btn btn-ghost lh-close">닫기</button></div></div>`);
+    언어를 바꿔 텍스트를 다시 만들까요?<div class="le-btns"><button class="btn btn-primary lh-go">언어를 바꿔 다시 만들기</button><button class="btn lh-close">닫기</button></div></div>`);
   const box = hintHost.querySelector(".lang-hint");
-  box.querySelector(".lh-go").addEventListener("click", () => { setResultView("summary"); toggleReprocPanel(data, h.langs.includes("en") ? "ko,ja,en" : "ko,ja"); });
+  box.querySelector(".lh-go").addEventListener("click", () => toggleReprocPanel(data, h.langs.includes("en") ? "ko,ja,en" : "ko,ja"));
   box.querySelector(".lh-close").addEventListener("click", async () => {
     box.remove();
     delete data.lang_hint;
@@ -2062,14 +2089,14 @@ async function reprocessRecording(id, langs) {
     loadHistory();
     pollRecording(id);
   } catch (e) {
-    setStatus("다시 처리 요청 실패: " + e.message);
-    const go = summaryEl.querySelector(".reproc-go");
+    setStatus("텍스트 다시 만들기 실패: " + e.message);
+    const go = taskHost.querySelector(".reproc-go");
     if (go) go.disabled = false;
   }
 }
 
 async function restoreRecording(id) {
-  if (!confirm("다시 처리하기 전 결과로 되돌릴까요?")) return;
+  if (!confirm("텍스트를 다시 만들기 전 결과로 되돌릴까요?")) return;
   try {
     const data = await safeFetchJson(`/api/recordings/${id}/restore`, { method: "POST" }, 0);
     setStatus("이전 결과로 되돌렸어요");
@@ -2085,15 +2112,18 @@ async function restoreRecording(id) {
 let historyTimer = null;
 
 // ---------------------------------------------------------------------------
-// 지난 기록 목록: 이름 바꾸기·목록으로 옮기기·휴지통(⋯ 메뉴, 폰도 같은 메뉴), 사용자 목록 필터(전체 / 각 목록 / 휴지통),
-// 데스크톱은 녹음을 왼쪽 목록에 끌어다 놓기, 마우스를 올리면 짧은 요약(brief) 툴팁
+// 왼쪽 회의 목록: 이름 바꾸기·묶음(사용자 목록)으로 옮기기·휴지통(⋯ 메뉴), 묶음 고르기는 묶음이 있을 때만 위에 보인다.
+// 데스크톱은 회의를 끌면 왼쪽 아래에 뜨는 묶음이나 휴지통에 놓기, 마우스를 올리면 짧은 요약(brief) 툴팁
 // ---------------------------------------------------------------------------
 const BUSY = new Set(["recording", ...PENDING]);
 let allItems = [];
 let userLists = [];
-let listFilter = localStorage.getItem("vn.list") || "all";  // all | trash | 목록 id
+let listFilter = (localStorage.getItem("vn.list") || "all").replace("trash", "all");  // all | trash | 목록 id
 const listRowsEl = document.querySelector(".list-rows");
-const listSelectMobile = document.querySelector(".list-select-mobile");
+const listHead = document.querySelector(".list-head");
+const listSelect = document.querySelector(".list-select");
+const trashBtn = document.querySelector(".trash-btn");
+const sidebarEl = document.querySelector(".sidebar");
 const trashNoteEl = document.querySelector(".trash-note");
 const popMenu = document.querySelector(".pop-menu");
 const briefTip = document.querySelector(".brief-tip");
@@ -2124,9 +2154,25 @@ function openMenu(anchor, items) {
 function closeMenu() { popMenu.hidden = true; }
 document.addEventListener("click", e => { if (!popMenu.hidden && !popMenu.contains(e.target)) closeMenu(); });
 document.addEventListener("keydown", e => { if (e.key === "Escape") closeMenu(); });
+// 화자 이름을 넣는 작은 창. 안의 칸에 적는 동안은 그대로 있고 바깥을 누르면 닫힌다
+const popEl = document.querySelector(".pop");
+function openPop(anchor, html) {
+  closeMenu();
+  popEl.innerHTML = html;
+  popEl.hidden = false;
+  placePop(anchor);
+}
+function placePop(anchor) {
+  const r = anchor.getBoundingClientRect();
+  popEl.style.left = Math.max(8, Math.min(r.left, window.innerWidth - popEl.offsetWidth - 8)) + "px";
+  popEl.style.top = Math.max(8, Math.min(r.bottom + 6, window.innerHeight - popEl.offsetHeight - 8)) + "px";
+}
+function closePop() { popEl.hidden = true; }
+function closeTmp() { closeMenu(); closePop(); }
+document.addEventListener("pointerdown", e => { if (!popEl.hidden && !popEl.contains(e.target) && !e.target.closest(".chip")) closePop(); });
+document.addEventListener("keydown", e => { if (e.key === "Escape" && !e.isComposing) closePop(); });
 window.addEventListener("resize", closeMenu);
-document.querySelector(".main").addEventListener("scroll", closeMenu, { passive: true });
-document.querySelector(".sidebar").addEventListener("scroll", closeMenu, { passive: true });
+document.addEventListener("scroll", e => { if (e.target !== popMenu) closeMenu(); }, { capture: true, passive: true });
 
 async function act(promise, done) {
   try { await promise; if (done) setStatus(done); } catch (e) { setStatus(e.message); }
@@ -2134,7 +2180,6 @@ async function act(promise, done) {
 }
 
 function itemMenu(anchor, i) {
-  const busy = BUSY.has(i.status);
   if (i.deleted_at) {
     openMenu(anchor, [
       { label: "되살리기", run: () => act(safeFetchJson(`/api/recordings/${i.id}/untrash`, { method: "POST" }, 0), "되살렸어요") },
@@ -2147,34 +2192,75 @@ function itemMenu(anchor, i) {
     ]);
     return;
   }
+  openMenu(anchor, [
+    { label: "이름 바꾸기…", run: () => {
+      const name = prompt("회의 제목 (비우면 날짜로 보여요)", i.title || "");
+      if (name === null) return;
+      act(postForm(`/api/recordings/${i.id}/title`, { title: name.trim() }), name.trim() ? "제목을 바꿨어요" : "제목을 지웠어요");
+    } },
+    ...recItems(anchor, i),
+  ]);
+}
+
+// 목록의 ⋯와 회의 화면의 ⋯가 같이 쓰는 항목: 묶음으로 옮기기, 휴지통으로
+function recItems(anchor, i) {
+  const busy = BUSY.has(i.status);
   const moveTo = () => openMenu(anchor, [
-    { head: "목록으로 옮기기" },
+    { head: "묶음으로 옮기기" },
     ...userLists.map(l => ({ label: (i.list_id === l.id ? "✓ " : "") + l.name,
                              run: () => act(postForm(`/api/recordings/${i.id}/list`, { list_id: l.id }), `'${l.name}'(으)로 옮겼어요`) })),
-    { label: (i.list_id ? "" : "✓ ") + "목록 없음", run: () => act(postForm(`/api/recordings/${i.id}/list`, { list_id: "" }), "목록에서 뺐어요") },
-    "-",
-    { label: "새 목록 만들어 옮기기…", run: async () => {
+    ...(userLists.length ? [{ label: (i.list_id ? "" : "✓ ") + "묶음 없음", run: () => act(postForm(`/api/recordings/${i.id}/list`, { list_id: "" }), "묶음에서 뺐어요") }, "-"] : []),
+    { label: "새 묶음 만들어 옮기기…", run: async () => {
       const l = await createList();
       if (l) act(postForm(`/api/recordings/${i.id}/list`, { list_id: l.id }), `'${l.name}'(으)로 옮겼어요`);
     } },
   ]);
-  openMenu(anchor, [
-    { label: "이름 바꾸기…", run: () => {
-      const name = prompt("녹음 이름 (비우면 날짜로 보여요)", i.title || "");
-      if (name === null) return;
-      act(postForm(`/api/recordings/${i.id}/title`, { title: name.trim() }), name.trim() ? "이름을 바꿨어요" : "이름을 지웠어요");
-    } },
-    { label: "목록으로 옮기기 ›", keep: true, run: moveTo },
+  return [
+    { label: "묶음으로 옮기기 ›", keep: true, run: moveTo },
     "-",
     { label: busy ? "휴지통으로 (처리 중이라 못 해요)" : "휴지통으로", danger: true, disabled: busy, run: () => {
       if (viewedId === i.id) renderResult({});
       act(safeFetchJson(`/api/recordings/${i.id}/trash`, { method: "POST" }, 0), "휴지통으로 옮겼어요. 휴지통에서 되살릴 수 있어요");
     } },
-  ]);
+  ];
 }
 
+// 회의 화면의 ⋯: 자주 쓰지 않는 것을 모아 둔다
+function noteMenu(anchor) {
+  const d = viewedData, item = allItems.find(x => x.id === viewedId);
+  if (!d || !item) return;
+  if (item.deleted_at) { itemMenu(anchor, item); return; }
+  const done = d.status === "done", lines = done && (d.lines || []).length, text = done && d.transcript, s = hasSummary(d);
+  const back = () => noteMenu(anchor);
+  const file = fmt => {
+    const a = document.createElement("a");
+    a.href = `/api/recordings/${d.id}/export?fmt=${fmt}&tz=${new Date().getTimezoneOffset()}`;
+    a.download = "";
+    a.click();
+  };
+  const sum = done && s ? summaryUndoItems(d) : [];
+  const n = susState && susState.id === d.id ? ` (${susState.items.length})` : "";
+  const groups = [
+    lines ? [{ label: "용어집으로 고치기", run: () => openTermCheck(d) }, { label: `이상한 부분 보기${n}`, run: () => showSuspects(d) },
+      { label: `이상한 부분 표시 ${susOn() ? "끄기" : "켜기"}`, run: () => toggleSuspects(d) },
+      { label: "여러 줄 골라 화자 바꾸기", run: () => { setResultView("transcript"); startPick(d); } }] : [],
+    done && d.voices ? [{ label: "화자 수 다시 맞추기", run: () => { spkOpen = d.id; renderSpeakerPicker(d); } }] : [],
+    [...((done || d.status === "error") && d.mode !== "translate" ? [{ label: "텍스트 다시 만들기", run: () => toggleReprocPanel(d) }] : []),
+      ...(done && d.prev ? [{ label: "다시 만들기 전 텍스트로 되돌리기", run: () => restoreRecording(d.id) }] : []),
+      ...(text && s ? [{ label: "요약 다시 만들기", run: () => askSummary(d) }] : []),
+      ...(sum.length ? [{ label: "요약 되돌리기 ›", keep: true, run: () => openMenu(anchor, [{ label: "‹ 뒤로", keep: true, run: back }, { head: SUM_NAMES[sumTab.kind] }, ...sum]) }] : [])],
+    [...(done && s ? [{ label: "게시", run: () => showPublish(d) }] : []),
+      ...(text ? [{ label: "파일로 내보내기 ›", keep: true, run: () => openMenu(anchor, [{ label: "‹ 뒤로", keep: true, run: back },
+        { label: "마크다운 (.md)", run: () => file("md") }, { label: "글 (.txt)", run: () => file("txt") }]) }] : []),
+      ...recItems(anchor, item).filter(x => x !== "-")],
+  ];
+  if (groups[0].length) groups[0].push(...groups.splice(1, 1)[0]);
+  openMenu(anchor, groups.filter(g => g.length).flatMap((g, k) => (k ? ["-", ...g] : g)));
+}
+document.querySelector(".head-more").addEventListener("click", e => { e.stopPropagation(); noteMenu(e.currentTarget); });
+
 async function createList() {
-  const name = prompt("새 목록 이름 (예: 회의, 강의)");
+  const name = prompt("새 묶음 이름 (예: 주간 회의, 강의)");
   if (!name || !name.trim()) return null;
   try {
     userLists = await postForm("/api/lists", { name: name.trim() });
@@ -2182,28 +2268,13 @@ async function createList() {
   } catch (e) { setStatus(e.message); return null; }
 }
 
-function listMenu(anchor, l) {
-  openMenu(anchor, [
-    { label: "목록 이름 바꾸기…", run: async () => {
-      const name = prompt("목록 이름", l.name);
-      if (!name || !name.trim()) return;
-      act(postForm(`/api/lists/${l.id}`, { name: name.trim() }), "목록 이름을 바꿨어요");
-    } },
-    { label: "목록 지우기", danger: true, run: () => {
-      if (!confirm(`'${l.name}' 목록을 지울까요? 안의 녹음은 지워지지 않고 '목록 없음'으로 가요.`)) return;
-      if (listFilter === l.id) setListFilter("all");
-      act(safeFetchJson(`/api/lists/${l.id}`, { method: "DELETE" }, 0), "목록을 지웠어요");
-    } },
-  ]);
-}
-
 function setListFilter(f) {
   listFilter = f;
-  localStorage.setItem("vn.list", f);
+  if (f !== "trash") localStorage.setItem("vn.list", f);  // 휴지통은 새로 열면 닫혀 있다
   drawHistory();
 }
 
-const itemName = i => i.title || localStamp(i.created_at);
+const itemName = i => i.title || dayStamp(i.created_at, true);
 
 function filtered() {
   if (listFilter === "trash") return allItems.filter(i => i.deleted_at);
@@ -2212,64 +2283,62 @@ function filtered() {
 }
 
 function drawLists() {
-  const live = allItems.filter(i => !i.deleted_at);
-  const rows = [{ id: "all", name: "전체", n: live.length },
-                ...userLists.map(l => ({ ...l, n: live.filter(i => i.list_id === l.id).length, user: true })),
-                { id: "trash", name: "🗑 휴지통", n: allItems.length - live.length }];
-  listRowsEl.innerHTML = rows.map(r => `<div class="list-row${listFilter === r.id ? " active" : ""}" data-list="${r.id}">
-    <span class="ln">${escapeHtml(r.name)}</span><span class="lc">${r.n}</span>
-    ${r.user ? `<button class="hi-more" data-lmenu="${r.id}" aria-label="목록 메뉴">⋯</button>` : ""}</div>`).join("");
-  listRowsEl.querySelectorAll(".list-row").forEach(el => {
-    el.addEventListener("click", e => {
-      if (e.target.closest("[data-lmenu]")) return;
-      setListFilter(el.dataset.list);
-    });
-    // 녹음을 끌어다 놓기: 목록이면 옮기고, 휴지통이면 휴지통으로 ("전체"에는 놓을 수 없음)
-    if (el.dataset.list === "all") return;
-    el.addEventListener("dragover", e => { if (e.dataTransfer.types.includes("text/vn-id")) { e.preventDefault(); el.classList.add("drop"); } });
-    el.addEventListener("dragleave", () => el.classList.remove("drop"));
-    el.addEventListener("drop", e => {
-      e.preventDefault();
-      el.classList.remove("drop");
-      const i = allItems.find(x => x.id === e.dataTransfer.getData("text/vn-id"));
-      if (!i) return;
-      if (el.dataset.list === "trash") {
-        if (BUSY.has(i.status)) { setStatus("녹음하거나 처리하는 중이라 지울 수 없어요"); return; }
-        if (!i.deleted_at) act(safeFetchJson(`/api/recordings/${i.id}/trash`, { method: "POST" }, 0), "휴지통으로 옮겼어요");
-      } else {
-        const l = userLists.find(x => x.id === el.dataset.list);
-        act(Promise.all([i.deleted_at ? safeFetchJson(`/api/recordings/${i.id}/untrash`, { method: "POST" }, 0) : null,
-                         postForm(`/api/recordings/${i.id}/list`, { list_id: el.dataset.list })]), `'${l ? l.name : ""}'(으)로 옮겼어요`);
-      }
-    });
-  });
-  listRowsEl.querySelectorAll("[data-lmenu]").forEach(b => b.addEventListener("click", e => {
-    e.stopPropagation();
-    listMenu(b, userLists.find(l => l.id === b.dataset.lmenu));
-  }));
-  listSelectMobile.innerHTML = rows.map(r => `<option value="${r.id}"${listFilter === r.id ? " selected" : ""}>${escapeHtml(r.name)} (${r.n})</option>`).join("");
-  trashNoteEl.hidden = listFilter !== "trash";
+  const live = allItems.filter(i => !i.deleted_at), trash = listFilter === "trash";
+  const rows = [{ id: "all", name: "전체 회의", n: live.length }, ...userLists.map(l => ({ ...l, n: live.filter(i => i.list_id === l.id).length }))];
+  listHead.hidden = !trash && !userLists.length;
+  listHead.querySelector("b").hidden = listHead.querySelector(".list-back").hidden = !trash;
+  listSelect.hidden = listHead.querySelector(".list-more").hidden = trash;
+  listSelect.innerHTML = rows.map(r => `<option value="${r.id}"${listFilter === r.id ? " selected" : ""}>${escapeHtml(r.name)} (${r.n})</option>`).join("");
+  trashBtn.textContent = allItems.length > live.length ? `휴지통 (${allItems.length - live.length})` : "휴지통";
+  trashBtn.classList.toggle("active", trash);
+  trashNoteEl.hidden = !trash;
+  listRowsEl.innerHTML = userLists.map(l => `<div class="list-row" data-list="${l.id}">${escapeHtml(l.name)}</div>`).join("");
+  listRowsEl.querySelectorAll(".list-row").forEach(dropTarget);
 }
-document.querySelector(".list-add").addEventListener("click", async () => { const l = await createList(); if (l) setListFilter(l.id); });
-listSelectMobile.addEventListener("change", () => setListFilter(listSelectMobile.value));
-// 폰: 목록 관리 (새 목록, 지금 고른 목록 이름 바꾸기·지우기)
-document.querySelector(".list-more-mobile").addEventListener("click", e => {
+// 회의를 끌어다 놓는 자리: 묶음이면 옮기고, 휴지통이면 휴지통으로
+function dropTarget(el) {
+  const list = el.dataset.list;
+  el.addEventListener("dragover", e => { if (e.dataTransfer.types.includes("text/vn-id")) { e.preventDefault(); el.classList.add("drop"); } });
+  el.addEventListener("dragleave", () => el.classList.remove("drop"));
+  el.addEventListener("drop", e => {
+    e.preventDefault();
+    el.classList.remove("drop");
+    listRowsEl.hidden = true;
+    const i = allItems.find(x => x.id === e.dataTransfer.getData("text/vn-id"));
+    if (!i) return;
+    if (!list) {
+      if (BUSY.has(i.status)) { setStatus("녹음하거나 처리하는 중이라 지울 수 없어요"); return; }
+      if (i.deleted_at) return;
+      if (viewedId === i.id) renderResult({});
+      act(safeFetchJson(`/api/recordings/${i.id}/trash`, { method: "POST" }, 0), "휴지통으로 옮겼어요");
+    } else {
+      const l = userLists.find(x => x.id === list);
+      act(Promise.all([i.deleted_at ? safeFetchJson(`/api/recordings/${i.id}/untrash`, { method: "POST" }, 0) : null,
+                       postForm(`/api/recordings/${i.id}/list`, { list_id: list })]), `'${l ? l.name : ""}'(으)로 옮겼어요`);
+    }
+  });
+}
+dropTarget(trashBtn);
+trashBtn.addEventListener("click", () => setListFilter(listFilter === "trash" ? "all" : "trash"));
+document.querySelector(".list-back").addEventListener("click", () => setListFilter("all"));
+listSelect.addEventListener("change", () => setListFilter(listSelect.value));
+document.querySelector(".list-more").addEventListener("click", e => {
   e.stopPropagation();
   const l = userLists.find(x => x.id === listFilter);
   openMenu(e.currentTarget, [
-    { label: "새 목록 만들기…", run: async () => { const n = await createList(); if (n) setListFilter(n.id); } },
+    { label: "새 묶음 만들기…", run: async () => { const n = await createList(); if (n) { await loadHistory(); setListFilter(n.id); } } },
     ...(l ? ["-", { head: l.name },
-             { label: "이 목록 이름 바꾸기…", run: () => { const name = prompt("목록 이름", l.name); if (name && name.trim()) act(postForm(`/api/lists/${l.id}`, { name: name.trim() }), "목록 이름을 바꿨어요"); } },
-             { label: "이 목록 지우기", danger: true, run: () => {
-               if (!confirm(`'${l.name}' 목록을 지울까요? 안의 녹음은 '목록 없음'으로 가요.`)) return;
+             { label: "이 묶음 이름 바꾸기…", run: () => { const name = prompt("묶음 이름", l.name); if (name && name.trim()) act(postForm(`/api/lists/${l.id}`, { name: name.trim() }), "묶음 이름을 바꿨어요"); } },
+             { label: "이 묶음 지우기", danger: true, run: () => {
+               if (!confirm(`'${l.name}' 묶음을 지울까요? 안의 회의는 지워지지 않고 '전체 회의'에 남아요.`)) return;
                setListFilter("all");
-               act(safeFetchJson(`/api/lists/${l.id}`, { method: "DELETE" }, 0), "목록을 지웠어요");
+               act(safeFetchJson(`/api/lists/${l.id}`, { method: "DELETE" }, 0), "묶음을 지웠어요");
              } }] : []),
   ]);
 });
 
 function showBrief(el, i) {
-  if (!i.brief && !i.summary_title) return;
+  if ((!i.brief && !i.summary_title) || (i.id === viewedId && page === "notes")) return;  // 보고 있는 회의는 요약이 옆에 있다
   briefTip.innerHTML = (i.summary_title ? `<b>${escapeHtml(i.summary_title)}</b>` : "") + escapeHtml(i.brief || "");
   briefTip.hidden = false;
   const r = el.getBoundingClientRect();
@@ -2279,27 +2348,21 @@ function showBrief(el, i) {
 }
 
 function drawHistory() {
-  const label = i => statusLabel(i).replace("...", "");
-  // 올린 파일은 녹음과 구분되게 파일 이름을 함께 보여 준다
-  const file = i => i.filename ? ` <span class="file-tag" title="${escapeHtml(i.filename)}">📄 ${escapeHtml(i.filename.length > 22 ? i.filename.slice(0, 20) + "…" : i.filename)}</span>` : "";
-  const title = i => i.title ? escapeHtml(i.title) : localStamp(i.created_at) + file(i);
-  const sub = i => [i.title ? localStamp(i.created_at) : "", i.mode === "translate" ? "번역" : "", label(i), i.speakers ? `${i.speakers}명` : ""]
-    .filter(Boolean).join(" · ");
+  // 제목(없으면 날짜), 아래 줄에 날짜·길이·사람 수. 덜 만든 것은 무엇이 남았는지
+  const file = i => i.filename ? `📄 ${i.filename.length > 18 ? i.filename.slice(0, 16) + "…" : i.filename}` : "";
+  const state = i => (i.status === "done" ? (i.summary_info || i.summary ? "" : "요약 만들기 전") : i.status === "recorded" ? "텍스트 만들기 전" : statusLabel(i).replace("...", ""));
+  const sub = i => [i.title && dayStamp(i.created_at, true), i.duration && fmtDur(i.duration), i.status === "done" && i.speakers && `${i.speakers}명`,
+    i.mode === "translate" && "번역", !i.title && file(i)].filter(Boolean).map(escapeHtml).concat(state(i) ? `<span class="badge">${escapeHtml(state(i))}</span>` : []).join(" · ");
   const items = filtered();
-  const empty = listFilter === "trash" ? "휴지통이 비어 있어요." : listFilter === "all" ? "아직 기록이 없어요." : "이 목록에 녹음이 없어요. ⋯ 메뉴나 끌어다 놓기로 넣어요.";
+  const empty = listFilter === "trash" ? "휴지통이 비어 있어요." : listFilter === "all" ? "아직 회의가 없어요." : "이 묶음에 회의가 없어요. ⋯ 메뉴나 끌어다 놓기로 넣어요.";
   histListEl.innerHTML = items.map(i => `
-    <div class="hist-item${i.id === viewedId ? " active" : ""}" data-id="${i.id}"${i.deleted_at ? "" : ` draggable="true"`}>
-      <div class="hi-main"><div class="hi-title">${title(i)}</div><div class="meta">${sub(i)}</div></div>
+    <div class="hist-item${i.id === viewedId && page === "notes" ? " active" : ""}" data-id="${i.id}" tabindex="0" role="button"${i.deleted_at ? "" : ` draggable="true"`}>
+      <div class="hi-main"><div class="hi-title">${escapeHtml(itemName(i))}</div><div class="meta">${sub(i)}</div>${i.brief ? `<div class="row-brief">${escapeHtml(i.brief)}</div>` : ""}</div>
       <button class="hi-more" aria-label="메뉴">⋯</button>
     </div>`).join("") || `<div class="empty-hint">${empty}</div>`;
-  histListMobileEl.innerHTML = items.map(i => `
-    <div class="row" data-id="${i.id}"><div class="hi-main"><div>${title(i)}</div>
-      ${i.brief ? `<div class="row-brief">${escapeHtml(i.brief)}</div>` : ""}</div>
-      <span class="badge">${label(i)}</span><button class="hi-more" aria-label="메뉴">⋯</button></div>`).join("")
-    || `<div class='empty-hint'>${empty}</div>`;
   drawLists();
 
-  [...histListEl.querySelectorAll("[data-id]"), ...histListMobileEl.querySelectorAll("[data-id]")].forEach(el => {
+  histListEl.querySelectorAll("[data-id]").forEach(el => {
     const i = allItems.find(x => x.id === el.dataset.id);
     el.querySelector(".hi-more").addEventListener("click", e => {
       e.stopPropagation();
@@ -2313,24 +2376,28 @@ function drawHistory() {
       e.dataTransfer.setData("text/vn-id", i.id);
       e.dataTransfer.effectAllowed = "move";
       el.classList.add("dragging");
+      setTimeout(() => { listRowsEl.hidden = !userLists.length; }, 0);  // 끌기 시작과 동시에 화면이 바뀌면 끌기가 풀린다
     });
-    el.addEventListener("dragend", () => el.classList.remove("dragging"));
-    el.addEventListener("click", async () => {
-      if (rec) return; // 녹음 중에는 화면을 바꾸지 않는다
-      showTab("notes");  // 결과는 녹음·요약 탭에 보인다 (번역 녹음도 원문 아래 번역을 같이 보여 줌)
-      activeViewId = el.dataset.id; // 다른 녹음을 보러 이동 - 기존 폴링이 이 화면을 덮어쓰지 않게 함
-      const data = await safeFetchJson(`/api/recordings/${el.dataset.id}`);
-      if (activeViewId !== el.dataset.id) return; // 그 사이 또 다른 항목을 클릭했으면 무시
-      setStatus(statusLabel(data));
-      renderResult(data);
-      drawHistory();
-      if (PENDING.has(data.status)) {
-        pollRecording(el.dataset.id);
-      }
-      // 스크롤은 창이 아니라 .main 안에서 일어난다 (폰에서 아래쪽 "지난 기록"을 누르면 결과가 위에 있어 안 보였다)
-      document.querySelector(".main").scrollTo({ top: 0, behavior: "smooth" });
-    });
+    el.addEventListener("dragend", () => { el.classList.remove("dragging"); listRowsEl.hidden = true; });
+    el.addEventListener("click", () => openRecording(i.id));
+    el.addEventListener("keydown", e => { if (e.target === el && e.key === "Enter") openRecording(i.id); });
   });
+}
+
+async function openRecording(id) {
+  if (rec) { showTab(rec.translate ? "translate" : "notes"); return; }  // 녹음 중에는 다른 회의를 열지 않는다
+  briefTip.hidden = true;
+  activeViewId = id; // 다른 녹음을 보러 이동 - 기존 폴링이 이 화면을 덮어쓰지 않게 함
+  let data;
+  try { data = await safeFetchJson(`/api/recordings/${id}`); }
+  catch (e) { if (activeViewId === id) setStatus("회의를 열지 못했어요: " + e.message); return; }
+  if (activeViewId !== id || rec) return; // 그 사이 또 다른 항목을 클릭했으면 무시
+  if (page !== "notes") setStatus("");
+  showTab("notes");
+  renderResult(data);
+  drawHistory();
+  transcriptCard.scrollTop = summaryCard.scrollTop = 0;
+  if (PENDING.has(data.status)) pollRecording(id);
 }
 
 async function loadHistory() {
@@ -2347,7 +2414,7 @@ async function loadHistory() {
   allItems = items;
   userLists = lists;
   const seen = viewedData && items.find(i => i.id === viewedId);
-  if (seen && !rec) {  // 목록 메뉴에서 바꾼 이름을 결과 위 칸에도
+  if (seen && !rec) {  // 목록 메뉴에서 바꾼 제목을 머리글에도
     Object.assign(viewedData, { title: seen.title, note: seen.note, ...readStore("vn.notes", {})[viewedId] });
     drawNoteCard(viewedData, false);
   }
@@ -2355,15 +2422,25 @@ async function loadHistory() {
   drawHistory();
 }
 
-// 기능 탭 전환. 녹음 중에도 바꿀 수 있고, 탭을 바꿔도 녹음과 화면 갱신은 계속된다.
+// 화면 전환: new(새 녹음) | notes(회의, 녹음 중 화면) | translate | glossary. 녹음 중에도 바꿀 수 있고, 바꿔도 녹음과 화면 갱신은 계속된다.
 function showTab(name) {
-  document.querySelectorAll(".tab").forEach(t => {
-    t.classList.toggle("active", t.dataset.tab === name);
-    t.setAttribute("aria-selected", String(t.dataset.tab === name));
-  });
-  document.querySelectorAll(".tab-panel").forEach(p => p.hidden = p.dataset.panel !== name);
+  if (name !== page && page === "notes") { stopSound(); stopPick(); }
+  if (name !== page && !rec && (name === "new" || name === "translate")) setStatus("");  // 지난 알림이 글로 남지 않게
+  page = name;
+  closeTmp();
+  toastEl.hidden = true;
+  document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.dataset.tab === name));
+  document.querySelectorAll(".page").forEach(p => p.hidden = p.dataset.panel !== name);
+  sidebarEl.classList.toggle("on-new", name === "new");
+  sidebarEl.classList.remove("open");
+  histListEl.querySelectorAll(".hist-item").forEach(e => e.classList.toggle("active", name === "notes" && e.dataset.id === viewedId));
+  if (name === "notes") autoGrow(titleEl);  // 감춰진 동안에는 높이를 못 잰다
 }
 document.querySelectorAll(".tab").forEach(tab => tab.addEventListener("click", () => showTab(tab.dataset.tab)));
+newBtn.addEventListener("click", () => showTab(!rec ? "new" : rec.translate ? "translate" : "notes"));
+document.querySelectorAll(".ham").forEach(b => b.addEventListener("click", () => sidebarEl.classList.add("open")));
+document.querySelector(".side-back").addEventListener("click", () => sidebarEl.classList.remove("open"));
+showTab("new");
 
 loadHistory();
 
@@ -2429,6 +2506,7 @@ function finishOrphan(id) {
   pendingResume = null;
   bindNextNote(null);
   setStatus("마무리하는 중...");
+  const from = page;
   const ws = new WebSocket(wsUrl({ resume: id }));
   ws.onmessage = ev => {
     const m = JSON.parse(ev.data);
@@ -2437,7 +2515,7 @@ function finishOrphan(id) {
       localStorage.removeItem("vn.active");
       ws.close();
       loadHistory();
-      pollRecording(id);
+      if (page === from) openRecording(id);
     }
   };
 }
@@ -2600,7 +2678,8 @@ async function sendParts() {
     upload = null;
     drawUpload("");
     loadHistory();
-    pollRecording(d.id);
+    if (page === "new" && !rec) openRecording(d.id);  // 다른 회의를 보는 중이면 그대로 둔다
+    else setStatus("파일을 다 올렸어요. 왼쪽 목록에서 열 수 있어요.");
   } catch (e) {
     if (String(e.message).includes("처음부터")) {
       upload = null;

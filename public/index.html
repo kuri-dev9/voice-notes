@@ -5,149 +5,165 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>음성 노트</title>
 <style>
+  /* 배치와 색은 bench/ui_mock/index.html(사용자가 고른 시안)을 따른다 */
   :root {
-    --bg: #fbfbfa;
-    --sidebar: #f7f8fa;
-    --card: #ffffff;
-    --text: #1a1a2e;
-    --muted: #8a8a93;
-    --accent: #5b5bd6;
-    --accent-soft: #eceaff;
-    --border: #e9e9e7;
-    --danger: #dc2626;
+    --bg: #fff; --sidebar: #f6f5f4; --card: #fff; --text: #37352f; --head: #1a1a1a; --muted: #6b6963;
+    --accent: #5645d4; --accent-soft: #f0eefb; --accent-text: #4534b3; --border: #e5e3df; --hover: #ecebe8; --seg: #f0eeec;
+    --now: #fef7d6; --warn: #a34400; --danger: #c92a2a; --r: 8px; --rl: 12px;
   }
   * { box-sizing: border-box; }
-  html, body {
-    margin: 0; height: 100%;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    background: var(--bg); color: var(--text);
-  }
-  button { font-family: inherit; }
-  .app { display: flex; height: 100vh; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; height: 100%; }
+  body { font: 15px/1.6 -apple-system, "Apple SD Gothic Neo", sans-serif; background: var(--bg); color: var(--text); overflow: hidden; }
+  button, input, textarea, select { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  button:disabled { cursor: default; opacity: 0.55; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .app { display: grid; grid-template-columns: 260px minmax(0, 1fr); height: 100vh; height: 100dvh; }
 
-  /* ---------- 사이드바 (데스크톱 전용) ---------- */
-  .sidebar {
-    width: 240px; flex-shrink: 0; background: var(--sidebar); border-right: 1px solid var(--border);
-    padding: 18px 14px; overflow-y: auto; display: none;
-  }
-  .brand { font-weight: 700; margin-bottom: 16px; font-size: 1.05em; }
-  .new-btn {
-    width: 100%; background: var(--accent); color: white; border: none; border-radius: 8px;
-    padding: 11px; font-weight: 600; font-size: 0.88em; margin-bottom: 14px; cursor: pointer;
-  }
-  .new-btn.recording { background: var(--danger); }
-  .hist-item {
-    padding: 10px 10px; border-radius: 8px; font-size: 0.85em; margin-bottom: 4px; cursor: pointer;
-    display: flex; justify-content: space-between; align-items: center; gap: 8px;
-  }
-  .hist-item:hover { background: var(--accent-soft); }
-  .hist-item .meta { color: var(--muted); font-size: 0.78em; }
-  /* 목록 편집: 이름·목록·휴지통 (⋯ 메뉴), 사용자 목록 필터, 끌어다 놓기, 짧은 요약 툴팁 */
-  .hist-item { position: relative; }
+  .btn { border: 1px solid var(--border); background: var(--card); border-radius: var(--r); padding: 6px 12px; white-space: nowrap; text-decoration: none; }
+  .btn:hover:not(:disabled) { background: var(--hover); }
+  .btn-primary, .btn-primary:hover:not(:disabled) { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  .btn-primary:hover:not(:disabled) { background: var(--accent-text); }
+  .btn-text { border-color: transparent; background: none; padding: 6px 8px; color: var(--muted); }
+  .btn.recording, .btn.recording:hover:not(:disabled) { background: var(--danger); border-color: var(--danger); color: #fff; }
+  .btn.danger { color: var(--danger); }
+  .link { border: none; background: none; padding: 0; color: inherit; text-decoration: underline; text-underline-offset: 3px; }
+  .ham { display: none; position: relative; flex: 0 0 auto; }
+  .empty-hint, .status-text, .sub { color: var(--muted); font-size: 13px; }
+
+  /* ---------- 왼쪽: 새 녹음, 회의 목록, 실시간 번역·용어집·휴지통 ---------- */
+  .sidebar { position: relative; background: var(--sidebar); border-right: 1px solid var(--border); display: flex; flex-direction: column; padding: 16px 12px; min-height: 0; min-width: 0; }
+  .new-btn { width: 100%; padding: 10px; }
+  .list-head { display: flex; align-items: center; gap: 4px; margin-top: 12px; }
+  .list-head select { flex: 1; min-width: 0; border: none; border-radius: var(--r); background: none; padding: 5px 6px; color: var(--muted); font-size: 13px; }
+  .list-head b { flex: 1; padding: 0 10px; color: var(--head); }
+  .trash-note { padding: 4px 10px 0; font-size: 13px; color: var(--muted); }
+  .hist-list { flex: 1; overflow-y: auto; margin: 12px 0; min-height: 0; }
+  .list-head:not([hidden]) ~ .hist-list { margin-top: 6px; }
+  .hist-list .empty-hint { padding: 8px 10px; }
+  .hist-item { display: flex; align-items: center; gap: 4px; padding: 9px 4px 9px 10px; border-radius: var(--r); cursor: pointer; }
+  .hist-item:hover { background: var(--hover); }
   .hist-item.active { background: var(--accent-soft); }
-  .hi-main { min-width: 0; flex: 1; }
-  .hi-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .hi-more { border: none; background: none; color: var(--muted); font-size: 1.1em; line-height: 1; padding: 4px 6px;
-    border-radius: 6px; cursor: pointer; flex: 0 0 auto; }
-  .hi-more:hover { background: var(--border); color: var(--text); }
   .hist-item.dragging { opacity: 0.4; }
-  .lists { margin: 4px 0 10px; border-top: 1px solid var(--border); padding-top: 10px; }
-  .lists-head { display: flex; justify-content: space-between; align-items: center; font-size: 0.72em; font-weight: 700;
-    color: var(--muted); letter-spacing: 0.04em; margin-bottom: 4px; }
-  .lists-head button { border: none; background: none; color: var(--accent); font-size: 1.2em; font-weight: 600; cursor: pointer; padding: 0 4px; }
-  .list-row { display: flex; align-items: center; gap: 4px; padding: 6px 8px; border-radius: 8px; font-size: 0.85em; cursor: pointer; }
-  .list-row:hover { background: var(--border); }
-  .list-row.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
-  .list-row.drop { outline: 2px dashed var(--accent); background: var(--accent-soft); }
-  .list-row .ln { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .list-row .lc { color: var(--muted); font-size: 0.85em; font-weight: 400; }
-  .list-row .hi-more { visibility: hidden; font-size: 1em; padding: 2px 5px; }
-  .list-row:hover .hi-more, .list-row.active .hi-more { visibility: visible; }
-  .pop-menu { position: fixed; z-index: 80; min-width: 170px; max-width: 260px; background: var(--card); border: 1px solid var(--border);
-    border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,0.12); padding: 5px; font-size: 0.88em; }
-  .pop-menu button { display: block; width: 100%; text-align: left; border: none; background: none; padding: 9px 11px;
-    border-radius: 7px; cursor: pointer; color: var(--text); font-size: 1em; }
-  .pop-menu button:hover:not(:disabled) { background: var(--accent-soft); }
-  .pop-menu button:disabled { color: var(--muted); cursor: default; }
+  .hi-main { flex: 1; min-width: 0; }
+  .hi-title { color: var(--head); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hi-main .meta, .row-brief { color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row-brief { display: none; }
+  .badge { color: var(--warn); }
+  .hi-more { border: none; background: none; color: var(--muted); border-radius: 6px; line-height: 1; padding: 8px 7px; flex: 0 0 auto; }
+  .hi-more:hover { background: var(--border); color: var(--text); }
+  .hist-item .hi-more { opacity: 0; }
+  .hist-item:hover .hi-more, .hist-item.active .hi-more, .hi-more:focus-visible { opacity: 1; }
+  .nav button { display: block; width: 100%; text-align: left; }
+  .nav button.active { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+  .nav button.drop, .list-row.drop { outline: 2px dashed var(--accent); background: var(--accent-soft); }
+  /* 녹음을 끌기 시작하면 놓을 목록이 왼쪽 아래에 뜬다 */
+  .list-rows { position: absolute; left: 12px; right: 12px; bottom: 132px; z-index: 5; max-height: 45%; overflow-y: auto; background: var(--card); border: 1px solid var(--border); border-radius: var(--rl); box-shadow: 0 10px 30px #0002; padding: 6px; }
+  .list-row { padding: 8px 10px; border-radius: var(--r); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sidebar.on-new .upload-box { display: none; }
+  .side-back { display: none; }
+
+  /* ---------- 작은 창: 메뉴, 화자 이름, 짧은 요약, 알림 ---------- */
+  .pop-menu, .pop { position: fixed; z-index: 80; background: var(--card); border: 1px solid var(--border); border-radius: var(--rl); box-shadow: 0 10px 30px #0002; overflow-y: auto; max-height: calc(100vh - 16px); }
+  .pop-menu { min-width: 220px; max-width: min(320px, calc(100vw - 16px)); padding: 6px; }
+  .pop-menu button { display: block; width: 100%; text-align: left; border: none; background: none; padding: 7px 12px; border-radius: var(--r); overflow-wrap: anywhere; }
+  .pop-menu button:hover:not(:disabled) { background: var(--hover); }
   .pop-menu button.danger { color: var(--danger); }
-  .pop-menu .pm-head { padding: 6px 11px 4px; font-size: 0.8em; color: var(--muted); font-weight: 700; }
-  .pop-menu hr { border: none; border-top: 1px solid var(--border); margin: 4px 0; }
-  .brief-tip { position: fixed; z-index: 70; max-width: 320px; background: #1f2937; color: #f9fafb; border-radius: 10px;
-    padding: 10px 12px; font-size: 0.82em; line-height: 1.5; box-shadow: 0 6px 20px rgba(0,0,0,0.18); pointer-events: none; }
+  .pop-menu .pm-head { padding: 6px 12px 4px; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+  .pop-menu hr { border: none; border-top: 1px solid var(--border); margin: 6px 0; }
+  .pop { width: min(310px, calc(100vw - 16px)); padding: 12px; }
+  .pop b { color: var(--head); }
+  .say { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; margin: 6px 0; }
+  .say .play-btn { margin: 0; }
+  .say-go { flex: 1; min-width: 0; text-align: left; border: none; background: none; padding: 2px; border-radius: 6px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .say-go:hover { background: var(--hover); }
+  .who-form { display: flex; gap: 6px; margin-top: 10px; }
+  .who-form input { flex: 1; min-width: 0; border: 1px solid var(--border); border-radius: var(--r); padding: 7px 10px; font-size: 16px; }
+  .who-tips { margin-top: 8px; font-size: 13px; color: var(--muted); }
+  .who-tips button { border: none; background: none; padding: 2px 4px; color: var(--accent-text); text-decoration: underline; text-underline-offset: 3px; }
+  .brief-tip { position: fixed; z-index: 70; max-width: 320px; background: #222; color: #fff; border-radius: var(--r); padding: 10px 12px; font-size: 13px; pointer-events: none; }
   .brief-tip b { display: block; margin-bottom: 3px; }
-  .brief-tip[hidden] { display: none; }
-  .trash-note { font-size: 0.78em; color: var(--muted); margin-bottom: 8px; }
+  .toast { position: fixed; bottom: 84px; left: 50%; transform: translateX(-50%); width: max-content; max-width: min(560px, calc(100vw - 24px)); background: #222; color: #fff; border: none; border-radius: var(--r); padding: 8px 16px; z-index: 90; text-align: left; overflow-wrap: anywhere; }
+  body:has(.pick-bar:not([hidden])) .toast { bottom: 160px; }
 
-  /* ---------- 메인 영역 ---------- */
-  .main { flex: 1; min-width: 0; overflow-y: auto; }
-  .main-inner { max-width: 760px; margin: 0 auto; padding: 24px 20px 60px; }
+  /* ---------- 오른쪽 본문 ---------- */
+  .main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+  .page { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+  .page-head { display: flex; align-items: center; gap: 8px; padding: 14px 24px 10px; border-bottom: 1px solid var(--border); }
+  .page-head h1, .big-title { font-size: 22px; font-weight: 700; line-height: 1.35; color: var(--head); margin: 0; }
+  .page-head .h { flex: 1; min-width: 0; }
+  .big-title { display: block; width: 100%; border: none; background: none; padding: 1px 4px; margin: 0 -4px; border-radius: 6px; resize: none; overflow: hidden; font-family: inherit; }
+  .big-title:hover { background: var(--hover); }
+  .big-title:focus { outline: none; background: var(--card); box-shadow: 0 0 0 2px var(--accent); }
+  .big-title::placeholder { color: var(--muted); font-weight: 600; opacity: 0.75; }
+  .note-state { color: var(--accent-text); font-size: 13px; }
+  .memo { padding: 10px 24px; border-bottom: 1px solid var(--border); }
+  .memo textarea, .new-page textarea { display: block; width: 100%; border: 1px solid var(--border); border-radius: var(--r); padding: 8px 10px; background: var(--card); resize: vertical; min-height: 64px; max-height: 40vh; }
 
-  .topbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; }
-  .topbar h1 { font-size: 1.3em; margin: 0; }
-  .status-text { color: var(--muted); font-size: 0.85em; }
+  /* 새 녹음 */
+  .new-page { display: grid; place-items: center; padding: 24px; overflow: auto; }
+  .new-in { width: min(520px, 100%); }
+  .new-in h2 { font-size: 24px; color: var(--head); margin: 0 0 16px; }
+  .new-in .nf-title { width: 100%; border: 1px solid var(--border); border-radius: var(--r); padding: 8px 10px; font-size: 18px; font-weight: 600; }
+  .new-in textarea { margin: 8px 0 0; min-height: 96px; }
+  .new-in .note-state { display: block; min-height: 18px; }
+  .rec-big { display: block; width: 100%; padding: 16px; font-size: 17px; margin: 6px 0 10px; }
+  .center { text-align: center; }
+  .rec-set { margin-top: 12px; }
+  .rec-set summary { cursor: pointer; color: var(--muted); }
+  .rec-set label { display: grid; grid-template-columns: 110px minmax(0, 1fr); align-items: center; margin-top: 8px; }
+  .rec-set select { border: 1px solid var(--border); border-radius: var(--r); padding: 8px 10px; background: var(--card); width: 100%; }
+  .notes-engine { margin-top: 10px; font-size: 13px; color: var(--muted); }
+  .go-translate { margin-top: 14px; font-size: 13px; color: var(--accent-text); }
 
-  .card {
-    background: var(--card); border: 1px solid var(--border); border-radius: 12px;
-    padding: 18px; margin-bottom: 16px; box-shadow: 0 1px 2px rgba(0,0,0,0.03);
-  }
-  .card-title { font-size: 0.78em; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 12px; }
+  /* 회의: 지금 할 일 → 대화와 요약 → 재생 막대 */
+  .next { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; background: var(--accent-soft); padding: 10px 24px; }
+  .next > .nx { flex: 1 1 240px; min-width: 0; }
+  .next .progress { margin-top: 0; background: #fff; }
+  .next .step-sub { color: var(--muted); font-size: 13px; }
+  .next details { flex-basis: 100%; }
+  .next summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+  .live-bar { display: none; }
+  .hint-host > *, .task-host > * { margin: 12px 24px; }
+  .views { display: none; }
+  .seg { display: inline-flex; background: var(--seg); border-radius: var(--r); padding: 3px; }
+  .seg button { border: none; background: none; padding: 4px 12px; border-radius: 6px; white-space: nowrap; }
+  .seg button.active { background: var(--card); box-shadow: 0 1px 2px #0002; font-weight: 600; }
+  .cols { flex: 1; display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); min-height: 0; }
+  .col { overflow: auto; padding: 14px 24px 30px; min-width: 0; overflow-wrap: anywhere; }
+  .col + .col { border-left: 1px solid var(--border); }
+  .cols.one { grid-template-columns: minmax(0, 1fr); }
+  .cols.one .card-summary { display: none; }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; position: sticky; top: -14px; background: var(--bg); padding: 10px 0; z-index: 2; }
+  .chip { display: flex; gap: 6px; align-items: center; border: 1px solid var(--border); background: var(--card); border-radius: 99px; padding: 4px 12px; white-space: nowrap; }
+  .chip:hover { background: var(--hover); }
+  .chip i { width: 9px; height: 9px; border-radius: 9px; background: var(--c); }
+  .chips .undo-btn { margin-left: auto; font-size: 13px; }
+  .transcript-line { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 4px; padding: 8px 6px; border-radius: var(--r); }
+  .transcript-line.plain { display: block; }
+  .transcript-line.now { background: var(--now); }
+  .line-time { border: none; background: none; padding: 2px 0 0; text-align: left; align-self: start; color: var(--muted); font-size: 13px; }
+  button.line-time:hover { color: var(--accent-text); text-decoration: underline; }
+  .who { border: none; background: none; padding: 0; font-weight: 600; font-size: 13px; color: var(--c); }
+  .line-tag { color: var(--muted); font-size: 12px; margin-left: 6px; }
+  .lines-hint { color: var(--muted); font-size: 13px; margin-bottom: 8px; }
+  .player { display: flex; align-items: center; gap: 8px; padding: 10px 24px; border-top: 1px solid var(--border); background: var(--bg); }
+  .player input { flex: 1; min-width: 0; accent-color: var(--accent); }
+  .player .pl-go { min-width: 39px; }
+  .player .pl-time { font-size: 13px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  body.recording .view-only { display: none !important; }
+  body.recording .live-bar { display: flex; }
+  body:not(.recording) .live-only { display: none !important; }
+  body.recording .cols { grid-template-columns: minmax(0, 1fr); }
+  body.recording .card-summary { display: none; }
+  .live-info { flex: 1 1 240px; min-width: 0; }
 
-  /* 모바일 녹음 카드 (데스크톱에서는 숨김) */
-  .record-card-mobile { display: flex; align-items: center; justify-content: space-between; }
-  .rec-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--danger); margin-right: 8px; animation: blink 1.3s infinite; display: inline-block; vertical-align: middle; }
-  @keyframes blink { 0%,100% { opacity: 1; } 50% { opacity: 0.3; } }
-  .btn { border: none; border-radius: 8px; padding: 10px 18px; font-weight: 600; font-size: 0.88em; cursor: pointer; }
-  .btn-primary { background: var(--accent); color: white; }
-  .btn-primary.recording { background: var(--danger); }
-  .btn-ghost { background: var(--accent-soft); color: var(--accent); }
-
-  .content { display: flex; flex-direction: column; gap: 16px; }
-
-  .transcript-line { display: flex; gap: 10px; margin-bottom: 12px; align-items: flex-start; }
-  .avatar {
-    width: 26px; height: 26px; border-radius: 50%; flex-shrink: 0;
-    display: flex; align-items: center; justify-content: center; font-size: 0.72em; font-weight: 700; color: white;
-  }
-  .transcript-line .name { font-weight: 700; font-size: 0.82em; margin-bottom: 2px; }
-  .transcript-line .text { font-size: 0.92em; line-height: 1.5; }
-
-  .summary-list { margin: 0; padding-left: 18px; }
-  .summary-list li { margin-bottom: 8px; font-size: 0.92em; line-height: 1.5; }
-  .summary-src { font-size: 0.78em; color: var(--muted); margin-bottom: 8px; }
-  .sum-top { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
-  .sum-top .summary-src { margin-bottom: 0; }
-  .sum-copy { margin-left: auto; font-size: 0.82em; padding: 6px 12px; white-space: nowrap; }
-  .summary-body { white-space: pre-wrap; font-size: 0.92em; line-height: 1.6; margin: 0; }
-
-  .empty-hint { color: var(--muted); font-size: 0.88em; }
-  .tentative { color: var(--muted); }
-  .avatar.pending { opacity: 0.4; }
-  .refine-hint { color: var(--accent); font-size: 0.85em; margin-top: 4px; }
-  .spk-select, .result-spk-select {
-    border: 1px solid var(--border); border-radius: 8px; padding: 7px 8px; font-size: 0.85em;
-    background: var(--card); color: var(--text); font-family: inherit;
-  }
-  .spk-label-mobile { font-size: 0.72em; color: var(--muted); line-height: 1.2; text-align: right; white-space: nowrap; }
-  .record-card-mobile .rec-btn { white-space: nowrap; padding: 10px 14px; }
-  .record-card-mobile > div:first-child { min-width: 0; }
-  /* 끝난 녹음의 화자 수 바꾸기: 폰에서도 눈에 띄고 누르기 쉽게 */
-  .result-spk {
-    display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 12px;
-    padding: 8px 10px; border-radius: 10px; background: var(--accent-soft);
-  }
-  .result-spk-label { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 0.9em; color: var(--accent); }
-  .result-spk-select { font-size: 1em; min-height: 40px; min-width: 84px; }
-  .result-spk-hint { font-size: 0.82em; color: var(--muted); }
-  .result-spk.flash { outline: 2px solid var(--accent); }
-  .result-views { display: flex; gap: 6px; margin-bottom: 12px; }
-  .result-views[hidden] { display: none; }
-  .rv-btn {
-    flex: 0 0 auto; border: 1px solid var(--border); background: var(--card); color: var(--muted);
-    border-radius: 999px; padding: 8px 18px; font-size: 0.9em; font-weight: 600; cursor: pointer; min-height: 40px;
-  }
-  .rv-btn.active { background: var(--accent); border-color: var(--accent); color: white; }
-  .content > .card[hidden] { display: none; }
-  .open-transcript { width: 100%; margin-top: 12px; padding: 14px; font-size: 1em; }
+  /* 용어집, 실시간 번역 */
+  .page-body { flex: 1; min-height: 0; overflow: auto; padding: 16px 24px 30px; }
+  .gl-card { max-width: 860px; }
+  .tr-card { flex: 1; min-height: 0; padding: 14px 24px; }
+  .tr-card > * { flex: 0 0 auto; }
   /* 녹음 중 활동 표시: 마이크 음량 막대와 받아쓰기 상태 */
   .live-activity { display: flex; align-items: center; gap: 8px; margin: 8px 0 4px; font-size: 0.8em; color: var(--muted); }
   .live-activity[hidden] { display: none; }
@@ -164,36 +180,16 @@
   .progress-text { font-size: 0.82em; color: var(--muted); margin-top: 4px; }
   .lang-note { font-size: 0.8em; color: var(--accent); line-height: 1.4; margin-bottom: 6px; }
   .lang-note[hidden] { display: none; }
-  /* 다음에 할 일: 텍스트로 만들기 → 요약 만들기 (버튼을 눌러야 넘어간다) */
-  .step-bar { margin-bottom: 12px; padding: 12px 14px; border: 1px solid var(--accent); border-radius: 10px; background: var(--card); font-size: 0.9em; line-height: 1.5; }
-  .step-bar[hidden], .note-card[hidden] { display: none; }
-  .step-bar .step-sub { color: var(--muted); font-size: 0.9em; }
   .step-row { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-top: 8px; }
   .step-row select { border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; background: var(--card); color: var(--text); font: inherit; }
-  /* 제목과 내용 (참석자, 안건, 나올 용어) */
-  .note-card { margin-bottom: 12px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--card); }
-  .note-fields input, .note-fields textarea { display: block; width: 100%; box-sizing: border-box; border: 1px solid var(--border); border-radius: 8px;
-    padding: 8px 10px; background: var(--card); color: var(--text); font: inherit; font-size: 0.9em; line-height: 1.5; }
-  .note-fields input { font-weight: 600; margin-bottom: 6px; }
-  .note-fields textarea { resize: vertical; min-height: 60px; max-height: 40vh; }
-  .note-fields input:focus, .note-fields textarea:focus { outline: none; border-color: var(--accent); }
-  .note-fields { margin-bottom: 10px; }
-  .note-card .note-fields { margin-bottom: 0; }
-  .record-card-mobile .note-fields { width: 100%; }
-  .note-head { font-size: 0.8em; color: var(--muted); margin-bottom: 4px; display: flex; justify-content: space-between; gap: 8px; }
-  .note-state { color: var(--accent); }
   @media (max-width: 859px) { .note-fields input, .note-fields textarea { font-size: 16px; } }
   .lang-hint { margin-bottom: 12px; padding: 10px 12px; border: 1px solid var(--accent); border-radius: 10px; font-size: 0.88em; line-height: 1.5; }
-  .mode-select, .lang-select { border: 1px solid var(--border); border-radius: 8px; padding: 7px 6px; font-size: 0.85em; background: var(--card); color: var(--text); font-family: inherit; }
-  .record-card-mobile { flex-wrap: wrap; gap: 8px; }
   .rec-dot { color: var(--danger); font-size: 0.8em; animation: caret 1.2s steps(1) infinite; }
   /* 페이지가 다시 불러와졌을 때 이어서 녹음 / 화면 꺼짐으로 멈춘 구간 안내 */
   .resume-box { margin: 8px 0; padding: 10px 12px; border: 1px solid var(--accent); border-radius: 10px; font-size: 0.85em; }
   .resume-box[hidden] { display: none; }
   .resume-btns { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
   .resume-btns .btn { font-size: 0.9em; padding: 8px 12px; }
-  .upload-btn { width: 100%; margin: -6px 0 10px; }
-  .record-card-mobile .upload-btn { width: auto; margin: 0; padding: 10px 12px; white-space: nowrap; }
   .upload-box { margin: 8px 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; font-size: 0.85em; }
   .upload-box[hidden] { display: none; }
   .upload-name { font-weight: 600; word-break: break-all; }
@@ -207,33 +203,14 @@
   .reproc-panel label { display: block; margin-top: 8px; }
   .reproc-langs { border: 1px solid var(--border); border-radius: 8px; padding: 6px; font-size: 1em; background: var(--card); color: var(--text); font-family: inherit; max-width: 100%; }
   .reproc-lang-note, .reproc-hint { font-size: 0.92em; color: var(--muted); margin-top: 6px; }
-  /* 끝난 녹음 고치기: 줄 글, 용어집으로 훑기, 요약 */
-  .transcript-line > div:last-child { flex: 1; min-width: 0; }
   .transcript-line .text[data-i] { cursor: text; border-radius: 6px; }
   .transcript-line .text[data-i]:hover { background: var(--sidebar); }
   .text[hidden] { display: none; }
   .line-fixed { border: none; background: none; padding: 2px 6px; font: inherit; font-weight: 400; font-size: 0.95em; color: var(--muted); cursor: pointer; }
   .line-fixed:hover { color: var(--accent); }
-  .line-fixed { color: #b45309; }
-  /* 화자 정리 */
-  .spk-card { margin-bottom: 14px; padding: 12px 14px; border: 2px solid var(--accent); border-radius: 12px; font-size: 0.9em; line-height: 1.5; }
-  .spk-card summary { cursor: pointer; font-weight: 700; color: var(--accent); }
-  .spk-card .muted, .pick-bar .muted { color: var(--muted); font-weight: 400; font-size: 0.92em; }
-  .who-row { display: flex; align-items: flex-start; gap: 10px; border-top: 1px solid var(--border); margin-top: 10px; padding-top: 10px; }
-  .spk-body { flex: 1; min-width: 0; }
-  .spk-head { display: flex; align-items: center; gap: 4px 10px; flex-wrap: wrap; }
-  .spk-input { width: 170px; max-width: 100%; box-sizing: border-box; border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; font: inherit; font-size: 16px; background: var(--card); color: var(--text); }
-  .spk-input:focus { outline: none; border-color: var(--accent); }
-  .spk-tips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
-  .spk-tips[hidden] { display: none; }
-  .spk-tips button { border: none; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font: inherit; padding: 5px 11px; cursor: pointer; }
-  .spk-sample { display: flex; align-items: flex-start; gap: 6px; margin-top: 6px; }
-  .spk-go { flex: 1; min-width: 0; text-align: left; border: none; background: none; font: inherit; color: var(--text); padding: 3px 2px; cursor: pointer; overflow-wrap: anywhere; }
-  .spk-go:hover { background: var(--sidebar); border-radius: 6px; }
+  .line-fixed { color: var(--warn); }
   .play-btn { flex-shrink: 0; border: none; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font: inherit; font-size: 0.82em; line-height: 1; min-width: 30px; min-height: 26px; padding: 4px 9px; margin-left: 4px; cursor: pointer; }
   .play-btn.on { background: var(--accent); color: white; }
-  .line-more { border: none; background: none; color: var(--muted); font: inherit; font-size: 1.1em; line-height: 1; min-width: 34px; min-height: 26px; padding: 2px 8px; cursor: pointer; }
-  .line-more:hover { color: var(--accent); }
   .picking .transcript-line .text[data-i]:hover { background: none; }
   .flash-line { background: var(--accent-soft); border-radius: 8px; }
   .picking .transcript-line { cursor: pointer; border-radius: 8px; user-select: none; -webkit-user-select: none; }
@@ -248,7 +225,7 @@
   .sp-words { font-size: 1em; line-height: 2; padding: 6px 8px; border: 1px solid var(--accent); border-radius: 8px; }
   .sp-words span { padding: 3px 1px; border-radius: 4px; cursor: pointer; }
   .sp-words span:hover { background: var(--accent-soft); }
-  .sp-words .b { background: #fef3c7; }
+  .sp-words .b { background: var(--now); }
   .sp-words .cut { box-shadow: -3px 0 0 var(--accent); }
   .sp-next { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; font-size: 0.9em; }
   .sp-next[hidden] { display: none; }
@@ -260,15 +237,12 @@
   .le-pairs, .tc-note { font-size: 0.82em; color: var(--muted); margin-top: 4px; }
   .le-pair { display: flex; align-items: center; gap: 6px; margin-top: 4px; color: var(--text); }
   .le-btns { display: flex; gap: 8px; margin-top: 10px; }
-  .lines-tools { margin-bottom: 8px; }
   .tc-panel { margin-bottom: 12px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px; font-size: 0.88em; line-height: 1.5; }
   .tc-group { border-top: 1px solid var(--border); margin-top: 8px; padding-top: 8px; }
   .tc-group summary { display: flex; align-items: center; gap: 8px; cursor: pointer; }
   .tc-item { display: flex; gap: 8px; align-items: flex-start; padding: 6px 0 0 22px; overflow-wrap: anywhere; }
   .tc-panel .muted, .le-label .muted { color: var(--muted); font-weight: 400; }
-  .tc-tag { color: #b45309; font-size: 0.9em; }
-  .lines-tools { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-  .sus-toggle { display: flex; align-items: center; gap: 5px; font-size: 0.85em; cursor: pointer; }
+  .tc-tag { color: var(--warn); font-size: 0.9em; }
   .sus-list > .tc-note { margin-bottom: 8px; }
   .sus { text-decoration: underline wavy #dc2626; text-decoration-thickness: 1px; text-underline-offset: 4px; cursor: pointer; }
   .sus:hover { background: #fee2e2; }
@@ -279,7 +253,6 @@
   .sus-more { margin-top: 8px; }
   .sus-why { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; font-size: 0.85em; color: #b91c1c; }
   .sus-ok { padding: 5px 12px; white-space: nowrap; }
-  .sum-top { flex-wrap: wrap; }
   .reproc-warn { margin-top: 8px; color: var(--danger); font-weight: 600; }
   .reproc-row .btn { font-size: 0.82em; padding: 8px 12px; }
   .gl-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
@@ -306,17 +279,11 @@
   .gl-map-form { display: flex; gap: 6px; margin: 8px 0 4px; }
   .gl-map-form input { flex: 1; min-width: 0; border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font-family: inherit; }
   .gl-map-note { color: var(--muted); font-size: 0.9em; }
-  .avatar-btn { position: relative; cursor: pointer; overflow: hidden; }
-  .avatar-btn select { position: absolute; inset: 0; opacity: 0; cursor: pointer; font-size: 16px; }
-  .name-btn { border: none; background: none; padding: 0; font: inherit; font-weight: 600; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
-  .line-time { color: var(--muted); font-size: 0.8em; margin-left: 6px; font-weight: 400; }
-  .lines-hint { color: var(--muted); font-size: 0.8em; margin-bottom: 8px; }
-  .reproc-row a.btn { text-decoration: none; }
-  mark.fixed { background: #fef3c7; color: inherit; border-radius: 3px; padding: 0 1px; }
+  mark.fixed { background: var(--now); color: inherit; border-radius: 3px; padding: 0 1px; }
   mark[data-line] { cursor: pointer; }
   .gl-form-chip.kept { text-decoration: line-through; opacity: 0.6; }
-  mark.suggest { background: none; color: inherit; text-decoration: underline dotted #b45309; text-underline-offset: 3px; }
-  mark.suggest small { color: #b45309; font-size: 0.72em; margin-left: 2px; vertical-align: super; }
+  mark.suggest { background: none; color: inherit; text-decoration: underline dotted var(--warn); text-underline-offset: 3px; }
+  mark.suggest small { color: var(--warn); font-size: 0.72em; margin-left: 2px; vertical-align: super; }
   .gl-fixed { margin-top: 12px; font-size: 0.85em; }
   .gl-fixed summary { cursor: pointer; color: var(--accent); }
   .gl-fixed ul { margin: 6px 0 0; padding-left: 18px; }
@@ -325,28 +292,7 @@
   .gl-form input { flex: 1; min-width: 0; border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; font-family: inherit; font-size: 0.85em; }
   .gl-meta { color: var(--muted); font-size: 0.78em; line-height: 1.6; }
   .gl-added { font-size: 0.82em; color: #047857; margin-top: 8px; }
-  .notes-engine { margin: -6px 0 12px; font-size: 0.75em; color: var(--muted); }
-  .notes-engine-mobile { margin: 6px 0 0; }
-  .go-translate { display: block; background: none; border: none; padding: 0; margin: -4px 0 12px; font: inherit; font-size: 0.78em; color: var(--accent); cursor: pointer; text-align: left; }
-  .go-translate-mobile { margin: 8px 0 0; }
-  .spk-row { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; font-size: 0.82em; color: var(--muted); }
-
-  .retry-btn {
-    margin-top: 10px; border: 1px solid var(--border); background: transparent;
-    color: var(--text); padding: 8px 14px; border-radius: 8px; cursor: pointer; font-size: 0.88em;
-  }
-  .retry-btn:hover { background: var(--accent-soft); }
   .error-text { color: var(--danger); font-size: 0.88em; margin: 0 0 4px; }
-
-  /* 기능 탭: 녹음·요약 / 실시간 번역 */
-  .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 16px; }
-  .tab {
-    border: none; background: none; padding: 9px 14px; font-size: 0.9em; font-weight: 600; color: var(--muted);
-    cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px;
-  }
-  .tab.active { color: var(--accent); border-bottom-color: var(--accent); }
-  .tab .soon { font-size: 0.72em; font-weight: 600; color: var(--muted); margin-left: 4px; }
-  .tab-panel[hidden] { display: none !important; }
 
   /* ---------- 실시간 번역 탭: 원문은 작게, 번역은 크게. 같은 자리의 사람들이 한 화면을 보는 용도 ---------- */
   .tr-card { display: flex; flex-direction: column; }
@@ -357,14 +303,14 @@
   .tr-gl { font-size: 0.82em; color: var(--muted); display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
   .tr-gl[hidden] { display: none; }
   .tr-engine-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: -4px 0 10px; font-size: 0.78em; color: var(--muted); }
-  .tr-tab-note { font-size: 0.78em; color: #b45309; margin: -4px 0 8px; }
+  .tr-tab-note { font-size: 0.78em; color: var(--warn); margin: -4px 0 8px; }
   .tr-card.full .tr-tab-note, .tr-card:fullscreen .tr-tab-note { display: none; }
   .tr-engine-bar .tr-install { font-size: 1em; padding: 4px 10px; }
   /* 받아쓰기를 번역하면서 고친 곳 (원문은 받아쓴 그대로 두고 여기서만 보여 준다) */
   .tr-fix { font-size: 0.78em; color: var(--muted); margin-top: 3px; }
-  .tr-fix s { color: #b45309; }
+  .tr-fix s { color: var(--warn); }
   .tr-rec-btn.recording { background: var(--danger); }
-  .tr-view { max-height: 62vh; min-height: 220px; overflow-y: auto; padding: 4px 2px; }
+  .tr-view { flex: 1; min-height: 220px; overflow-y: auto; padding: 4px 2px; }
   .tr-line { border-left: 4px solid var(--c, #9ca3af); padding: 6px 0 6px 12px; margin-bottom: 14px; }
   .tr-src { font-size: 0.86em; color: var(--muted); line-height: 1.45; }
   .tr-src b { color: var(--c, #9ca3af); font-weight: 700; margin-right: 6px; }
@@ -388,23 +334,10 @@
   .tr-card.full .tr-dst, .tr-card:fullscreen .tr-dst { font-size: clamp(1.5rem, 3.4vw, 3.2rem); }
   .tr-card.full .tr-dst.pending, .tr-card:fullscreen .tr-dst.pending { font-size: clamp(1rem, 1.6vw, 1.4rem); }
   /* 끝난 번역 녹음을 다시 볼 때: 원문 아래 번역 */
-  .text .tr-under { display: block; color: #4b5563; font-size: 0.95em; margin-top: 3px; padding-left: 8px; border-left: 2px solid var(--border); }
-
-  /* 모바일 전용 지난 기록 카드 */
-  .hist-card-mobile .row {
-    display: flex; justify-content: space-between; align-items: center;
-    padding: 9px 0; border-bottom: 1px solid var(--border); font-size: 0.88em; cursor: pointer;
-  }
-  .hist-card-mobile .row:last-child { border-bottom: none; }
-  .hist-card-mobile .row .hi-main { padding-right: 8px; }
-  .row-brief { color: var(--muted); font-size: 0.85em; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .hist-mobile-head { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; }
-  .hist-mobile-head select { flex: 1; min-width: 0; border: 1px solid var(--border); border-radius: 8px; padding: 8px; font-size: 0.9em;
-    background: var(--card); color: var(--text); font-family: inherit; }
-  .hist-mobile-head .hi-more { font-size: 1.3em; padding: 6px 10px; border: 1px solid var(--border); }
+  .text .tr-under { display: block; color: var(--muted); font-size: 0.95em; margin-top: 3px; padding-left: 8px; border-left: 2px solid var(--border); }
   /* 요약 화면: 제목, 짧은 요약, 섹션(핵심 내용·결정 사항·할 일) */
   .sum-title { font-size: 1.15em; margin: 2px 0 6px; line-height: 1.4; }
-  .sum-brief { color: #4b5563; font-size: 0.92em; line-height: 1.6; margin: 0 0 14px; padding: 8px 12px; background: var(--sidebar); border-radius: 8px; }
+  .sum-brief { color: var(--muted); font-size: 0.92em; line-height: 1.6; margin: 0 0 14px; padding: 8px 12px; background: var(--sidebar); border-radius: 8px; }
   .sum-sec { margin-bottom: 14px; }
   .sum-h { font-size: 0.78em; font-weight: 700; color: var(--accent); letter-spacing: 0.03em; margin-bottom: 6px; }
   .sum-sec ul { margin: 0; padding-left: 18px; }
@@ -414,17 +347,12 @@
   .sum-sec.todo li { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
   .sum-sec.todo li::before { content: "☐"; color: var(--muted); }
   .sum-who { font-size: 0.8em; font-weight: 700; background: var(--accent-soft); color: var(--accent); border-radius: 999px; padding: 1px 8px; }
-  .sum-due { font-size: 0.82em; color: #b45309; }
+  .sum-due { font-size: 0.82em; color: var(--warn); }
   .sum-none { color: var(--muted); }
-  .sum-tabs { display: flex; gap: 4px; background: var(--sidebar); border-radius: 10px; padding: 3px; }
-  .sum-tab { border: none; background: none; font: inherit; font-size: 0.88em; font-weight: 600; color: var(--muted); padding: 7px 14px; border-radius: 8px; cursor: pointer; white-space: nowrap; }
-  .sum-tab.active { background: var(--card); color: var(--accent); box-shadow: 0 1px 2px rgba(0,0,0,.12); }
-  .sum-act, .sum-add { border: none; background: none; padding: 4px 2px; font: inherit; color: var(--accent); cursor: pointer; }
   .sum-add { font-size: 0.82em; opacity: 0.75; }
   .sum-act:hover, .sum-add:hover { text-decoration: underline; opacity: 1; }
   .sum-behind { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; font-size: 0.9em; }
-  .sum-copy + .sum-pub { font-size: 0.82em; padding: 6px 12px; }
-  .sum-warn { color: #b45309; }
+  .sum-warn { color: var(--warn); }
   .pub-text { max-height: 320px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0; padding: 10px 12px; background: var(--sidebar); border-radius: 8px; font-family: inherit; font-size: 0.95em; line-height: 1.55; }
   .pub-panel details summary { cursor: pointer; color: var(--accent); }
   .pub-panel .sum-fields { margin: 6px 0; }
@@ -444,15 +372,53 @@
   .sum-fields select, .sum-fields input { font: inherit; color: var(--text); background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 7px 8px; min-width: 0; max-width: 200px; }
   .sum-editor .le-btns { flex-wrap: wrap; }
   .sum-editor .le-btns .btn { padding: 8px 12px; font-size: 0.88em; }
-  .badge { font-size: 0.72em; padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 
-  /* ---------- 데스크톱(넓은 화면): 사이드바 + 2단 레이아웃 ---------- */
-  @media (min-width: 860px) {
-    .sidebar { display: block; }
-    .main-inner { max-width: none; padding: 20px 28px 40px; }
-    .record-card-mobile, .hist-card-mobile { display: none; }
-    .content { flex-direction: row; align-items: flex-start; }
-    .content > .card { flex: 1; min-width: 0; }
+  .seg + .sub { margin-left: 8px; }
+  .sum-head { margin-bottom: 14px; }
+  .reproc-panel, .result-spk { max-width: 720px; }
+  .reproc-panel, .tc-panel, .sum-behind, .lang-hint { background: var(--card); }
+  .sum-title { font-size: 17px; color: var(--head); }
+  .sum-h { font-size: 15px; color: var(--head); letter-spacing: 0; margin: 18px 0 4px; }
+  .sum-sec li, .sum-sec p, .transcript-line .text, .sum-brief { font-size: 15px; line-height: 1.6; }
+  .sum-brief { color: var(--text); background: none; padding: 0; margin-bottom: 10px; }
+  .result-summary > .summary-src { margin-top: 10px; }
+  .summary-src { color: var(--muted); font-size: 13px; margin-bottom: 8px; }
+  .sum-add { border: none; background: none; padding: 4px 2px; color: var(--accent-text); }
+  .sus-list, .termcheck { scroll-margin-top: 60px; }
+  .result-spk { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 12px 24px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 10px; }
+  .result-spk-label { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+  .result-spk-select { border: 1px solid var(--border); border-radius: var(--r); padding: 6px 8px; background: var(--card); }
+  .result-spk-hint { flex: 1 1 200px; font-size: 13px; color: var(--muted); }
+  .live-activity { margin: 0; font-size: 13px; }
+  .pick-bar { bottom: 84px; }
+
+  @media (hover: none) { .hist-item .hi-more { opacity: 1; } }
+  @media (max-width: 860px) {
+    .app { grid-template-columns: minmax(0, 1fr); }
+    .sidebar { position: fixed; inset: 0 20% 0 0; z-index: 60; display: none; }
+    .sidebar.open { display: flex; }
+    .sidebar.open + .side-back { display: block; position: fixed; inset: 0; z-index: 55; background: #0005; }
+    .row-brief { display: block; }
+    .hist-item .hi-more { opacity: 1; }
+    .ham { display: block; }
+    body.recording .ham::after { content: ""; position: absolute; top: 4px; right: 2px; width: 8px; height: 8px; border-radius: 8px; background: var(--danger); }
+    .page-head, .memo, .next, .player, .views, .page-body, .tr-card { padding-left: 16px; padding-right: 16px; }
+    .hint-host > *, .task-host > *, .result-spk { margin-left: 16px; margin-right: 16px; }
+    .views { display: flex; padding-top: 8px; }
+    .views .seg { width: 100%; }
+    .views .seg button { flex: 1; }
+    .cols { grid-template-columns: minmax(0, 1fr); }
+    .cols[data-view=summary] .card-transcript, .cols[data-view=transcript] .card-summary { display: none; }
+    .col { padding: 10px 16px 24px; }
+    .col + .col { border: none; }
+    .chips { flex-wrap: nowrap; overflow-x: auto; top: -10px; }
+    .chips .undo-btn { order: -1; margin-left: 0; }
+    .wide { display: none; }
+    .memo textarea, .new-page textarea, .new-in select, .se-text { font-size: 16px; }
+    .new-page { place-items: start center; padding: 16px; }
+    .new-in .ham { margin: 0 0 12px -8px; }
+    .player .btn { padding: 8px 6px; }
+    .player .pl-go { min-width: 40px; }
   }
 </style>
 </head>
@@ -460,137 +426,106 @@
 <input type="file" class="upload-input" accept="audio/*,video/*,.m4a,.aac,.3gp,.3gpp,.amr,.mp3,.wav,.flac,.ogg,.oga,.opus,.webm,.mp4,.m4v,.mov,.mkv,.avi,.wma,.caf,.aiff,.aif" hidden>
 <div class="drop-overlay" hidden>여기에 놓으면 올려요 (녹음·음원·동영상)</div>
 <div class="app">
+  <!-- 왼쪽: 폰에서는 ☰로 여는 서랍 -->
   <aside class="sidebar">
-    <div class="brand">음성 노트</div>
-    <div class="spk-row">녹음할 화자 수 <select class="spk-select" title="다음 녹음에 쓸 사람 수. 모르면 자동 (끝난 녹음은 '대화 내용'의 '화자 수 맞추기'에서 바꿔요)">
-      <option value="0">자동</option>
-      <option value="2">2명</option><option value="3">3명</option><option value="4">4명</option>
-      <option value="5">5명</option><option value="6">6명</option><option value="7">7명</option>
-      <option value="8">8명</option><option value="9">9명</option><option value="10">10명</option>
-    </select></div>
-    <div class="spk-row">녹음 방식 <select class="mode-select" title="저전력: 녹음만 해요. 글은 멈춘 뒤 버튼을 눌러 만들어요 (밖에서 오래 녹음할 때)"><option value="live">실시간 받아쓰기</option><option value="record">저전력(녹음만)</option></select></div>
-    <div class="spk-row">회의 언어 <select class="lang-select" title="회의에서 쓰는 말. 여러 언어를 고르면 텍스트로 만들 때 외국어를 그 언어로 받아쓰고 한국어 번역을 붙여요 (한국어만 쓰면 한국어가 더 빨라요). 파일 올리기에도 써요"></select></div>
-    <div class="lang-note" hidden>외국어는 텍스트로 만들 때 받아써요. 녹음 중 화면에는 한국어만 나와요.</div>
-    <div class="note-fields next-note">
-      <div class="note-head"><span>녹음할 회의의 제목과 내용 (선택)</span><span class="note-state"></span></div>
-      <input class="nf-title" maxlength="80" placeholder="제목 (주제)" aria-label="녹음할 회의 제목" autocomplete="off">
-      <textarea class="nf-note" maxlength="2000" rows="2" placeholder="참석자, 안건, 나올 용어" aria-label="녹음할 회의 내용"></textarea>
-    </div>
-    <div class="notes-engine" hidden></div>
-    <button class="go-translate" title="일본어·영어를 쓰는 사람과 회의할 때: 실시간 번역하며 녹음하고, 끝나면 이 목록에 저장돼요">외국어 회의는 번역하며 녹음 →</button>
-    <button class="new-btn rec-btn">녹음 시작</button>
-    <button class="btn btn-ghost upload-btn" title="휴대폰 녹음(m4a·3gp·amr), 음원(mp3·wav·flac·ogg), 동영상(mp4·mov·mkv·webm)을 올려 저장해요. 글은 버튼을 눌러 만들어요. 여기에 끌어다 놓아도 돼요">파일 올리기</button>
-    <div class="upload-box" hidden><div class="upload-name"></div><div class="progress"><i></i></div><div class="upload-text progress-text"></div><div class="resume-btns"><button class="btn btn-ghost upload-retry" hidden>이어 올리기</button><button class="btn btn-ghost upload-cancel">취소</button></div></div>
-    <div class="live-activity" hidden><div class="level-meter" aria-hidden="true"><i></i></div><span class="live-state">듣는 중</span></div>
-    <div class="status-text status-el" style="margin-bottom: 14px;"></div>
-    <div class="resume-box" hidden><div class="resume-text"></div><div class="resume-btns"><button class="btn btn-primary resume-btn">이어서 녹음</button><button class="btn btn-ghost resume-end-btn">여기서 마무리</button></div></div>
-    <div class="lists">
-      <div class="lists-head">목록 <button class="list-add" title="새 목록 만들기">＋</button></div>
-      <div class="list-rows"></div>
-    </div>
-    <div class="trash-note" hidden>휴지통의 녹음은 ⋯ 메뉴에서 되살리거나 완전히 지울 수 있어요.</div>
+    <button class="btn btn-primary new-btn">● 새 녹음</button>
+    <div class="list-head" hidden><select class="list-select" aria-label="회의 묶음 고르기"></select><b hidden>휴지통</b>
+      <button class="hi-more list-more" aria-label="묶음 관리">⋯</button><button class="btn btn-text list-back" hidden>닫기</button></div>
+    <div class="trash-note" hidden>⋯에서 되살리거나 완전히 지울 수 있어요.</div>
     <div class="hist-list"></div>
+    <div class="list-rows" hidden></div>
+    <div class="upload-box" hidden><div class="upload-name"></div><div class="progress"><i></i></div><div class="upload-text progress-text"></div><div class="resume-btns"><button class="btn upload-retry" hidden>이어 올리기</button><button class="btn upload-cancel">취소</button></div></div>
+    <nav class="nav">
+      <button class="btn btn-text tab" data-tab="translate">실시간 번역</button>
+      <button class="btn btn-text tab" data-tab="glossary">용어집</button>
+      <button class="btn btn-text trash-btn">휴지통</button>
+    </nav>
   </aside>
-  <div class="pop-menu" hidden></div>
-  <div class="brief-tip" hidden></div>
+  <div class="side-back"></div>
 
-  <div class="main">
-    <div class="main-inner">
-      <div class="topbar">
-        <h1>음성 노트</h1>
-        <div class="status-text status-el"></div>
+  <main class="main">
+    <!-- 새 녹음 -->
+    <section class="page new-page" data-panel="new"><div class="new-in">
+      <button class="btn btn-text ham">☰ 목록</button>
+      <h2>어떤 회의인가요?</h2>
+      <div class="resume-box" hidden><div class="resume-text"></div><div class="resume-btns"><button class="btn btn-primary resume-btn">이어서 녹음</button><button class="btn resume-end-btn">여기서 마무리</button></div></div>
+      <div class="next-note">
+        <input class="nf-title" maxlength="80" placeholder="제목" aria-label="녹음할 회의 제목" autocomplete="off">
+        <textarea class="nf-note" maxlength="2000" placeholder="참석자, 안건, 나올 용어를 적어 두면 더 정확해요 (안 적어도 돼요)" aria-label="녹음할 회의 메모"></textarea>
+        <span class="note-state"></span>
       </div>
-
-      <!-- 기능 탭. 실시간 번역 탭의 녹음은 언어를 감지해 반대 언어로 번역한다 (결과는 data/translations/{id}.json) -->
-      <div class="tabs" role="tablist">
-        <button class="tab active" role="tab" data-tab="notes" aria-selected="true">녹음·요약</button>
-        <button class="tab" role="tab" data-tab="translate" aria-selected="false">실시간 번역</button>
-        <button class="tab" role="tab" data-tab="glossary" aria-selected="false">용어집</button>
-      </div>
-
-      <div class="tab-panel" data-panel="notes">
-      <div class="card record-card-mobile">
-        <div>
-          <div style="font-weight:600;">대화를 녹음해보세요</div>
-          <div class="status-text status-el" style="margin-top:2px;"></div>
-          <div class="upload-box" hidden><div class="upload-name"></div><div class="progress"><i></i></div><div class="upload-text progress-text"></div><div class="resume-btns"><button class="btn btn-ghost upload-retry" hidden>이어 올리기</button><button class="btn btn-ghost upload-cancel">취소</button></div></div>
-          <div class="resume-box" hidden><div class="resume-text"></div><div class="resume-btns"><button class="btn btn-primary resume-btn">이어서 녹음</button><button class="btn btn-ghost resume-end-btn">여기서 마무리</button></div></div>
-          <div class="live-activity" hidden><div class="level-meter" aria-hidden="true"><i></i></div><span class="live-state">듣는 중</span></div>
-        </div>
-        <div class="note-fields next-note">
-      <div class="note-head"><span>녹음할 회의의 제목과 내용 (선택)</span><span class="note-state"></span></div>
-      <input class="nf-title" maxlength="80" placeholder="제목 (주제)" aria-label="녹음할 회의 제목" autocomplete="off">
-      <textarea class="nf-note" maxlength="2000" rows="2" placeholder="참석자, 안건, 나올 용어" aria-label="녹음할 회의 내용"></textarea>
-    </div>
-        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-          <select class="mode-select mode-select-mobile" title="저전력: 녹음만 해요. 글은 멈춘 뒤 버튼을 눌러 만들어요 (밖에서 오래 녹음할 때)"><option value="live">실시간 받아쓰기</option><option value="record">저전력(녹음만)</option></select>
-          <select class="lang-select" aria-label="회의 언어" title="회의에서 쓰는 말. 여러 언어를 고르면 텍스트로 만들 때 외국어를 그 언어로 받아쓰고 한국어 번역을 붙여요 (한국어만 쓰면 한국어가 더 빨라요). 파일 올리기에도 써요"></select>
-          <label class="spk-label-mobile">녹음할<br>화자 수</label>
-          <select class="spk-select" title="다음 녹음에 쓸 사람 수. 모르면 자동 (끝난 녹음은 '대화 내용'의 '화자 수 맞추기'에서 바꿔요)">
-      <option value="0">자동</option>
-      <option value="2">2명</option><option value="3">3명</option><option value="4">4명</option>
-      <option value="5">5명</option><option value="6">6명</option><option value="7">7명</option>
-      <option value="8">8명</option><option value="9">9명</option><option value="10">10명</option>
-    </select>
-          <button class="btn btn-primary rec-btn">녹음 시작</button>
-          <button class="btn btn-ghost upload-btn" title="녹음·음원·동영상 파일을 올려 저장해요. 글은 버튼을 눌러 만들어요">파일 올리기</button>
-        </div>
+      <button class="btn btn-primary rec-btn rec-big">● 녹음 시작</button>
+      <div class="status-text status-el center" role="status"></div>
+      <div class="center"><button class="btn btn-text upload-btn" title="휴대폰 녹음(m4a·3gp·amr), 음원(mp3·wav·flac·ogg), 동영상(mp4·mov·mkv·webm)을 올려요. 창에 끌어다 놓아도 돼요">녹음 파일 올리기</button></div>
+      <div class="upload-box" hidden><div class="upload-name"></div><div class="progress"><i></i></div><div class="upload-text progress-text"></div><div class="resume-btns"><button class="btn upload-retry" hidden>이어 올리기</button><button class="btn upload-cancel">취소</button></div></div>
+      <details class="rec-set"><summary>녹음 설정 · <span class="set-now"></span></summary>
+        <label>회의 언어 <select class="lang-select" title="회의에서 쓰는 말. 여러 언어를 고르면 텍스트로 만들 때 외국어를 그 언어로 받아쓰고 한국어 번역을 붙여요. 파일 올리기에도 써요"></select></label>
         <div class="lang-note" hidden>외국어는 텍스트로 만들 때 받아써요. 녹음 중 화면에는 한국어만 나와요.</div>
-        <div class="notes-engine notes-engine-mobile" hidden></div>
-        <button class="go-translate go-translate-mobile">외국어 회의는 번역하며 녹음 →</button>
+        <label>화자 수 <select class="spk-select" title="모르면 자동. 끝난 뒤 ⋯ 메뉴의 '화자 수 다시 맞추기'에서 바꿀 수 있어요"><option value="0">자동</option><option value="2">2명</option><option value="3">3명</option><option value="4">4명</option><option value="5">5명</option><option value="6">6명</option><option value="7">7명</option><option value="8">8명</option><option value="9">9명</option><option value="10">10명</option></select></label>
+        <label>녹음 중 글 보기 <select class="mode-select" title="끄면 녹음만 해요. 글은 멈춘 뒤 버튼을 눌러 만들어요 (밖에서 오래 녹음할 때)"><option value="live">보기</option><option value="record">끄기 (배터리 절약)</option></select></label>
+        <div class="notes-engine" hidden></div>
+      </details>
+      <button class="link go-translate" title="일본어·영어를 쓰는 사람과 회의할 때: 실시간 번역하며 녹음하고, 끝나면 목록에 저장돼요">외국어 회의는 번역하며 녹음 →</button>
+    </div></section>
+
+    <!-- 회의: 녹음 중 화면(live-only)과 끝난 회의 화면(view-only)이 같은 대화 칸을 쓴다 -->
+    <section class="page" data-panel="notes" hidden>
+      <div class="next-note live-only">
+        <header class="page-head"><button class="btn btn-text ham" aria-label="회의 목록 열기">☰</button><div class="h">
+          <input class="big-title nf-title" maxlength="80" placeholder="제목 넣기" aria-label="녹음 중인 회의 제목" autocomplete="off">
+          <span class="sub">녹음 중 · <button class="link memo-btn">메모 보기</button> <span class="note-state"></span></span></div></header>
+        <div class="memo" hidden><textarea class="nf-note" maxlength="2000" placeholder="참석자, 안건, 나올 용어를 적어 두면 더 정확해요 (안 적어도 돼요)" aria-label="녹음 중인 회의 메모"></textarea></div>
+      </div>
+      <div class="next live-bar">
+        <div class="live-info"><div class="status-text status-el" role="status"></div>
+          <div class="live-activity" hidden><div class="level-meter" aria-hidden="true"><i></i></div><span class="live-state">듣는 중</span></div>
+          <div class="notes-engine" hidden></div></div>
+        <button class="btn btn-primary rec-btn">■ 녹음 중지</button>
       </div>
 
-      <!-- 끝난 녹음을 볼 때만 보인다: 기본은 요약, 대화 줄은 "대화 내용"으로 들어가서 본다 (녹음 중에는 숨김) -->
-      <div class="note-card" hidden><div class="note-fields">
-        <div class="note-head"><span>제목과 내용 · 텍스트와 요약을 만들 때 참고해요</span><span class="note-state"></span></div>
-        <input class="nf-title" maxlength="80" placeholder="제목 (주제)" aria-label="이 녹음의 제목" autocomplete="off">
-        <textarea class="nf-note" maxlength="2000" rows="2" placeholder="참석자, 안건, 나올 용어" aria-label="이 녹음의 내용"></textarea>
-      </div></div>
-      <div class="step-bar" hidden></div>
-      <div class="hint-host"></div>
-      <div class="result-views" role="tablist" hidden>
-        <button class="rv-btn active" role="tab" data-view="summary" aria-selected="true">요약</button>
-        <button class="rv-btn" role="tab" data-view="transcript" aria-selected="false">대화 내용</button>
+      <div class="note-card view-only" hidden>
+        <header class="page-head"><button class="btn btn-text ham" aria-label="회의 목록 열기">☰</button><div class="h">
+          <textarea class="big-title nf-title" maxlength="80" rows="1" placeholder="제목 넣기" aria-label="이 회의의 제목"></textarea>
+          <span class="sub"><span class="note-meta"></span><button class="link memo-btn">메모 보기</button> <span class="note-state"></span></span></div>
+          <button class="btn head-copy">복사</button><button class="btn wide head-pub">게시</button><button class="btn head-more" aria-label="더 보기">⋯</button></header>
+        <div class="memo" hidden><textarea class="nf-note" maxlength="2000" placeholder="참석자, 안건, 나올 용어를 적어 두면 더 정확해요 (안 적어도 돼요)" aria-label="이 회의의 메모"></textarea></div>
       </div>
-      <div class="content">
-        <div class="card card-transcript">
-          <div class="card-title">전사 결과</div>
-          <div class="result-spk" style="display:none;">
-            <label class="result-spk-label">화자 수 맞추기
-              <select class="result-spk-select" title="목소리가 비슷한 것끼리 묶어 이 인원수로 맞춰요. 다시 받아쓰지 않아요"></select></label>
-            <span class="result-spk-hint"></span></div>
-          <div class="result-transcript"><div class="empty-hint">아직 녹음된 내용이 없어요.</div></div>
-        </div>
-        <div class="card card-summary">
-          <div class="card-title">요약</div>
-          <div class="result-summary"><div class="empty-hint">녹음한 뒤 텍스트로 만들고 요약해요.</div></div>
-        </div>
+      <div class="next step-bar view-only" hidden></div>
+      <div class="hint-host view-only"></div>
+      <div class="task-host view-only"></div>
+      <div class="result-spk view-only" style="display:none">
+        <label class="result-spk-label">화자 수 <select class="result-spk-select" title="목소리가 비슷한 것끼리 묶어 이 인원수로 맞춰요. 다시 받아쓰지 않아요"></select></label>
+        <span class="result-spk-hint"></span><button class="btn result-spk-close">닫기</button></div>
+      <div class="views view-only" hidden><div class="seg" role="tablist">
+        <button class="rv-btn" role="tab" data-view="transcript">대화</button><button class="rv-btn" role="tab" data-view="summary">요약</button></div></div>
+      <div class="cols">
+        <div class="col card-transcript"><div class="result-transcript"></div></div>
+        <div class="col card-summary"><div class="result-summary"></div></div>
       </div>
+      <div class="player view-only" hidden>
+        <button class="btn btn-text pl-back">-5초</button><button class="btn btn-primary pl-go" aria-label="재생">▶</button><button class="btn btn-text pl-fwd">+5초</button>
+        <span class="pl-time">0:00</span><input type="range" class="pl-bar" min="0" max="1" step="1" value="0" aria-label="재생 위치"><button class="btn btn-text pl-rate" title="재생 빠르기">1배속</button></div>
+    </section>
 
-      <div class="card hist-card-mobile">
-        <div class="card-title">지난 기록</div>
-        <div class="hist-mobile-head"><select class="list-select-mobile" aria-label="목록"></select>
-          <button class="hi-more list-more-mobile" aria-label="목록 관리">⋯</button></div>
-        <div class="hist-list-mobile"></div>
-      </div>
-      </div>
-
-      <div class="tab-panel" data-panel="glossary" hidden>
-      <div class="card gl-card">
-        <div class="card-title">용어집 <span class="gl-count" style="font-weight:400;"></span></div>
+    <!-- 용어집 -->
+    <section class="page" data-panel="glossary" hidden>
+      <header class="page-head"><button class="btn btn-text ham" aria-label="회의 목록 열기">☰</button><div class="h"><h1>용어집</h1><span class="sub gl-count"></span></div></header>
+      <div class="page-body"><div class="gl-card">
         <div class="gl-meta" style="margin-bottom:10px;">'요약 만들기'를 누를 때 이 컴퓨터의 AI(gemma4)가 받아쓴 글을 읽고 업무 용어를 골라 갱신해요. 받아쓴 글에 실제로 나온 용어만 넣어요.
           여기 있는 용어를 힌트로 줘서 다음 녹음부터 영어 약어·전문 용어를 더 정확히 받아써요.
           <span style="color:var(--accent)">■</span> 직접 추가 <span style="color:#047857">■</span> AI가 찾음 · 흐린 것은 길이 한도로 이번 힌트에서 빠진 용어</div>
         <div class="gl-chips"></div>
         <div class="gl-map" hidden></div>
-        <form class="gl-form"><input name="term" placeholder="용어 직접 추가 (예: VoLTE)" autocomplete="off"><button class="btn btn-ghost" type="submit">추가</button></form>
+        <form class="gl-form"><input name="term" placeholder="용어 직접 추가 (예: VoLTE)" autocomplete="off"><button class="btn" type="submit">추가</button></form>
         <div class="gl-meta gl-history"></div>
-      </div>
+      </div></div>
+    </section>
 
-      </div>
-
-      <div class="tab-panel" data-panel="translate" hidden>
-        <div class="card tr-card">
+    <!-- 실시간 번역: 말하는 언어를 감지해 반대 언어로 번역한다 (결과는 data/translations/{id}.json) -->
+    <section class="page" data-panel="translate" hidden>
+      <header class="page-head"><button class="btn btn-text ham" aria-label="회의 목록 열기">☰</button><div class="h"><h1>실시간 번역</h1></div></header>
+      <div class="tr-card">
+        <div class="resume-box" hidden><div class="resume-text"></div><div class="resume-btns"><button class="btn btn-primary resume-btn">이어서 녹음</button><button class="btn resume-end-btn">여기서 마무리</button></div></div>
           <div class="tr-bar">
             <select class="tr-langs" title="말하는 언어를 둘 중에서 알아서 찾아 다른 쪽 언어로 옮겨요">
               <option value="ko,en">한국어 ↔ 영어</option>
@@ -598,7 +533,7 @@
               <option value="ko,ja,en" title="한국어 말은 일본어로, 일본어·영어 말은 한국어로 보여 줘요">한국어 ↔ 일본어 (+영어도 한국어로)</option>
             </select>
             <button class="btn btn-primary tr-rec-btn">번역 녹음 시작</button>
-            <button class="btn btn-ghost tr-full-btn" title="한 화면을 같이 볼 때: 글자를 크게, 화면을 꽉 채워요">전체 화면</button>
+            <button class="btn tr-full-btn" title="한 화면을 같이 볼 때: 글자를 크게, 화면을 꽉 채워요">전체 화면</button>
             <label class="tr-gl" title="용어집의 용어를 번역과 받아쓰기 보정에 참고해요. 이 녹음의 주제와 맞을 때만 켜세요"><input type="checkbox" class="tr-gl-chk"> 용어집 참고</label>
             <label class="tr-gl" title="Google Meet 같은 화상 회의를 이 컴퓨터 Chrome에서 할 때: 상대 목소리를 회의 탭에서 직접 받아 마이크 소리와 합쳐요"><input type="checkbox" class="tr-tab-chk"> 화상 회의 소리도 함께 받기</label>
             <label class="tr-gl tr-light" title="한국어↔일본어에서 번역이 늦게 뜰 때 켜세요 (녹음 중에도 바꿀 수 있어요). Apple 받아쓰기만으로 바로 번역하고, Whisper 다시 받아쓰기와 말하는 중 흐린 초벌 번역을 꺼서 노트북 부담을 줄여요"><input type="checkbox" class="tr-light-chk"> 가볍게 (번역 속도 우선)</label>
@@ -606,19 +541,23 @@
           </div>
           <div class="tr-tab-note" hidden>이어폰 사용 권장 (스피커로 들으면 같은 소리가 두 번 들어가요). 녹음을 시작하면 뜨는 공유 창에서 <b>Chrome 탭</b> → 회의 탭을 고르고 <b>'탭 오디오도 공유'</b>를 켜 주세요.</div>
           <div class="tr-tab-note tr-light-note" hidden>가볍게: 번역이 빨라지는 대신 일본어 말을 놓치거나 영어를 못 알아들을 수 있어요. 말하는 중 흐린 번역도 안 보여요.</div>
-          <div class="tr-engine-bar"><span class="tr-engine"></span><button class="btn btn-ghost tr-install" hidden></button></div>
+          <div class="tr-engine-bar"><span class="tr-engine"></span><button class="btn tr-install" hidden></button></div>
           <div class="tr-view"><div class="tr-hint">같은 자리에 앉은 사람들이 이 화면을 함께 봐요.<br>
             녹음을 시작하면 말하는 언어(고른 두 언어 중)를 알아서 찾아, 한 마디가 끝날 때마다 다른 언어로 크게 보여 줘요.<br>
-            번역은 이 컴퓨터 안에서 해요. 회의 녹음처럼 목록에 저장되고, 멈춘 뒤 '요약 만들기'로 한국어 요약을 만들어요.<br>
-            끝난 녹음은 목록에서 원문과 번역을 같이 보고, 내보내기로 원문·번역을 함께 받을 수 있어요.</div></div>
-        </div>
+            번역은 이 컴퓨터 안에서 해요. 끝나면 회의 목록에 저장되고, 멈춘 뒤 '요약 만들기'로 한국어 요약을 만들어요.<br>
+            끝난 녹음은 왼쪽 목록에서 원문과 번역을 같이 보고, 내보내기로 원문·번역을 함께 받을 수 있어요.</div></div>
       </div>
-    </div>
-  </div>
+    </section>
+  </main>
 </div>
+<div class="pop-menu" hidden></div>
+<div class="pop" hidden></div>
+<div class="brief-tip" hidden></div>
+<button class="toast" hidden></button>
 
-<script src="speakers.js"></script>
-<script src="app.js"></script>
-<script src="summary.js"></script>
+<!-- v는 화면을 크게 바꿨을 때 올린다 (브라우저에 남은 옛 JS가 새 화면과 섞이지 않게) -->
+<script src="speakers.js?v=20261216"></script>
+<script src="app.js?v=20261216"></script>
+<script src="summary.js?v=20261216"></script>
 </body>
 </html>

@@ -30,7 +30,7 @@ const fmtWhen = at => new Date(at).toLocaleString("ko-KR", { month: "numeric", d
 function publishHtml() {
   if (!pub) return "";
   if (!pub.to) return `<div class="sum-behind pub-panel"><b>보낼 곳이 아직 없어요.</b> <span class="step-sub">정해지면 서버의 .env 파일에 PUBLISH_URL을 넣어 주세요. 그 전에는 아무것도 보내지 않아요.</span>
-    <div class="step-row"><button class="btn btn-ghost pub-close">닫기</button></div></div>`;
+    <div class="step-row"><button class="btn pub-close">닫기</button></div></div>`;
   const { payload } = pub.kinds[pub.kind], done = viewedData.summaries[pub.kind].published;
   return `<div class="sum-behind pub-panel"><b>받는 곳: ${escapeHtml(pub.to)}</b>
     <div class="sum-fields">${Object.keys(pub.kinds).map(k => `<label><input type="radio" name="pub-kind" value="${k}"${k === pub.kind ? " checked" : ""}${pub.busy ? " disabled" : ""}>${SUM_NAMES[k]}</label>`).join("")}</div>
@@ -39,18 +39,21 @@ function publishHtml() {
     <details><summary>함께 나가는 값 전체 보기</summary><pre class="pub-text">${escapeHtml(JSON.stringify(payload, null, 2))}</pre></details>
     ${pub.error ? `<p class="error-text">${escapeHtml(pub.error)}</p>` : ""}
     ${done && !pub.error ? `<div class="step-sub">${fmtWhen(done.at)}에 ${escapeHtml(done.to)}(으)로 ${done.unknown ? "보냈지만 받았는지 확인하지 못했어요. 먼저 받는 곳을 확인해 주세요." : "이미 보냈어요."}</div>` : ""}
-    <div class="step-row"><button class="btn btn-primary pub-send"${pub.busy ? " disabled" : ""}>${pub.busy ? "보내는 중..." : done ? "다시 보내기" : "보내기"}</button><button class="btn btn-ghost pub-close"${pub.busy ? " disabled" : ""}>닫기</button></div></div>`;
+    <div class="step-row"><button class="btn btn-primary pub-send"${pub.busy ? " disabled" : ""}>${pub.busy ? "보내는 중..." : done ? "다시 보내기" : "보내기"}</button><button class="btn pub-close"${pub.busy ? " disabled" : ""}>닫기</button></div></div>`;
 }
 
 async function openPublish(data, error) {
   if (!dropSumEdit()) return;
-  const kind = pub && pub.id === data.id ? pub.kind : sumTab.kind;
+  const want = pub && pub.id === data.id ? pub.kind : sumKind(data);
   await sentNotes();
   try {
     const d = await safeFetchJson(`/api/recordings/${data.id}/publish?tz=${new Date().getTimezoneOffset()}`, undefined, 0);
     if (viewedId !== data.id) return;
+    const kind = !d.kinds || d.kinds[want] ? want : Object.keys(d.kinds)[0];
     pub = { id: data.id, seen: pubSeen(viewedData), to: d.to, kinds: d.kinds, kind, error };
     renderResult(viewedData);
+    setResultView("summary");
+    summaryCard.scrollTop = 0;
   } catch (e) { setStatus("게시할 수 없어요: " + e.message); }
 }
 
@@ -83,34 +86,53 @@ async function sendPublish(data) {
 // ---------- 그리기 ----------
 function summaryHtml(data, locked) {
   const both = data.summaries, kind = sumTab.kind, s = both[kind];
-  const tabs = `<div class="sum-top"><div class="sum-tabs" role="tablist">${Object.entries(SUM_NAMES).map(([k, n]) =>
-    `<button class="sum-tab${k === kind ? " active" : ""}" role="tab" aria-selected="${k === kind}" data-kind="${k}">${n}</button>`).join("")}</div>
-    ${s ? `<button class="btn btn-ghost sum-copy" title="캘린더나 메신저처럼 서식이 없는 칸에 붙여 넣기 좋은 글자로 복사해요">요약 복사</button>${locked ? "" : `<button class="btn btn-ghost sum-pub">게시</button>`}` : ""}</div>${s && !locked ? publishHtml() : ""}`;
+  const tabs = `<div class="sum-head"><div class="seg" role="tablist">${Object.keys(SUM_NAMES).map(k =>
+    `<button class="sum-tab${k === kind ? " active" : ""}" role="tab" aria-selected="${k === kind}" data-kind="${k}">${SUM_NAMES[k].slice(0, 2)}</button>`).join("")}</div>${s && !locked ? `<span class="sub">글을 누르면 바로 고쳐요</span>` : ""}</div>${locked ? "" : publishHtml()}`;
   if (!s) {
     const ask = kind === "detail" ? "아직 상세 요약이 없어요. 만들어도 지금 간략 요약은 바뀌지 않아요." : "아직 간략 요약이 없어요. 상세 요약에서 뽑아요.";
     return tabs + `<div class="empty-hint">${ask}</div>${locked ? "" : `<div class="step-row"><button class="btn btn-primary sum-make" data-what="${kind}">${SUM_NAMES[kind]} 만들기</button></div>`}`;
   }
-  const info = s.info || {}, acts = [];
-  if (!locked) {
-    if (s.undo) acts.push(`<button class="sum-act" data-act="undo" title="${attr(s.undo)} 전으로">되돌리기</button>`);
-    if (s.edited) acts.push(`<button class="sum-act" data-act="first">처음 만든 요약으로</button>`);
-    if (s.kept) acts.push(`<button class="sum-act" data-act="kept" title="지금 요약과 맞바꿔요. 다시 누르면 돌아와요">${s.kept.edited ? "고쳤던 요약으로 바꾸기" : "다른 요약으로 바꾸기"}</button>`);
-  }
-  const src = `<div class="summary-src">${[escapeHtml(info.label || ""), info.sec && `${Math.round(info.sec)}초`, s.edited && "직접 고침", ...acts].filter(Boolean).join(" · ")}</div>`;
+  const info = s.info || {};
+  const src = `<div class="summary-src">${[escapeHtml(info.label || ""), info.sec && `${Math.round(info.sec)}초`, s.edited && "직접 고침"].filter(Boolean).join(" · ")}</div>`;
   const p = s.published, sent = p ? `<div class="summary-src${p.unknown || p.changed ? " sum-warn" : ""}">${p.unknown ? "보내졌는지 확인이 필요해요" : "게시함"} · ${fmtWhen(p.at)} · ${escapeHtml(p.to)}${p.changed ? " · <b>게시한 뒤 바뀜</b>" : ""}</div>` : "";
   const behind = kind === "brief" && s.behind && !locked ? `<div class="sum-behind"><b>상세 요약이 바뀌었어요. 간략 요약도 다시 만들까요?</b>
     ${s.edited ? `<span class="step-sub">직접 고친 간략 요약은 새 요약으로 바뀌어요. 하나 보관하니 되돌릴 수 있어요.</span>` : ""}
-    <div class="step-row"><button class="btn btn-primary sum-make" data-what="brief">간략 다시 만들기</button><button class="btn btn-ghost sum-asis">그대로 두기</button></div></div>` : "";
-  return tabs + src + sent + behind + docHtml(data, s.doc, locked);
+    <div class="step-row"><button class="btn btn-primary sum-make" data-what="brief">간략 다시 만들기</button><button class="btn sum-asis">그대로 두기</button></div></div>` : "";
+  return tabs + sent + behind + docHtml(data, s.doc, locked) + src;
 }
+
+// ⋯ 메뉴의 "요약 되돌리기": 보고 있는 탭의 요약에 할 수 있는 것
+function summaryUndoItems(data) {
+  const s = data.summaries[sumTab.kind];
+  if (!s) return [];
+  const go = (a, done) => sumAction(data, sumTab.kind, a, done);
+  return [s.undo && { label: `바로 전으로 되돌리기 (${s.undo})`, run: () => go("undo", "바로 전으로 되돌렸어요.") },
+    s.edited && { label: "처음 만든 요약으로", run: () => {
+      if (confirm("직접 고친 것을 모두 빼고 처음 만든 요약으로 바꿀까요? '바로 전으로 되돌리기'로 돌아올 수 있어요.")) go("first", "처음 만든 요약으로 바꿨어요.");
+    } },
+    s.kept && { label: s.kept.edited ? "고쳤던 요약으로 바꾸기" : "다른 요약으로 바꾸기", run: () => go("kept", "보관해 둔 요약과 맞바꿨어요. 다시 누르면 돌아와요.") }].filter(Boolean);
+}
+
+// 머리글의 [복사]·[게시]. 보고 있는 탭에 요약이 없으면 있는 쪽을 쓴다
+const sumKind = data => (data.summaries[sumTab.kind] ? sumTab.kind : Object.keys(SUM_NAMES).find(k => data.summaries[k]));
+function showPublish(data) {
+  setResultView("summary");
+  summaryCard.scrollTop = 0;
+  if (!pub) openPublish(data);
+}
+document.querySelector(".head-copy").addEventListener("click", e => { if (hasSummary(viewedData)) copySummary(e.currentTarget, viewedData, sumKind(viewedData)); });
+document.querySelector(".head-pub").addEventListener("click", () => {
+  if (pub && pub.busy) return;
+  if (pub && colsEl.dataset.view === "summary") { pub = null; renderResult(viewedData); } else showPublish(viewedData);
+});
 
 function docHtml(data, doc, locked) {
   const inline = t => escapeHtml(withNames(data, t)).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
   const e = sumEdit, on = (s, i) => e && !locked && e.s === s && e.i === i;
   const tap = (s, i) => (locked ? "" : ` data-s="${s}" data-i="${i}" tabindex="0" role="button" title="눌러서 고치기"`);
-  const out = [], title = data.title || withNames(data, doc.title);
+  const out = [], title = withNames(data, doc.title);  // 회의 제목이 있으면 머리글에만 보인다
   if (on(0, -2)) out.push(editorHtml(data));
-  else if (title) out.push(`<h2 class="sum-title"${data.title ? "" : tap(0, -2)}>${escapeHtml(title)}</h2>`);
+  else if (title) out.push(`<h2 class="sum-title"${data.title ? " hidden" : ""}${tap(0, -2)}>${escapeHtml(title)}</h2>`);
   if (on(0, -3)) out.push(editorHtml(data));
   else if (doc.lead) out.push(`<p class="sum-brief"${tap(0, -3)}>${inline(doc.lead)}</p>`);
   doc.sections.forEach((sec, s) => {
@@ -120,7 +142,7 @@ function docHtml(data, doc, locked) {
       if (on(s, i) && !e.isNew) return `<li class="sum-editing">${editorHtml(data)}</li>`;
       const cls = [it.lv && "lv", it.p && "p", /^(없음|내용이 거의 없음)\.?$/.test(it.text) && "sum-none"].filter(Boolean).join(" ");
       const body = todo && !it.lv && !it.p
-        ? `${it.who ? `<span class="sum-who">${escapeHtml(withNames(data, it.who))}</span>` : ""}<span>${inline(it.text)}</span>${it.due ? `<span class="sum-due">${escapeHtml(it.due)}</span>` : ""}`
+        ? `<span>${inline(it.text)}</span>${it.who ? `<span class="sum-who">${escapeHtml(withNames(data, it.who))}</span>` : ""}${it.due ? `<span class="sum-due">${escapeHtml(it.due)}</span>` : ""}`
         : `${it.label ? `<b class="sum-label">${it.label}</b> ` : ""}${inline(it.text)}`;
       return `<li class="${cls}"${tap(s, i)}>${body}</li>`;
     });
@@ -149,9 +171,9 @@ function editorHtml(data) {
   const label = v.label == null ? "" : `<div class="sum-fields"><label>종류 <select class="se-label">${["", ...SUM_LABELS].map(l =>
     `<option value="${l}"${l === v.label ? " selected" : ""}>${l || "없음"}</option>`).join("")}</select></label></div>`;
   return `<div class="sum-editor"><textarea class="se-text" rows="1" aria-label="내용">${escapeHtml(v.text)}</textarea>${who}${label}
-    <div class="le-btns"><button class="btn btn-primary se-save">저장</button><button class="btn btn-ghost se-cancel">취소</button>
-    ${item && !e.isNew ? `<button class="btn btn-ghost se-up" title="위로" aria-label="위로 옮기기"${e.i ? "" : " disabled"}>↑</button><button class="btn btn-ghost se-down" title="아래로" aria-label="아래로 옮기기"${e.i < count - 1 ? "" : " disabled"}>↓</button>` : ""}
-    ${(item && !e.isNew) || e.i === -3 ? `<button class="btn btn-ghost danger se-del">지우기</button>` : ""}</div></div>`;
+    <div class="le-btns"><button class="btn btn-primary se-save">저장</button><button class="btn se-cancel">취소</button>
+    ${item && !e.isNew ? `<button class="btn se-up" title="위로" aria-label="위로 옮기기"${e.i ? "" : " disabled"}>↑</button><button class="btn se-down" title="아래로" aria-label="아래로 옮기기"${e.i < count - 1 ? "" : " disabled"}>↓</button>` : ""}
+    ${(item && !e.isNew) || e.i === -3 ? `<button class="btn danger se-del">지우기</button>` : ""}</div></div>`;
 }
 
 // ---------- 고치기 ----------
@@ -202,7 +224,7 @@ async function saveSum(data, label, change, after) {
     if (viewedId !== data.id) return;
     renderResult(res);
     if (after != null) openSumEdit(res, e.s, after);
-    setStatus("요약을 저장했어요." + (e.kind === "detail" && res.summaries.brief && res.summaries.brief.behind ? " 간략 요약도 다시 만들지 '간략 요약' 탭에서 물어봐요." : ""));
+    setStatus("요약을 저장했어요." + (e.kind === "detail" && res.summaries.brief && res.summaries.brief.behind ? " 간략 요약도 다시 만들지 '간략' 탭에서 물어봐요." : ""));
   } catch (err) {
     setStatus("요약 저장 실패: " + err.message);
     summaryEl.querySelectorAll(".sum-editor button").forEach(b => { b.disabled = false; });
@@ -246,7 +268,6 @@ summaryEl.addEventListener("keydown", e => {
 summaryEl.addEventListener("click", e => {
   const data = viewedData, b = e.target.closest("button"), has = c => b && b.classList.contains(c);
   if (!data || !data.summaries) return;
-  if (has("sum-pub")) { if (pub && !pub.busy) { pub = null; renderResult(data); } else if (!pub) openPublish(data); return; }
   if (has("pub-close")) { pub = null; renderResult(data); return; }
   if (has("pub-send")) { sendPublish(data); return; }
   if (has("sum-tab")) {
@@ -254,14 +275,10 @@ summaryEl.addEventListener("click", e => {
     sumTab.kind = b.dataset.kind;
     renderResult(data);
     summaryEl.querySelector(".sum-tab.active").focus({ preventScroll: true });
-  } else if (has("sum-copy")) copySummary(b, data);
+  }
   else if (has("sum-make")) askSummary(data, b.dataset.what);
   else if (has("sum-asis")) sumAction(data, "brief", "asis", "간략 요약을 그대로 두었어요.");
-  else if (has("sum-act")) {
-    const a = b.dataset.act;
-    if (a === "first" && !confirm("직접 고친 것을 모두 빼고 처음 만든 요약으로 바꿀까요? '되돌리기'로 돌아올 수 있어요.")) return;
-    sumAction(data, sumTab.kind, a, a === "undo" ? "바로 전으로 되돌렸어요." : a === "first" ? "처음 만든 요약으로 바꿨어요." : "보관해 둔 요약과 맞바꿨어요.");
-  } else if (has("sum-add")) openSumEdit(data, Number(b.dataset.s), data.summaries[sumTab.kind].doc.sections[b.dataset.s].items.length, true);
+  else if (has("sum-add")) openSumEdit(data, Number(b.dataset.s), data.summaries[sumTab.kind].doc.sections[b.dataset.s].items.length, true);
   else if (has("se-cancel")) { if (dropSumEdit()) renderResult(data); }
   else if (has("se-save")) {
     if (!summaryDirty()) { sumEdit = null; renderResult(data); return; }
@@ -308,10 +325,10 @@ function summaryPlain(data, kind = sumTab.kind) {
   return (title ? `[${title}]\n\n` : "") + s.plain;
 }
 
-async function copySummary(btn, data) {
-  const ok = await copyText(summaryPlain(data));
+async function copySummary(btn, data, kind) {
+  const ok = await copyText(summaryPlain(data, kind));
   btn.textContent = ok ? "복사됨" : "복사 실패";
-  setStatus(ok ? `${SUM_NAMES[sumTab.kind]}을 복사했어요.` : "복사하지 못했어요. 이 브라우저가 클립보드를 막고 있어요. 요약 글을 직접 선택해 복사해 주세요.");
+  setStatus(ok ? `${SUM_NAMES[kind]}을 복사했어요.` : "복사하지 못했어요. 이 브라우저가 클립보드를 막고 있어요. 요약 글을 직접 선택해 복사해 주세요.");
   clearTimeout(btn.resetTimer);
-  btn.resetTimer = setTimeout(() => { btn.textContent = "요약 복사"; }, 1800);
+  btn.resetTimer = setTimeout(() => { btn.textContent = "복사"; }, 1800);
 }

@@ -1,4 +1,4 @@
-// 화자 정리: 화자마다 들어 보고 이름 붙이기, 줄을 골라 화자 바꾸기, 줄 나누기·합치기, 바로 전으로 되돌리기, 소리 듣기.
+// 화자 정리: 화자마다 들어 보고 이름 붙이기, 줄을 골라 화자 바꾸기, 줄 나누기·합치기, 바로 전으로 되돌리기, 소리 듣기(아래 재생 막대).
 // app.js보다 먼저 읽힌다. 여기 함수는 화면을 그릴 때 app.js가 부르고, app.js의 값(transcriptEl, viewedId 등)은 그때 쓴다.
 
 // ---------- 소리 듣기 ----------
@@ -21,6 +21,10 @@ function drawPlaying() {
 }
 
 function stopSound() {
+  tapePause();
+  stopClip();
+}
+function stopClip() {
   if (!playing) return;
   playing = null;
   player.pause();
@@ -31,7 +35,8 @@ function stopSound() {
 
 async function playClip(id, a, b) {
   const key = `${id}:${a}:${b}`;
-  if (playing === key) { stopSound(); return; }
+  if (playing === key) { stopClip(); return; }
+  tapePause();
   if (rec) { setStatus("녹음 중에는 소리를 틀 수 없어요."); return; }
   const url = `/api/recordings/${id}/audio?start=${Math.max(0, a - 0.15).toFixed(2)}&end=${(Number(b) + 0.2).toFixed(2)}`;
   playing = key;
@@ -40,13 +45,16 @@ async function playClip(id, a, b) {
   try { await player.play(); }
   catch (e) {
     if (playing !== key || e.name === "AbortError") return;  // 다른 곳을 눌렀다
-    stopSound();
-    let why = e.message;
-    try { const r = await fetch(url, { headers: { Range: "bytes=0-43" } }); if (!r.ok) why = (await r.json()).detail; } catch { /* 위의 이유 그대로 */ }
-    setStatus("소리를 틀지 못했어요: " + why);
+    stopClip();
+    soundError(url, e);
   }
 }
-player.addEventListener("ended", stopSound);
+async function soundError(url, e) {
+  let why = e.message;
+  try { const r = await fetch(url, { headers: { Range: "bytes=0-43" } }); if (!r.ok) why = (await r.json()).detail; } catch { /* 위의 이유 그대로 */ }
+  setStatus("소리를 틀지 못했어요: " + why);
+}
+player.addEventListener("ended", stopClip);
 document.addEventListener("click", e => {
   const b = e.target.closest(".play-btn");
   if (!b) return;
@@ -54,6 +62,91 @@ document.addEventListener("click", e => {
   e.preventDefault();
   playClip(viewedId, Number(b.dataset.a), Number(b.dataset.b));
 }, true);
+
+// ---------- 아래 재생 막대 ----------
+// 서버는 구간(최대 15분)만 주므로 5분쯤씩 이어서 받는다. 구간은 줄이 끝나는 곳에서 끊어 이어지는 자리가 말 중간에 오지 않게 한다
+const TAPE_SEC = 300;
+const tape = new Audio();
+let tapeSt = null;  // {id, dur, at(지금 자리, 초), from, to(받아 둔 구간), on, rate, url}
+const playerEl = document.querySelector(".player");
+const plGo = playerEl.querySelector(".pl-go"), plBar = playerEl.querySelector(".pl-bar"), plTime = playerEl.querySelector(".pl-time"), plRate = playerEl.querySelector(".pl-rate");
+
+// renderResult가 부른다. 다른 녹음을 열면 처음부터
+function drawPlayer(data, opened) {
+  const ok = canListen && !!data.id && data.duration > 0 && !rec && !["recording", "converting", "uploading"].includes(data.status);
+  playerEl.hidden = !ok;
+  if (!ok) { tapeSt = null; return; }
+  if (opened || !tapeSt) tapeSt = { id: data.id, dur: data.duration, at: 0, from: 0, to: 0, on: false, rate: tapeSt ? tapeSt.rate : 1 };
+  plBar.max = Math.floor(tapeSt.dur);
+  tapeSt.row = null;
+  setTimeout(drawTape, 0);  // 줄을 다 그린 뒤에
+}
+function drawTape() {
+  const t = tapeSt;
+  if (!t) return;
+  plGo.textContent = t.on ? "❚❚" : "▶";
+  plGo.setAttribute("aria-label", t.on ? "멈추기" : "재생");
+  plRate.textContent = `${t.rate}배속`;
+  if (!t.drag) plBar.value = t.at;
+  plTime.textContent = `${fmtTime(t.drag ? Number(plBar.value) : t.at)} / ${fmtTime(t.dur)}`;
+  const lines = (viewedData && viewedData.lines) || [];
+  let k = -1;
+  if (t.on) for (let i = 0; i < lines.length && lines[i].start <= t.at + 0.05; i++) k = i;
+  if (t.row === k) return;
+  t.row = k;
+  transcriptEl.querySelectorAll(".transcript-line.now").forEach(e => e.classList.remove("now"));
+  if (k >= 0) transcriptEl.querySelector(`.transcript-line[data-i="${k}"]`)?.classList.add("now");
+}
+function tapePause() {
+  if (!tapeSt || !tapeSt.on) return;
+  tapeSt.on = false;
+  tape.pause();
+  drawTape();
+}
+async function tapePlay(at = tapeSt.at) {
+  const t = tapeSt;
+  if (rec) { setStatus("녹음 중에는 소리를 틀 수 없어요."); return; }
+  stopClip();
+  at = at >= t.dur - 0.3 ? 0 : Math.max(0, at);
+  t.at = at;
+  t.on = true;
+  if (t.url && tape.src && at >= t.from && at < t.to - 0.2) tape.currentTime = at - t.from;
+  else {
+    t.from = at;
+    const end = Math.min(t.dur, at + TAPE_SEC);
+    const cut = end < t.dur && ((viewedData && viewedData.lines) || []).filter(l => l.end > at + 30 && l.end <= end).pop();
+    t.to = cut ? cut.end : end;
+    t.url = `/api/recordings/${t.id}/audio?start=${t.from.toFixed(2)}&end=${t.to.toFixed(2)}`;
+    tape.src = t.url;
+  }
+  tape.defaultPlaybackRate = tape.playbackRate = t.rate;
+  drawTape();
+  try { await tape.play(); }
+  catch (e) {
+    if (e.name === "AbortError" || tapeSt !== t) return;  // 다른 자리를 눌렀다
+    const url = t.url;
+    t.on = false;
+    t.url = "";
+    drawTape();
+    soundError(url, e);
+  }
+}
+function tapeSeek(at) {
+  if (!tapeSt) return;
+  at = Math.max(0, Math.min(tapeSt.dur, at));
+  if (tapeSt.on) tapePlay(at); else { tapeSt.at = at; drawTape(); }
+}
+tape.addEventListener("timeupdate", () => { if (tapeSt && tapeSt.on) { tapeSt.at = Math.min(tapeSt.dur, tapeSt.from + tape.currentTime); drawTape(); } });
+tape.addEventListener("ended", () => {
+  if (!tapeSt || !tapeSt.on) return;
+  if (tapeSt.to < tapeSt.dur - 0.3) tapePlay(tapeSt.to); else { tapePause(); tapeSt.at = 0; drawTape(); }
+});
+plGo.addEventListener("click", () => (tapeSt.on ? tapePause() : tapePlay()));
+playerEl.querySelector(".pl-back").addEventListener("click", () => tapeSeek(tapeSt.at - 5));
+playerEl.querySelector(".pl-fwd").addEventListener("click", () => tapeSeek(tapeSt.at + 5));
+plRate.addEventListener("click", () => { tapeSt.rate = { 1: 1.5, 1.5: 2, 2: 1 }[tapeSt.rate]; tape.defaultPlaybackRate = tape.playbackRate = tapeSt.rate; drawTape(); });
+plBar.addEventListener("input", () => { tapeSt.drag = true; drawTape(); });
+plBar.addEventListener("change", () => { tapeSt.drag = false; tapeSeek(Number(plBar.value)); });
 
 // ---------- 공통 ----------
 const spkNums = data => [...new Set(data.lines.map(l => l.speaker))].sort((a, b) => a - b);
@@ -70,7 +163,7 @@ function askNewName() {
 
 // 바꾼 뒤에도 보던 줄이 제자리에 있게 그린다
 function redraw(res) {
-  const top = [...transcriptEl.querySelectorAll(".transcript-line")].find(e => e.getBoundingClientRect().bottom > 60);
+  const top = [...transcriptEl.querySelectorAll(".transcript-line")].find(e => e.getBoundingClientRect().bottom > transcriptCard.getBoundingClientRect().top + 60);
   const i = top ? Number(top.dataset.i) : -1, y = top ? top.getBoundingClientRect().top : 0;
   const at = viewedData && viewedData.lines && viewedData.lines[i];
   renderResult(res);
@@ -118,66 +211,48 @@ async function saveName(data, n, name) {
   return !!await lineJob(data, "/speaker-name", form, (same && name ? `'${name}'(으)로 합쳤어요.` : name ? `'${name}'(으)로 바꿨어요. 대화, 내보내기, 요약 복사에 모두 들어가요.` : "이름을 지웠어요.") + staleNote(data));
 }
 
-// ---------- 화자 정리 칸 ----------
-let spkPanel = null;  // {id, rev, data} 앞서 받은 내용 (다시 그릴 때 깜빡이지 않게)
+// ---------- 위의 화자 단추: 누르면 대표 발언을 들어 보고 이름을 넣는다 ----------
+let spkPanel = null;  // {id, rev, speakers[{speaker, sec, lines, samples}], suggest} 앞서 받은 대표 발언
 const fmtSec = s => (s >= 60 ? `${Math.floor(s / 60)}분 ${Math.round(s % 60)}초` : `${Math.round(s)}초`);
 
-async function loadSpeakerPanel(data) {
-  const box = transcriptEl.querySelector(".spk-panel");
-  if (spkPanel && spkPanel.id === data.id) drawSpeakerPanel(data, box);
-  else box.innerHTML = `<div class="spk-card">화자마다 대표 발언을 고르는 중...</div>`;
-  let d;
-  try { d = await safeFetchJson(`/api/recordings/${data.id}/speakers`, undefined, 0); }
-  catch (e) { if (box.isConnected) box.innerHTML = `<div class="spk-card">화자 정리 칸을 불러오지 못했어요: ${escapeHtml(e.message)}</div>`; return; }
-  if (!box.isConnected || (d.rev && d.rev !== data.lines_rev)) return;  // 그 사이 화면이나 대화가 바뀌었다
-  spkPanel = { id: data.id, ...d };
-  if (box.contains(document.activeElement)) return;  // 벌써 이름을 적는 중이면 다시 그리지 않는다
-  drawSpeakerPanel(data, box);
+function chipsHtml(data) {
+  const names = data.speaker_names || {};
+  return `<div class="chips">${spkNums(data).map(n => `<button class="chip" data-spk="${n}" style="--c:${speakerColorByNum(n)}" aria-haspopup="dialog"><i></i>${escapeHtml(spkName(data, n))}${names[n] ? "" : ` <span class="sub">이름 넣기</span>`}</button>`).join("")}
+    ${data.undo ? `<button class="btn btn-text undo-btn" title="바로 전 상태로: ${escapeHtml(data.undo).replace(/"/g, "&quot;")}">↩ 되돌리기</button>` : ""}</div>`;
 }
 
-function drawSpeakerPanel(data, box) {
-  const people = spkPanel.speakers.filter(p => data.lines.some(l => l.speaker === p.speaker));
-  const names = data.speaker_names || {}, left = people.filter(p => !names[p.speaker]).length;
-  const closed = localStorage.getItem("vn.spkClosed") === data.id;
-  box.innerHTML = `<details class="spk-card"${closed ? "" : " open"}><summary>${left ? "화자를 확인해 주세요" : "화자 정리"}
-      <span class="muted">${people.length}명${left ? ` · 이름 없는 화자 ${left}명` : " · 모두 이름을 붙였어요"}</span></summary>
-    <div class="tc-note">${canListen ? "들어 보고 누구인지 이름을 적어 주세요." : "대표 발언을 보고 이름을 적어 주세요. 소리는 이 노트북에서 localhost 주소로 열었을 때만 들을 수 있어요."} 두 화자가 같은 사람이면 같은 이름을 적어 합쳐요.</div>
-    ${people.map(p => `<div class="who-row" data-spk="${p.speaker}">
-      <div class="avatar" style="background:${speakerColorByNum(p.speaker)}">${escapeHtml(names[p.speaker] ? names[p.speaker][0] : String(p.speaker))}</div>
-      <div class="spk-body"><div class="spk-head"><input class="spk-input" maxlength="30" placeholder="화자 ${p.speaker}의 이름" aria-label="화자 ${p.speaker}의 이름" autocomplete="off" enterkeyhint="done" value="${escapeHtml(names[p.speaker] || "").replace(/"/g, "&quot;")}">
-        <span class="muted">${fmtSec(p.sec)} 말함 · ${p.lines}줄</span></div><div class="spk-tips" hidden></div>
-        ${p.samples.map(s => `<div class="spk-sample">${playBtn(s.start, s.end)}<button class="spk-go" data-i="${s.line}" title="대화에서 이 줄 보기"><span class="muted">${fmtClock(s.start)}</span> ${escapeHtml(s.text)}</button></div>`).join("")}</div></div>`).join("")}</details>`;
-  box.querySelector("details").addEventListener("toggle", e => {
-    if (e.target.open) localStorage.removeItem("vn.spkClosed"); else localStorage.setItem("vn.spkClosed", data.id);
-  });
-  box.querySelectorAll(".spk-go").forEach(b => b.addEventListener("click", () => showLine(Number(b.dataset.i))));
-  box.querySelectorAll(".who-row").forEach(row => {
-    const n = row.dataset.spk, inp = row.querySelector("input"), tips = row.querySelector(".spk-tips");
-    const was = inp.value;
-    let busy = false;
-    const save = async v => {
-      if (busy) return;
-      busy = true;
-      const ok = await saveName(data, n, v);
-      busy = false;
-      if (!ok && inp.isConnected) inp.value = was;
-    };
-    const drawTips = () => {
-      const taken = Object.values(names), q = inp.value === was ? "" : inp.value.trim();
-      const list = (spkPanel.suggest || []).filter(t => !taken.includes(t) && t.includes(q) && t !== q).slice(0, 8);
-      tips.hidden = !list.length;
-      tips.innerHTML = list.length ? `<span class="muted">추천</span>` + list.map(t => `<button>${escapeHtml(t)}</button>`).join("") : "";
-      tips.querySelectorAll("button").forEach(b => {
-        b.addEventListener("pointerdown", e => e.preventDefault());  // 칸에서 초점이 빠지며 먼저 저장되지 않게
-        b.addEventListener("click", () => { inp.value = b.textContent; save(b.textContent); });
-      });
-    };
-    inp.addEventListener("focus", drawTips);
-    inp.addEventListener("input", drawTips);
-    inp.addEventListener("blur", () => { tips.hidden = true; });
-    inp.addEventListener("change", () => save(inp.value));
-    inp.addEventListener("keydown", e => { if (e.isComposing) return; if (e.key === "Enter") inp.blur(); else if (e.key === "Escape") { inp.value = was; inp.blur(); } });
-  });
+async function openSpeaker(chip, data, n) {
+  const name = (data.speaker_names || {})[n] || "", mine = data.lines.filter(l => l.speaker === n);
+  openPop(chip, `<b>누구의 목소리인가요?</b> <span class="sub who-sec">${mine.length}줄</span>
+    <div class="who-says"><div class="sub">대표 발언을 고르는 중...</div></div>
+    <form class="who-form"><input maxlength="30" placeholder="이름" aria-label="화자 ${n}의 이름" autocomplete="off" enterkeyhint="done" value="${escapeHtml(name).replace(/"/g, "&quot;")}"><button class="btn btn-primary">저장</button></form>
+    <div class="who-tips"></div><div class="sub">${name ? "비우면 이름을 지워요. " : ""}두 화자가 같은 사람이면 같은 이름을 적어 합쳐요.</div>`);
+  const form = popEl.querySelector("form"), inp = form.querySelector("input"), tips = popEl.querySelector(".who-tips");
+  const save = async v => { if (await saveName(data, n, v)) closePop(); };
+  form.addEventListener("submit", e => { e.preventDefault(); save(inp.value); });
+  const drawTips = () => {
+    const taken = Object.values(data.speaker_names || {}), q = inp.value === name ? "" : inp.value.trim();
+    const list = ((spkPanel && spkPanel.id === data.id && spkPanel.suggest) || []).filter(t => !taken.includes(t) && t.includes(q) && t !== q).slice(0, 8);
+    tips.innerHTML = list.length ? "추천: " + list.map(t => `<button type="button">${escapeHtml(t)}</button>`).join(" · ") : "";
+    tips.querySelectorAll("button").forEach(b => b.addEventListener("click", () => save(b.textContent)));
+  };
+  inp.addEventListener("input", drawTips);
+  if (window.matchMedia("(hover: hover)").matches) inp.focus();  // 폰에서는 자판이 대표 발언을 가리지 않게
+  drawTips();
+  const says = popEl.querySelector(".who-says");
+  if (!spkPanel || spkPanel.id !== data.id || spkPanel.rev !== data.lines_rev) {
+    try { spkPanel = { id: data.id, ...await safeFetchJson(`/api/recordings/${data.id}/speakers`, undefined, 0) }; }
+    catch (e) { says.innerHTML = `<div class="sub">대표 발언을 불러오지 못했어요: ${escapeHtml(e.message)}</div>`; return; }
+    if (!says.isConnected || viewedId !== data.id) return;
+  }
+  const p = spkPanel.speakers.find(x => x.speaker === n);
+  if (!p) { says.innerHTML = ""; return; }
+  popEl.querySelector(".who-sec").textContent = `${fmtSec(p.sec)} 말함 · ${p.lines}줄`;
+  says.innerHTML = p.samples.map(s => `<div class="say">${playBtn(s.start, s.end)}<button class="say-go" data-i="${s.line}" title="대화에서 이 줄 보기">${canListen ? "" : `<span class="sub">${fmtClock(s.start)}</span> `}${escapeHtml(s.text)}</button></div>`).join("")
+    + (canListen ? "" : `<div class="sub">소리는 이 노트북에서 localhost 주소로 열었을 때만 들을 수 있어요.</div>`);
+  says.querySelectorAll(".say-go").forEach(b => b.addEventListener("click", () => { closePop(); showLine(Number(b.dataset.i)); }));
+  drawTips();
+  placePop(chip);
   drawPlaying();
 }
 
@@ -214,9 +289,9 @@ function drawPick(data) {
   const n = picking.set.size;
   pickBar.hidden = false;
   pickBar.innerHTML = `<b>${picking.range ? "끝 줄을 눌러 주세요" : n ? `${n}줄 골랐어요` : "바꿀 줄을 눌러 주세요"}</b>
-    ${n && !picking.range ? `<button class="btn btn-ghost pk-range">여기부터 여기까지</button>
+    ${n && !picking.range ? `<button class="btn pk-range">여기부터 여기까지</button>
       <label>화자를 <select class="pk-spk"><option value="" selected>고르기</option>${spkOptions(data)}</select></label>` : ""}
-    <button class="btn btn-ghost pk-cancel">취소</button>`;
+    <button class="btn pk-cancel">취소</button>`;
   pickBar.querySelector(".pk-cancel").addEventListener("click", stopPick);
   const rg = pickBar.querySelector(".pk-range");
   if (rg) rg.addEventListener("click", () => { picking.range = true; drawPick(data); });
@@ -262,7 +337,7 @@ function openSplitter(data, i) {
   textEl.insertAdjacentHTML("afterend", `<div class="line-editor splitter"><div class="tc-note">다른 사람의 말이 시작하는 낱말을 눌러 주세요. 그 낱말부터 아랫줄이 돼요.</div>
     <div class="sp-words">${words.map((w, k) => `${w.at && /\s/.test(l.text[w.at - 1]) ? " " : ""}<span data-k="${k}">${escapeHtml(w.t)}</span>`).join("")}</div>
     <div class="sp-next" hidden><label>아랫줄 화자 <select>${spkOptions(data, l.speaker)}</select></label> <span class="sp-play"></span></div>
-    <div class="le-btns"><button class="btn btn-primary sp-go" disabled>나누기</button><button class="btn btn-ghost sp-cancel">취소</button></div></div>`);
+    <div class="le-btns"><button class="btn btn-primary sp-go" disabled>나누기</button><button class="btn sp-cancel">취소</button></div></div>`);
   const ed = textEl.nextElementSibling, go = ed.querySelector(".sp-go"), sel = ed.querySelector("select"), spans = [...ed.querySelectorAll(".sp-words span")];
   let at = 0;
   ed.querySelector(".sp-words").addEventListener("click", async e => {
@@ -298,11 +373,21 @@ function mergeNext(data, i) {
   lineJob(data, `/lines/${i}/merge`, { rev: data.lines_rev }, "두 줄을 합쳤어요." + staleNote(data));
 }
 
+// 줄의 이름을 누르면: 이 줄을 말한 사람 바꾸기, 여러 줄 바꾸기, 나누기·합치기
 function lineMenu(btn, data, i) {
+  const cur = data.lines[i].speaker;
+  const change = async speaker => {
+    const name = speaker ? "" : askNewName();
+    if (name !== null && speaker !== cur) await setSpeakers(data, [i], speaker, name);
+  };
   openMenu(btn, [
+    { head: "이 줄을 말한 사람" },
+    ...spkNums(data).map(n => ({ label: (n === cur ? "✓ " : "") + spkName(data, n), run: () => change(n) })),
+    { label: "+ 새 화자", run: () => change(0) },
+    "-",
+    { label: "여기부터 여러 줄 바꾸기", run: () => startPick(data, i, true) },
     { label: "두 줄로 나누기", run: () => openSplitter(data, i) },
     ...(i + 1 < data.lines.length ? [{ label: "아랫줄과 합치기", run: () => mergeNext(data, i) }] : []),
-    { label: "여기부터 여러 줄 고르기", run: () => startPick(data, i, true) },
     { label: "글 고치기", run: () => openLineEditor(data, i) },
   ]);
 }
@@ -320,25 +405,11 @@ function carryNotes(data) {
 
 function bindSpeakerTools(data) {
   if (picking && (picking.id !== data.id || picking.rev !== data.lines_rev)) stopPick();
-  loadSpeakerPanel(data);
-  transcriptEl.querySelector(".pick-btn").addEventListener("click", () => (picking ? stopPick() : startPick(data)));
   const ub = transcriptEl.querySelector(".undo-btn");
   if (ub) ub.addEventListener("click", () => undoChange(data));
-  transcriptEl.querySelectorAll(".line-more").forEach(b => b.addEventListener("click", e => { e.stopPropagation(); lineMenu(b, data, Number(b.dataset.i)); }));
-  transcriptEl.querySelectorAll(".name-btn").forEach(b => b.addEventListener("click", () => {
-    const n = b.dataset.spk, name = prompt(`화자 ${n}의 이름 (비우면 지워요). 이 녹음의 화자 ${n} 줄 모두에 붙어요.`, (data.speaker_names || {})[n] || "");
-    if (name !== null) saveName(data, n, name);
-  }));
-  transcriptEl.querySelectorAll(".line-spk").forEach(sel => {
-    const i = Number(sel.dataset.i), was = data.lines[i].speaker;
-    // 줄이 수백 개일 수 있어 목록은 누를 때 채운다
-    const fill = () => { if (sel.childElementCount < 2) sel.innerHTML = spkOptions(data, was); };
-    ["pointerdown", "focus", "mouseenter"].forEach(t => sel.addEventListener(t, fill));
-    sel.addEventListener("change", async () => {
-      const speaker = Number(sel.value), name = speaker ? "" : askNewName();
-      if (name === null || !await setSpeakers(data, [i], speaker, name)) sel.value = String(was);
-    });
-  });
+  transcriptEl.querySelectorAll(".chip").forEach(b => b.addEventListener("click", () => openSpeaker(b, data, Number(b.dataset.spk))));
+  transcriptEl.querySelectorAll(".line-who").forEach(b => b.addEventListener("click", e => { e.stopPropagation(); lineMenu(b, data, Number(b.dataset.i)); }));
+  transcriptEl.querySelectorAll("button.line-time").forEach(b => b.addEventListener("click", () => tapePlay(data.lines[b.dataset.i].start)));
   if (picking) drawPick(data);
   drawPlaying();
 }
