@@ -229,9 +229,21 @@ cp .env.example .env
   Hugging Face 기본 캐시(`~/.cache/huggingface`, `.env`의 `WORKER_HF_HOME`으로 변경 가능),
   화자 모델은 `./data/worker/models`에 캐시됩니다.
 - 이 PC에서만 쓴다면 `./vn.sh start --local` — 터널 없이 `http://localhost:8095`로만 띄웁니다.
-- 출력된 `https://xxxx.trycloudflare.com` 주소를 폰/PC 브라우저로 열면 됩니다.
-  (로컬 PC에서만 쓴다면 `http://localhost:8095`도 가능하지만, **폰에서는 반드시 HTTPS 주소로
-  접속해야 마이크 권한이 동작합니다** — 브라우저가 비보안 origin에서 마이크 접근을 막기 때문.)
+- 이 노트북에서는 `http://localhost:8095`로 엽니다. 비밀번호를 묻지 않습니다.
+
+### 휴대폰에서 열기
+
+1. 이 노트북에서 [설정] → [휴대폰]을 열고 비밀번호(8자 이상)를 정합니다. 정하기 전에는 `vn.sh`가 터널을 켜지 않습니다.
+2. `./vn.sh start` — 워커, 컨테이너, 터널을 한 번에 켭니다.
+3. 같은 화면에 나온 QR을 휴대폰으로 찍고 비밀번호를 넣습니다. 한 번 넣으면 30일 동안 기억합니다.
+
+- 포트는 `127.0.0.1`에만 열려 있어 같은 와이파이의 다른 기기가 노트북 IP로 열 수 없습니다. 와이파이 안이든 밖이든 외부 주소(`https://….trycloudflare.com`)로만 엽니다.
+- 이 노트북에서 localhost로 직접 연 요청 말고는 화면·API·WebSocket·내려받기가 모두 로그인 뒤에만 됩니다(`server/auth.py`). 로그인 없이 되는 것은 로그인 화면과
+  되는지만 답하는 `/health`뿐입니다. 5번 틀리면 1분부터 최대 15분까지 막고, 이 노트북과 이미 로그인한 기기는 막지 않습니다.
+- 비밀번호는 `data/auth.json`에 소금 친 scrypt 해시로만 둡니다. 바꾸면 다른 기기는 모두 로그아웃됩니다. 잊었으면 이 노트북에서 새로 정하면 됩니다.
+- 로그인하면 모든 회의를 보고 고치고 지울 수 있습니다(사람별 권한 없음). 소리 듣기, 음성만 삭제, 설정, 게시는 로그인해도 이 노트북에서만 됩니다.
+- 녹음하는 중에 비밀번호를 바꿔도 그 녹음은 끊기지 않습니다. 로그인이 풀린 채 연결이 끊기면 소리는 휴대폰 화면에 쌓이고, 새 탭에서 다시 로그인하면 이어집니다
+  (실시간 2분, 저전력 10분 안. 지나면 끊기기 전까지 저장됩니다).
 
 ## 화자 분리
 
@@ -251,7 +263,7 @@ cp .env.example .env
 
 | 변수 | 설명 | 기본값 |
 |---|---|---|
-| `VOICE_NOTES_PORT` | 호스트에서 쓸 포트 | `8095` |
+| `VOICE_NOTES_PORT` | 호스트에서 쓸 포트 (`127.0.0.1`에만 엶) | `8095` |
 | `TRANSLATE_BACKEND` | 실시간 번역 방식: `ollama`(이 Mac의 gemma4) / `claude` / `openai` / `off`. `claude`·`openai`는 키가 있을 때만 쓰고(받아쓴 글·직전 몇 줄·용어만 보냄, 소리는 안 보냄) 흘려 받아 바로 보여 줌. 실패하거나 첫 글자가 1.5초 안에 안 오면 gemma로 | `ollama` |
 | `TRANSLATE_CLAUDE_MODEL` / `TRANSLATE_OPENAI_MODEL` | 클라우드 번역 모델 (키는 `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`) | `claude-haiku-5-5` / `gpt-5-mini` |
 | `STREAM_FAST_DRAFT_SEC` | 한·일(+영어) 번역에서 말하는 중 초벌 번역을 새로 하는 최소 간격(초) | `0.7` |
@@ -291,7 +303,7 @@ cp .env.example .env
 ## `vn.sh` 명령어
 
 ```
-./vn.sh start          워커 기동 → 이미지 빌드 → 컨테이너 기동 → cloudflared 터널 + 터널 감시 시작 (전체 스택)
+./vn.sh start          워커 기동 → 이미지 빌드 → 컨테이너 기동 → cloudflared 터널 + 터널 감시 시작 (전체 스택. 비밀번호가 없으면 터널은 건너뜀)
 ./vn.sh start --local  위와 같지만 터널 없이 로컬에서만
 ./vn.sh stop           터널 감시·터널 종료 + 컨테이너 정지 + 워커 종료 (데이터는 유지)
 ./vn.sh restart        .env 등 설정 변경 반영 후 컨테이너 재기동 (+ 터널 확인·감시, --local이면 생략)
@@ -425,5 +437,7 @@ voice-notes/
 | `GET /api/uploads/{uid}` | 지금까지 받은 크기 (이어 올리기용) |
 | `POST /api/uploads/{uid}/finish` | 다 올림 → 녹음 항목을 만들고 소리로 변환 (글은 만들지 않음) |
 | `GET /api/stream/{id}` | 실시간·저전력 녹음이 끊긴 뒤 서버가 아직 기다리는지 (이어서 녹음용) |
+| `GET /api/remote`, `PUT /api/remote/password` | 외부 주소·QR·비밀번호가 있는지 / 비밀번호 정하기 (localhost에서만) |
+| `GET·POST /login`, `POST /logout` | 외부 주소로 연 기기의 로그인·로그아웃 |
 | `POST /api/client-log` | 브라우저 진단 기록 `{page, events:[{ev, t, ...}]}` → `data/client_log.jsonl` |
 | `WS /ws/stream` | 실시간 녹음. 브라우저→서버: int16 PCM(16kHz 모노) 바이너리, `{"type":"stop"}` / 서버→브라우저: `session`, `ack`, `update`(확정 줄·임시 텍스트), `final`, `state`(받아쓰는 중/조용함). 재연결: `?resume=<id>` (페이지를 다시 불러왔으면 `&reload=1`), 저전력: `?mode=record` |
