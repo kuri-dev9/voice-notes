@@ -1,9 +1,7 @@
-// 공유: 간략이나 상세 요약을 메일에 채우기, 웹페이지에 붙일 모양으로 복사, 웹페이지 파일(.html)로 저장.
-// 여기서는 아무것도 밖으로 보내지 않는다. 서버의 .env에 PUBLISH_URL이 있을 때만 그곳으로 보내는 칸(게시)이 하나 더 보인다.
-// 나가는 것은 제목, 날짜, 요약뿐이다 (대화, 메모, 음성은 넣지 않는다). summary.js 다음에 읽힌다.
+// 공유: [공유]를 누르면 간략이나 상세 요약을 바로 복사한다. 일반 글과 서식 있는 글(HTML)을 함께 담아 붙이는 곳이 맞는 쪽을 쓴다.
+// 여기서는 아무것도 밖으로 보내지 않는다. 서버의 .env에 PUBLISH_URL이 있을 때만 그곳으로 보내는 항목(게시)이 하나 더 보인다.
+// 담기는 것은 제목, 날짜, 요약뿐이다 (대화, 메모, 음성은 넣지 않는다). summary.js 다음에 읽힌다.
 
-// 메일 주소(mailto:)에 넣을 수 있는 길이. 넘으면 메일 앱이 글을 자르거나 열리지 않아서 복사해 붙이게 한다
-const MAIL_MAX = /Mac/.test(navigator.platform) ? 8000 : 2000;
 const pubSeen = data => JSON.stringify([data.title, data.speaker_names, Object.values(data.summaries || {}).map(s => [s.rev, s.published])]);
 const fmtWhen = at => new Date(at).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
 
@@ -25,28 +23,10 @@ function sharePack(data, kind) {
     flush();
     if (!sec.items.length) out.push("<p>없음</p>");
   }
-  return { title, date, html: out.join("\n"), text: `${date}\n\n${s.plain}` };
+  // 서식 없는 입력 칸(캘린더 등)에 그대로 붙일 글. 본문은 서버(sumdoc.to_plain)가 만든 "■ 묶음 / • 항목"이고, 마크다운 기호와 탭은 남기지 않는다
+  const body = s.plain.replace(/\t/g, " ").replace(/\*\*/g, "").replace(/^(\s*)(?:•|\*) /gm, "$1 · ").replace(/^#+ /gm, "").replace(/^ {2}- /gm, "    - ").replace(/^□ /gm, " □ ");
+  return { html: out.join("\n"), text: `${title} (${date})\n\n${body}` };
 }
-function sharePage(p) {
-  return `<!doctype html>
-<html lang="ko">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${escapeHtml(p.title)}</title>
-<style>
-body { max-width: 720px; margin: 40px auto; padding: 0 20px; font: 16px/1.7 system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif; color: #1d1d1f; background: #fff; word-break: keep-all; overflow-wrap: anywhere; }
-h1 { font-size: 1.7em; line-height: 1.35; margin: 0 0 4px; } h1 + p { color: #636368; margin: 0 0 24px; }
-h2 { font-size: 1.15em; margin: 28px 0 8px; padding-top: 16px; border-top: 1px solid #e0e0e0; } ul { margin: 0; padding-left: 1.3em; } li { margin: 4px 0; }
-</style>
-</head>
-<body>
-${p.html}
-</body>
-</html>
-`;
-}
-
 async function copyRich(html, text) {
   try {
     await navigator.clipboard.write([new ClipboardItem({ "text/html": new Blob([html], { type: "text/html" }), "text/plain": new Blob([text], { type: "text/plain" }) })]);
@@ -60,17 +40,14 @@ async function copyRich(html, text) {
     return ok;
   }
 }
-function mailLink(p, body = true) {
-  return `mailto:?subject=${encodeURIComponent(p.title)}${body ? `&body=${encodeURIComponent(p.text.replace(/\n/g, "\r\n"))}` : ""}`;
-}
-function openLink(href, download) {
-  const a = document.createElement("a");
-  a.href = href;
-  if (download) a.download = download;
-  a.click();
+async function copyShare(data, kind) {
+  const p = sharePack(data, kind), old = sumEdit && sumEdit.kind === kind && summaryDirty();
+  const ok = await copyRich(p.html, p.text) || await copyText(p.text);
+  setStatus(!ok ? "복사하지 못했어요. 이 브라우저가 클립보드를 막고 있어요."
+    : old ? `저장된 ${SUM_NAMES[kind]}을 복사했어요. 고치던 글은 저장해야 들어가요.` : `${SUM_NAMES[kind]}을 복사했어요. 붙여 넣으세요.`);
 }
 
-// ---------- 화면 ----------
+// ---------- 게시 (PUBLISH_URL이 있을 때만) ----------
 const shareKind = data => (share && data.summaries[share.kind] ? share.kind : sumKind(data));
 function openShare(data) {
   if (!dropSumEdit()) return;
@@ -80,7 +57,7 @@ function openShare(data) {
   summaryCard.scrollTop = 0;
   loadPub(data);
 }
-// 게시할 곳(PUBLISH_URL)이 있는지. 소리 듣기처럼 이 노트북에서만 물어볼 수 있다
+// 게시 칸에 보일 글과 받는 곳. 소리 듣기처럼 이 노트북에서만 물어볼 수 있다
 async function loadPub(data, error) {
   if (!canListen || data.status !== "done") return;
   const s = share;
@@ -95,12 +72,9 @@ async function loadPub(data, error) {
 
 function shareHtml(data) {
   if (!share || share.id !== data.id) return "";
-  const kind = shareKind(data), both = Object.keys(SUM_NAMES).filter(k => data.summaries[k]), p = sharePack(data, kind);
-  return `<div class="sum-behind share-panel" role="region" aria-label="공유"><div class="share-head"><b>공유</b><div class="seg">${both.map(k =>
+  const kind = shareKind(data), both = Object.keys(SUM_NAMES).filter(k => data.summaries[k]);
+  return `<div class="sum-behind share-panel" role="region" aria-label="게시"><div class="share-head"><b>게시</b><div class="seg">${both.map(k =>
       `<button class="share-kind${k === kind ? " active" : ""}" data-kind="${k}" aria-pressed="${k === kind}">${SUM_NAMES[k]}</button>`).join("")}</div><button class="btn share-close">닫기</button></div>
-    <div class="share-doc" tabindex="0" aria-label="나갈 내용 미리 보기">${p.html}</div>
-    <div class="step-sub">제목, 날짜, 요약만 들어가요. 대화, 메모, 음성은 넣지 않아요.</div>
-    <div class="step-row"><button class="btn btn-primary share-mail">메일로 보내기</button><button class="btn share-copy">웹페이지용 복사</button><button class="btn share-file">웹페이지 파일 저장</button></div>
     <div class="share-note" role="status">${escapeHtml(share.note || "")}</div>${pubHtml(data, kind)}</div>`;
 }
 function pubHtml(data, kind) {
@@ -114,25 +88,11 @@ function pubHtml(data, kind) {
     <div class="step-row"><button class="btn pub-send"${pub.busy ? " disabled" : ""}>${pub.busy ? "보내는 중..." : done ? "다시 보내기" : "보내기"}</button></div></div>`;
 }
 
-async function shareClick(b, data) {
-  const has = c => b.classList.contains(c), kind = shareKind(data), p = sharePack(data, kind);
-  const note = t => { if (share) share.note = t; const el = summaryEl.querySelector(".share-note"); if (el) el.textContent = t; setStatus(t); };
-  if (has("share-close")) { if (share.pub && share.pub.busy) return; share = null; renderResult(data); }
-  else if (has("share-kind")) { if (share.pub && share.pub.busy) return; share.kind = b.dataset.kind; share.note = ""; if (share.pub) share.pub.error = ""; renderResult(data); summaryEl.querySelector(".share-kind.active").focus({ preventScroll: true }); }
-  else if (has("share-mail")) {
-    const url = mailLink(p);
-    if (url.length <= MAIL_MAX) { openLink(url); note("메일 앱을 열었어요. 받는 사람을 적고 보내면 돼요."); return; }
-    const ok = await copyRich(p.html, `${p.title}\n${p.text}`);
-    if (ok) openLink(mailLink(p, false));
-    note(ok ? "글이 길어서 내용을 복사해 뒀어요. 열린 메일에 붙여 넣으세요." : "글이 길어 메일에 바로 넣을 수 없고, 복사도 막혀 있어요. '웹페이지 파일 저장'으로 만들어 첨부해 주세요.");
-  } else if (has("share-copy")) note(await copyRich(p.html, `${p.title}\n${p.text}`) ? "복사했어요. 웹페이지 편집 화면이나 메일에 붙여 넣으면 제목과 목록 모양이 그대로 들어가요." : "복사하지 못했어요. 이 브라우저가 클립보드를 막고 있어요.");
-  else if (has("share-file")) {
-    const url = URL.createObjectURL(new Blob([sharePage(p)], { type: "text/html" }));
-    const d = new Date(data.created_at), day = [d.getFullYear(), d.getMonth() + 1, d.getDate()].map(n => String(n).padStart(2, "0")).join("");
-    openLink(url, `${p.title.replace(/[\\/:*?"<>|\x00-\x1f]+/g, "_").replace(/^[ ._]+|[ ._]+$/g, "").slice(0, 60) || "회의 요약"}_${day}.html`);
-    setTimeout(() => URL.revokeObjectURL(url), 60000);
-    note("웹페이지 파일로 저장했어요. 내려받은 폴더에 있어요.");
-  } else if (has("pub-send")) sendPublish(data, kind);
+function shareClick(b, data) {
+  const has = c => b.classList.contains(c), busy = share.pub && share.pub.busy;
+  if (has("share-close")) { if (busy) return; share = null; renderResult(data); }
+  else if (has("share-kind")) { if (busy) return; share.kind = b.dataset.kind; share.note = ""; if (share.pub) share.pub.error = ""; renderResult(data); summaryEl.querySelector(".share-kind.active").focus({ preventScroll: true }); }
+  else if (has("pub-send")) sendPublish(data, shareKind(data));
 }
 
 async function sendPublish(data, kind) {
@@ -157,7 +117,18 @@ async function sendPublish(data, kind) {
     if (viewedId === data.id) { if (share === s) renderResult(viewedData); setStatus(p.error); }
   }
 }
-document.querySelector(".head-share").addEventListener("click", () => {
-  if (share && share.pub && share.pub.busy) return;
-  if (share && colsEl.dataset.view === "summary" && colsEl.dataset.split !== "talk") { share = null; renderResult(viewedData); } else openShare(viewedData);
+
+// ---------- [공유] 메뉴 ----------
+let pubTo;  // 게시할 곳의 이름. 처음 누를 때 한 번 묻고, 없으면 ""
+document.querySelector(".head-share").addEventListener("click", async e => {
+  e.stopPropagation();
+  const btn = e.currentTarget, data = viewedData;
+  if (!data || !hasSummary(data)) return;
+  if (canListen && pubTo === undefined && data.status === "done") {
+    try { pubTo = (await safeFetchJson(`/api/recordings/${data.id}/publish`, undefined, 0)).to || ""; } catch { /* 게시만 안 보인다 */ }
+    if (viewedData !== data) return;
+  }
+  const item = (kind, label) => (data.summaries[kind] ? { label, run: () => copyShare(data, kind) } : { label: `${label} (아직 안 만들었어요)`, disabled: true });
+  openMenu(btn, [item("brief", "요약 복사"), item("detail", "상세 복사"),
+    ...(pubTo ? ["-", { label: `${pubTo}(으)로 게시`, run: () => { if (!(share && share.pub && share.pub.busy)) openShare(viewedData); } }] : [])]);
 });

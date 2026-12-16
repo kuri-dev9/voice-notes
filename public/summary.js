@@ -5,7 +5,7 @@ const SUM_NAMES = { brief: "간략 요약", detail: "상세 요약" };
 const SUM_LABELS = ["배경", "내용", "결론", "남은 문제"];
 let sumTab = { id: null, kind: "brief" };
 let sumEdit = null;  // 고치는 중인 요약 (sumedit.js)
-let share = null;    // 열어 둔 공유 칸 {id, kind, note, pub} (share.js)
+let share = null;    // 열어 둔 게시 칸 {id, kind, note, pub} (share.js)
 const hasSummary = data => !!(data.summaries && (data.summaries.brief || data.summaries.detail));
 
 // 요약 글의 "화자 N"은 서버가 지금 번호로 맞춰 준다. 여기서는 이름만 입힌다 ("예전 화자 N"은 지금 누구인지 모르는 사람)
@@ -54,9 +54,8 @@ function summaryUndoItems(data) {
     s.kept && { label: s.kept.edited ? "고쳤던 요약으로 바꾸기" : "다른 요약으로 바꾸기", run: () => go("kept", "보관해 둔 요약과 맞바꿨어요. 다시 누르면 돌아와요.") }].filter(Boolean);
 }
 
-// 머리글의 [복사]·[공유]. 보고 있는 탭에 요약이 없으면 있는 쪽을 쓴다
+// 게시 칸에서 먼저 고를 요약. 보고 있는 탭에 요약이 없으면 있는 쪽을 쓴다
 const sumKind = data => (data.summaries[sumTab.kind] ? sumTab.kind : Object.keys(SUM_NAMES).find(k => data.summaries[k]));
-document.querySelector(".head-copy").addEventListener("click", e => { if (hasSummary(viewedData)) copySummary(e.currentTarget, viewedData, sumKind(viewedData)); });
 function docHtml(data, doc) {
   const inline = t => escapeHtml(withNames(data, t)).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
   const out = [], title = withNames(data, doc.title);  // 회의 제목이 있으면 머리글에만 보인다
@@ -122,18 +121,4 @@ async function remakeSummary(id, what, local) {
     loadHistory();
     pollRecording(id);
   } catch (e) { setStatus("요약 만들기 실패: " + e.message); loadEngine(); }
-}
-
-// 보고 있는 탭의 요약을 서식 없는 칸(캘린더 등)에 붙이기 좋은 글로. 글은 서버(sumdoc.to_plain)가 만들고 제목만 지금 것을 붙인다
-function summaryPlain(data, kind = sumTab.kind) {
-  const s = data.summaries[kind], title = data.title || noBold(withNames(data, s.doc.title));
-  return (title ? `[${title}]\n\n` : "") + s.plain;
-}
-
-async function copySummary(btn, data, kind) {
-  const ok = await copyText(summaryPlain(data, kind));
-  btn.textContent = ok ? "복사됨" : "복사 실패";
-  setStatus(ok ? `${SUM_NAMES[kind]}을 복사했어요.` : "복사하지 못했어요. 이 브라우저가 클립보드를 막고 있어요. 요약 글을 직접 선택해 복사해 주세요.");
-  clearTimeout(btn.resetTimer);
-  btn.resetTimer = setTimeout(() => { btn.textContent = "복사"; }, 1800);
 }

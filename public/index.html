@@ -578,9 +578,6 @@
   .share-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
   .share-head b { font-size: 1.0625rem; }
   .share-head .share-close { margin-left: auto; }
-  .share-doc { max-height: 42vh; overflow: auto; margin: 12px 0 8px; padding: 14px 18px; border: 1px solid var(--border); border-radius: var(--r); }
-  .share-doc h1 { font-size: 1.25rem; margin: 0; line-height: 1.4; } .share-doc h1 + p { color: var(--muted); margin: 0 0 12px; }
-  .share-doc h2 { font-size: 1rem; margin: 14px 0 4px; } .share-doc ul { margin: 0; padding-left: 1.3em; } .share-doc p { margin: 4px 0; }
   .share-note { margin-top: 8px; color: var(--text); font-weight: 600; } .share-note:empty { display: none; }
   .share-pub { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); } .share-pub summary { cursor: pointer; color: var(--accent); }
 
@@ -738,7 +735,7 @@
           <textarea class="big-title nf-title" maxlength="80" rows="1" placeholder="제목 넣기" aria-label="이 회의의 제목"></textarea>
           <span class="sub"><span class="note-meta"></span><button class="link memo-btn">메모 보기</button> <span class="note-state"></span></span></div>
           <div class="seg split-seg wide" role="group" aria-label="대화와 요약 보기"><button data-mode="talk">대화만</button><button data-mode="both">나란히</button><button data-mode="sum">요약만</button></div>
-          <button class="btn wide head-copy">복사</button><button class="btn head-share">공유</button><button class="btn head-more" aria-label="더 보기">⋯</button></header>
+          <button class="btn head-share">공유</button><button class="btn head-more" aria-label="더 보기">⋯</button></header>
         <div class="memo" hidden><textarea class="nf-note" maxlength="2000" placeholder="참석자, 안건, 나올 용어를 적어 두면 더 정확해요 (안 적어도 돼요)" aria-label="이 회의의 메모"></textarea></div>
       </div>
       <div class="next step-bar view-only" hidden></div>
@@ -816,12 +813,12 @@
 <button class="toast" hidden></button>
 
 <!-- v는 화면을 크게 바꿨을 때 올린다 (브라우저에 남은 옛 JS가 새 화면과 섞이지 않게) -->
-<script src="speakers.js?v=20261219a"></script>
-<script src="calendar.js?v=20261219a"></script>
-<script src="app.js?v=20261219a"></script>
-<script src="summary.js?v=20261219a"></script>
-<script src="sumedit.js?v=20261219a"></script>
-<script src="share.js?v=20261219a"></script>
-<script src="settings.js?v=20261219a"></script>
+<script src="speakers.js?v=20261220a"></script>
+<script src="calendar.js?v=20261220a"></script>
+<script src="app.js?v=20261220a"></script>
+<script src="summary.js?v=20261220a"></script>
+<script src="sumedit.js?v=20261220a"></script>
+<script src="share.js?v=20261220a"></script>
+<script src="settings.js?v=20261220a"></script>
 </body>
 </html>

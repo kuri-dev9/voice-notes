@@ -320,7 +320,6 @@ function drawNoteCard(data, changed) {
     langs.map(l => LANG_NAME[l] || l).join("+"), data.mode === "translate" && "번역 녹음", data.filename, data.audio_deleted && "음성 삭제됨", ""]
     .filter((x, i, all) => x || i === all.length - 1).map(x => escapeHtml(x)).join(" · ");
   const s = hasSummary(data);
-  noteCard.querySelector(".head-copy").hidden = !s;
   noteCard.querySelector(".head-share").hidden = !s;
   const mine = { title: data.title, note: data.note, ...readStore("vn.notes", {})[data.id] };
   for (const key of ["title", "note"]) {
@@ -2391,8 +2390,7 @@ function noteMenu(anchor) {
       ...(done && d.prev ? [{ label: "다시 만들기 전 텍스트로 되돌리기", run: () => restoreRecording(d.id) }] : []),
       ...(text && s ? [{ label: `요약 다시 만들기${engineNow ? ` (${engineNow.label})` : ""}`, run: () => askSummary(d) }] : []),
       ...(sum.length ? [{ label: "요약 되돌리기 ›", keep: true, run: () => openMenu(anchor, [{ label: "‹ 뒤로", keep: true, run: back }, { head: SUM_NAMES[sumTab.kind] }, ...sum]) }] : [])],
-    [...(s && !wideScreen.matches ? [{ label: "요약 복사", run: () => copySummary(document.querySelector(".head-copy"), d, sumKind(d)) }] : []),
-      ...(text ? [{ label: "파일로 내보내기 ›", keep: true, run: () => openMenu(anchor, [{ label: "‹ 뒤로", keep: true, run: back },
+    [...(text ? [{ label: "파일로 내보내기 ›", keep: true, run: () => openMenu(anchor, [{ label: "‹ 뒤로", keep: true, run: back },
         { label: "마크다운 (.md)", run: () => file("md") }, { label: "글 (.txt)", run: () => file("txt") }]) }] : []),
       ...recItems(anchor, item).filter(x => x !== "-")],
   ];
