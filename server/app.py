@@ -17,7 +17,7 @@ from pydantic import BaseModel
 
 from server import glossary as glossary_ai
 from server.glossary import Glossary
-from server import glossary_fix, speakers, summary, suspect
+from server import glossary_fix, speakers, sumdoc, summary, suspect
 from server import translate as tr
 from server.stream import StreamSession, pcm_to_wav
 
@@ -96,6 +96,7 @@ def mark_interrupted():
             item["status"] = "done"
             item["summary_error"] = "서버 재시작으로 요약이 중단됐어요. 요약 만들기를 다시 눌러 주세요."
             item.pop("summary_wait", None)
+            item.pop("summary_step", None)
             changed = True
         elif item.get("status") in ("transcribing", "queued", "converting"):
             item["status"] = "error"
@@ -222,10 +223,87 @@ def summary_source(rec_id: str) -> str:
     return txt.read_text(encoding="utf-8") if txt.exists() else ""
 
 
-def summary_names(entry: dict, lines: list[dict]) -> dict[str, str]:
-    """요약 글에 적힌 "화자 N"을 지금 이름으로 바꿀 표. 요약을 만든 뒤 대화를 바꿨으면 그때의 시각(summary_spk)으로 찾는다"""
-    names, spans = entry.get("speaker_names") or {}, entry.get("summary_spk")
-    return {k: speaker_label(n, names) for k, n in speakers.number_map(spans, lines).items()} if spans else dict(names)
+# ---------- 간략·상세 요약 (형식은 server/sumdoc.py) ----------
+def read_summaries(rec_id: str) -> dict:
+    """{"brief": 칸 | None, "detail": 칸 | None}. 예전 녹음은 .txt(글자 그대로)와 meta의 값으로 간략 요약 칸을 만들어 준다"""
+    path, txt = SUMMARIES_DIR / f"{rec_id}.json", SUMMARIES_DIR / f"{rec_id}.txt"
+    if path.exists():
+        return {k: json.loads(path.read_text(encoding="utf-8")).get(k) for k in sumdoc.KINDS}
+    if not txt.exists():
+        return dict.fromkeys(sumdoc.KINDS)
+    entry = get_meta(rec_id) or {}
+
+    def old(text, lead):
+        return {**sumdoc.parse(text), "lead": lead or "", "short": lead or "", "raw": text, "info": entry.get("summary_info"),
+                "sig": entry.get("summary_sig"), "spk": entry.get("summary_spk")}
+    slot, orig = {"doc": old(txt.read_text(encoding="utf-8"), entry.get("brief"))}, entry.get("summary_orig")
+    if orig:
+        slot.update(edited=True, first=old(orig["text"], orig.get("brief")))
+    return {"brief": slot, "detail": None}
+
+
+def write_summaries(rec_id: str, slots: dict, **meta) -> None:
+    """칸 둘을 저장하고, 간략 요약은 글(.txt)과 목록에 보일 짧은 글·제목(meta)에도 맞춘다"""
+    lines = _lines_of(rec_id)
+    for slot in filter(None, slots.values()):
+        for doc in filter(None, (slot["doc"], slot.get("first"))):  # 예전 요약: 지금까지 대화가 안 바뀌었으면 지금 것이 그때 것이다
+            doc["sig"] = doc.get("sig") or summary_sig(rec_id)
+            doc["spk"] = doc.get("spk") or speakers.number_spans(lines)
+    path = SUMMARIES_DIR / f"{rec_id}.json"
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps({"v": 1, **slots}, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.replace(path)
+    if slots.get("brief"):
+        doc = slots["brief"]["doc"]
+        (SUMMARIES_DIR / f"{rec_id}.txt").write_text(doc.get("raw") or sumdoc.to_md(doc), encoding="utf-8")
+        meta = {"brief": sumdoc.short(doc) or None, "summary_title": doc.get("title") or None, **meta}
+    patch_meta(rec_id, summary_orig=None, **meta)
+
+
+def _lines_of(rec_id: str) -> list[dict]:
+    try:
+        return json.loads((TRANSCRIPTS_DIR / f"{rec_id}.json").read_text(encoding="utf-8")).get("lines") or []
+    except (OSError, ValueError):
+        return []
+
+
+def now_doc(doc: dict, lines: list[dict]) -> dict:
+    """요약을 만든 뒤 대화를 바꿔 화자 번호가 달라졌으면 글의 "화자 N"을 지금 번호로 맞춘다"""
+    return sumdoc.renumber(doc, speakers.number_map(doc["spk"], lines)) if doc.get("spk") and lines else doc
+
+
+def named(doc: dict, names: dict) -> dict:
+    """"화자 N"을 지금 이름으로"""
+    return sumdoc.map_text(doc, lambda t: re.sub(r"(?<!예전 )화자 ?(\d+)", lambda m: names.get(m[1]) or m[0], t))
+
+
+def view_summaries(rec_id: str, entry: dict, lines: list[dict]) -> dict:
+    """화면에 줄 요약 둘. doc의 "화자 N"은 지금 번호(화면이 이름을 입힌다), plain은 이름까지 입힌 복사용 글(제목은 뺀다)"""
+    slots, names, sig, out = read_summaries(rec_id), entry.get("speaker_names") or {}, None, {}
+    detail = slots["detail"]
+    for k, slot in slots.items():
+        if not slot:
+            continue
+        doc, sig = now_doc(slot["doc"], lines), sig or summary_sig(rec_id)
+        out[k] = {"doc": {x: doc.get(x) for x in ("title", "lead", "sections")}, "rev": sumdoc.rev(doc), "info": doc.get("info"),
+                  "edited": bool(slot.get("edited")), "undo": slot["undo"][-1]["label"] if slot.get("undo") else None,
+                  "kept": {"edited": bool(slot["kept"].get("edited"))} if slot.get("kept") else None,
+                  "stale": bool(doc.get("sig") and entry.get("status") == "done" and doc["sig"] != sig),
+                  "plain": sumdoc.to_plain({**named(doc, names), "title": ""})}
+    if "brief" in out and detail:
+        # 상세를 고쳐서 간략과 달라졌나. 예전 요약(from 없음)은 상세를 직접 고쳤을 때만 묻는다
+        cur, was = sumdoc.rev(detail["doc"]), slots["brief"]["doc"].get("from")
+        out["brief"]["behind"] = (cur != was if was else bool(detail.get("edited"))) and slots["brief"].get("asked") != cur
+    return out
+
+
+def summary_text(rec_id: str, kind: str, fmt: str = "plain") -> str:
+    """간략(brief)이나 상세(detail) 요약을 밖에 내보낼 글로. 복사·내보내기·게시가 같은 글을 쓴다"""
+    entry, slot = _must_meta(rec_id), read_summaries(rec_id).get(kind)
+    if not slot:
+        return ""
+    doc = named(now_doc(slot["doc"], _lines_of(rec_id)), entry.get("speaker_names") or {})
+    return (sumdoc.to_md if fmt == "md" else sumdoc.to_plain)(doc, entry.get("title") or "")
 
 
 def speaker_label(n: int, names: dict | None) -> str:
@@ -552,10 +630,9 @@ def get_recording(rec_id: str):
     entry = dict(entry)
     entry["transcript"] = txt_path.read_text(encoding="utf-8") if txt_path.exists() else None
     entry["summary"] = summary_path.read_text(encoding="utf-8") if summary_path.exists() else None
-    entry["summary_edited"] = bool(entry.pop("summary_orig", None))
-    sig = entry.pop("summary_sig", None)
+    entry["summaries"] = view_summaries(rec_id, entry, _lines_of(rec_id))
     # 요약을 만든 뒤 대화가 바뀌었나 (화면이 "요약을 다시 만들까요?"라고 알린다)
-    entry["summary_stale"] = bool(entry["summary"] and sig and entry.get("status") == "done" and sig != summary_sig(rec_id))
+    entry["summary_stale"] = any(x["stale"] for x in entry["summaries"].values())
     # 정밀 처리 전 실시간으로 나온 글
     entry["draft"] = bool(entry["transcript"] and not (TRANSCRIPTS_DIR / f"{rec_id}.json").exists())
     # 이번 녹음에서 용어 고치기가 바꾼 곳 (원래 표기 → 용어집 표기). 결과 화면에 "고친 용어 N곳"으로 보여 준다
@@ -571,12 +648,10 @@ def get_recording(rec_id: str):
                                **({"lang": ln.get("lang"), "tr": ln.get("tr")} if "tr" in ln else {})}
                               for ln in res.get("lines") or []]
             entry["lines_rev"] = speakers.rev(res.get("lines") or [])
-            if entry["summary"]:
-                entry["summary_names"] = summary_names(entry, res.get("lines") or [])
             entry["pins"] = sum(bool(ln.get("edited")) for ln in res.get("lines") or [])
         except ValueError:
             pass
-    for k in ("speaker_anchors", "summary_spk"):  # 안에서만 쓰는 시각 묶음
+    for k in ("speaker_anchors", "summary_spk", "summary_sig", "summary_orig"):  # 안에서만 쓰는 값
         entry.pop(k, None)
     if entry.get("status") == "transcribing":
         # 정밀 처리 진행 막대용 (워커가 받아쓴 초 / 받아쓸 초). 워커가 모르면 없음
@@ -714,48 +789,59 @@ def update_glossary(rec_id: str, transcript: str) -> None:
         GLOSSARY.record_error(rec_id, str(e)[:300])
 
 
-def write_summary(rec_id: str, transcript: str) -> None:
-    """요약을 만들어 저장하고 meta에 출처(summary_info)나 실패 이유(summary_error)를 남긴다. 실패해도 예외를 내지 않는다
-    (요약이 안 돼도 받아쓰기 결과는 정상으로 끝나야 한다)"""
+def new_slot(old: dict | None, doc: dict) -> dict:
+    """새로 만든 요약의 칸. 직접 고친 요약이 있었으면 하나 보관한다 (고친 것이 없으면 앞서 보관한 것을 그대로)"""
+    kept = {k: old[k] for k in ("doc", "edited", "first") if k in old} if old and old.get("edited") else (old or {}).get("kept")
+    return {"doc": doc, **({"kept": kept} if kept else {})}
+
+
+def write_summary(rec_id: str, transcript: str, what: str = "both", tz: int = -540) -> None:
+    """요약을 만들어 저장한다. what: both(상세를 만들고 거기서 간략을 뽑는다) | detail(상세만) | brief(지금 상세에서 간략만).
+    실패하면 meta에 이유(summary_error)를 남기고 예외를 내지 않는다 (요약이 안 돼도 받아쓴 글은 정상이어야 한다)"""
     if summary.backend() == "ollama":
         wait_live_done(rec_id)
-    now = get_meta(rec_id) or {}
-    user_title, sig = now.get("title") or "", summary_sig(rec_id)
+    entry = _must_meta(rec_id)
+    title, sig, spk = entry.get("title") or "", summary_sig(rec_id), speakers.number_spans(_lines_of(rec_id))
+    patch_meta(rec_id, summary_wait=None)
+
+    def step(k, n):
+        patch_meta(rec_id, summary_step=[k + 1, n if what == "both" else n - 1])
+
+    def save(kind, doc):
+        with _edit_lock:
+            slots = read_summaries(rec_id)
+            slots[kind] = new_slot(slots[kind], doc)
+            write_summaries(rec_id, slots, summary_info=doc["info"])
     try:
-        res = summary.summarize(transcript, user_title, now.get("note") or "") if transcript else None
+        if what != "brief":
+            day = (parse_utc(entry["created_at"]) - timedelta(minutes=tz)).date()
+            detail = summary.make_detail(transcript, title, entry.get("note") or "", day, [t["term"] for t in GLOSSARY.load()["terms"]], step)
+            detail.update(sig=sig, spk=spk)
+            detail["info"]["at"] = utc_now("seconds")
+            save("detail", detail)
+        else:
+            detail = read_summaries(rec_id)["detail"]["doc"]
+        if what != "detail":
+            if what == "both":
+                patch_meta(rec_id, summary_step=[detail["info"]["chunks"] + 1] * 2)
+            doc, short = summary.make_brief(detail, title)
+            doc.update(short=short, sig=detail.get("sig"), spk=detail.get("spk"))
+            doc["info"]["at"] = utc_now("seconds")
+            save("brief", doc)
+        patch_meta(rec_id, summary_error=None)
     except Exception as e:  # 연결 실패·시간 초과·빈 응답
-        print(f"[voice-notes] {rec_id} 요약 실패: {e}")
-        patch_meta(rec_id, summary_error=str(e)[:300], summary_wait=None)
-        return
-    fields = {"summary_error": None, "summary_wait": None}
-    if res:
-        fields["summary_orig"] = None  # 새 요약이 직접 고친 요약을 대신한다
-        text, info = res
-        if user_title:  # 사용자가 적은 제목은 모델이 바꾸지 않는다
-            text = summary.with_title(text, user_title)
-        text, title, brief = summary.split(text)
-        fields["summary_sig"], fields["summary_spk"] = sig, None
-        (SUMMARIES_DIR / f"{rec_id}.txt").write_text(text, encoding="utf-8")
-        fields.update(summary_info={**info, "label": summary.label(info), "at": utc_now("seconds")},
-                      summary_title=title or None, brief=brief or None)
-        if not brief:
-            # 예전 형식으로 답했거나 짧은 요약을 빠뜨렸다: 요약으로 따로 만든다 (실패해도 요약은 그대로)
-            try:
-                fields["brief"] = summary.brief_from_summary(text) or None
-            except Exception as e:
-                print(f"[voice-notes] {rec_id} 짧은 요약 실패: {e}")
-    patch_meta(rec_id, **fields)
+        print(f"[voice-notes] {rec_id} 요약 실패: {type(e).__name__}: {e}")
+        patch_meta(rec_id, summary_error=str(e)[:300])
 
 
-def resummarize(rec_id: str) -> None:
+def resummarize(rec_id: str, what: str = "both", tz: int = -540) -> None:
     """"요약 만들기": 빠진 번역을 채우고 요약한 뒤, 이 글로 아직 안 했으면 용어집도 갱신한다"""
     try:
-        if untranslated(rec_id) and (get_meta(rec_id) or {}).get("mode") != "translate":
+        if what != "brief" and untranslated(rec_id) and (get_meta(rec_id) or {}).get("mode") != "translate":
             fill_translation(rec_id)
-        transcript = summary_source(rec_id)
-        write_summary(rec_id, transcript)
+        write_summary(rec_id, summary_source(rec_id), what, tz)
     finally:
-        patch_meta(rec_id, status="done", summary_wait=None)
+        patch_meta(rec_id, status="done", summary_wait=None, summary_step=None)
     entry = get_meta(rec_id) or {}
     # 다음 녹음부터 더 정확히 받아쓰도록 이 글로 용어집을 갱신한다 (실패해도 녹음에는 영향 없음). 요약만 다시 만들 때는
     # 같은 용어를 또 세지 않게 건너뛴다. 번역 녹음은 전과 같이 하지 않는다
@@ -765,17 +851,22 @@ def resummarize(rec_id: str) -> None:
 
 
 @app.post("/api/recordings/{rec_id}/summary")
-def remake_summary(rec_id: str, background_tasks: BackgroundTasks):
-    """요약 만들기·다시 만들기 (받아쓴 내용은 그대로)"""
+def remake_summary(rec_id: str, background_tasks: BackgroundTasks, what: str = "both", tz: int = -540):
+    """요약 만들기·다시 만들기 (받아쓴 내용은 그대로). what: both(상세와 간략) | detail(상세만) | brief(지금 상세에서 간략만)
+    tz: 브라우저 Date.getTimezoneOffset(). 대화의 "내년", "19일까지"를 녹음한 날에 맞춰 읽는 데 쓴다"""
     if summary.backend() is None:
         raise HTTPException(409, "요약이 꺼져 있어요 (SUMMARY_BACKEND=off)")
+    if what not in ("both", "detail", "brief"):
+        raise HTTPException(400, "what은 both, detail, brief 중 하나예요")
     with _meta_lock:  # 두 번 눌러도 한 번만
         if _must_meta(rec_id).get("status") != "done":
             raise HTTPException(409, "텍스트로 만든 녹음만 요약할 수 있어요")
         if not summary_source(rec_id).strip():
             raise HTTPException(409, "받아쓴 내용이 없어 요약할 수 없어요")
-        patch_meta(rec_id, status="summarizing")
-    background_tasks.add_task(resummarize, rec_id)
+        if what == "brief" and not read_summaries(rec_id)["detail"]:
+            raise HTTPException(409, "상세 요약이 있어야 간략 요약을 뽑을 수 있어요")
+        patch_meta(rec_id, status="summarizing", summary_error=None)
+    background_tasks.add_task(resummarize, rec_id, what, max(-840, min(840, tz)))
     return {"id": rec_id, "status": "summarizing"}
 
 
@@ -971,7 +1062,8 @@ def _result_files(rec_id: str, suffix: str = "") -> list[tuple[Path, Path]]:
     return [(TRANSCRIPTS_DIR / f"{rec_id}.json", TRANSCRIPTS_DIR / f"{rec_id}.prev.json"),
             (TRANSCRIPTS_DIR / f"{rec_id}.txt", TRANSCRIPTS_DIR / f"{rec_id}.prev.txt"),
             (TRANSCRIPTS_DIR / f"{rec_id}.undo.json", TRANSCRIPTS_DIR / f"{rec_id}.prev.undo.json"),
-            (SUMMARIES_DIR / f"{rec_id}.txt", SUMMARIES_DIR / f"{rec_id}.prev.txt")]
+            (SUMMARIES_DIR / f"{rec_id}.txt", SUMMARIES_DIR / f"{rec_id}.prev.txt"),
+            (SUMMARIES_DIR / f"{rec_id}.json", SUMMARIES_DIR / f"{rec_id}.prev.json")]
 
 
 def live_recording_active() -> bool:
@@ -1390,8 +1482,9 @@ class LineEdit(BaseModel):
 
 
 class SummaryEdit(BaseModel):
-    summary: str
-    brief: str = ""
+    doc: dict                          # {title, lead, sections} (server/sumdoc.py)
+    rev: str                           # 화면이 보던 요약의 지문 (그 사이 바뀌었으면 저장하지 않는다)
+    label: str = "고치기"               # 되돌리기에 보일 이름
 
 
 def _write_result(rec_id: str, result: dict, json_path: Path, names: dict) -> None:
@@ -1530,35 +1623,68 @@ def suspect_ok(rec_id: str, key: str = Form(...)):
     return {"ok": True}
 
 
-@app.put("/api/recordings/{rec_id}/summary")
-def edit_summary(rec_id: str, body: SummaryEdit):
-    """요약 글을 직접 고친다. 복사·내보내기에 고친 글이 나간다. 만든 요약은 meta.summary_orig에 남겨 되돌릴 수 있다"""
-    path = SUMMARIES_DIR / f"{rec_id}.txt"
-    text, brief = body.summary.strip(), " ".join(body.brief.split())
+def _summary_slot(rec_id: str, kind: str) -> tuple[dict, dict]:
+    if _must_meta(rec_id).get("status") != "done":
+        raise HTTPException(409, "처리하는 중에는 요약을 고칠 수 없어요")
+    slots = read_summaries(rec_id)
+    if not slots.get(kind):
+        raise HTTPException(404, "아직 만들지 않은 요약이에요")
+    return slots, slots[kind]
+
+
+def _push_undo(slot: dict, label: str) -> None:
+    slot["undo"] = [*(slot.get("undo") or []), {"label": label, "doc": slot["doc"], "edited": bool(slot.get("edited"))}][-sumdoc.UNDO_MAX:]
+
+
+@app.put("/api/recordings/{rec_id}/summary/{kind}")
+def edit_summary(rec_id: str, kind: str, body: SummaryEdit):
+    """요약을 직접 고친다 (문서를 통째로 보낸다). 복사·내보내기에 고친 글이 나간다. 처음 만든 요약과 고치기 전 상태는 남겨 둔다"""
     with _edit_lock:
-        entry = _must_meta(rec_id)
-        if entry.get("status") != "done" or not path.exists():
-            raise HTTPException(409, "요약이 만들어진 녹음만 고칠 수 있어요")
-        if not text or len(text) > 50000 or len(brief) > 2000:
-            raise HTTPException(400, "요약이 비었거나 너무 길어요")
-        orig = entry.get("summary_orig") or {"text": path.read_text(encoding="utf-8"), "brief": entry.get("brief"),
-                                             "title": entry.get("summary_title")}
-        path.write_text(text, encoding="utf-8")
-        patch_meta(rec_id, summary_orig=orig, brief=brief or None, summary_title=summary.split(text)[1] or orig["title"])
+        slots, slot = _summary_slot(rec_id, kind)
+        lines, was = _lines_of(rec_id), slot["doc"]
+        if body.rev != sumdoc.rev(now_doc(was, lines)):
+            raise HTTPException(409, "그 사이 요약이 바뀌었어요. 화면을 새로 고친 뒤 다시 고쳐 주세요")
+        doc = sumdoc.clean_doc(body.doc)
+        if not any(s["items"] for s in doc["sections"]):
+            raise HTTPException(400, "요약이 비었어요. 항목을 하나는 남겨 주세요")
+        _push_undo(slot, " ".join(body.label.split())[:40])
+        if not slot.get("edited"):
+            slot["first"] = was
+        # 화면이 보낸 글의 "화자 N"은 지금 번호다
+        slot.update(edited=True, doc={**doc, **{k: was[k] for k in ("info", "sig", "from") if was.get(k)}, "spk": speakers.number_spans(lines)})
+        write_summaries(rec_id, slots)
     return get_recording(rec_id)
 
 
-@app.delete("/api/recordings/{rec_id}/summary")
-def unedit_summary(rec_id: str):
-    """직접 고친 요약을 만들었던 요약으로 되돌린다"""
+@app.post("/api/recordings/{rec_id}/summary/{kind}/{action}")
+def summary_action(rec_id: str, kind: str, action: str):
+    """undo: 바로 전으로 / first: 처음 만든 요약으로 / kept: 다시 만들기 전에 직접 고쳤던 요약과 맞바꾸기 /
+    asis: 상세를 고쳤지만 간략은 그대로 두기 (다시 묻지 않는다)"""
     with _edit_lock:
-        entry = _must_meta(rec_id)
-        orig = entry.get("summary_orig")
-        if entry.get("status") != "done" or not orig:
-            raise HTTPException(409, "직접 고친 요약이 아니에요")
-        (SUMMARIES_DIR / f"{rec_id}.txt").write_text(orig["text"], encoding="utf-8")
-        patch_meta(rec_id, summary_orig=None, brief=orig.get("brief"), summary_title=orig.get("title"))
+        slots, slot = _summary_slot(rec_id, kind)
+        if action == "undo" and slot.get("undo"):
+            last = slot["undo"].pop()
+            slot.update(doc=last["doc"], edited=last["edited"])
+        elif action == "first" and slot.get("edited") and slot.get("first"):
+            _push_undo(slot, "처음 요약으로")
+            slot.update(doc=slot["first"], edited=False)
+        elif action == "kept" and slot.get("kept"):
+            slots[kind] = {**slot["kept"], "kept": {k: slot[k] for k in ("doc", "edited", "first") if k in slot}}
+        elif action == "asis" and kind == "brief" and slots["detail"]:
+            slot["asked"] = sumdoc.rev(slots["detail"]["doc"])
+        else:
+            raise HTTPException(409, "되돌릴 것이 없어요")
+        write_summaries(rec_id, slots)
     return get_recording(rec_id)
+
+
+@app.get("/api/recordings/{rec_id}/summary/{kind}")
+def get_summary_text(rec_id: str, kind: str, fmt: str = "plain"):
+    """간략(brief)이나 상세(detail) 요약을 밖에 붙일 글로. fmt: plain(서식 없는 글) | md"""
+    text = summary_text(rec_id, kind, fmt)
+    if not text:
+        raise HTTPException(404, "아직 만들지 않은 요약이에요")
+    return {"kind": kind, "name": sumdoc.NAMES[kind], "fmt": fmt, "text": text}
 
 
 def _fmt_ts(sec: float) -> str:
@@ -1568,7 +1694,7 @@ def _fmt_ts(sec: float) -> str:
 
 @app.get("/api/recordings/{rec_id}/export")
 def export_recording(rec_id: str, fmt: str = "md", tz: int = 0):
-    """내보내기. md: 제목(날짜)·요약·대화(이름, 시각) / txt: 대화만. 휴대폰에서도 내려받게 첨부 파일로 보낸다"""
+    """내보내기. md: 제목(날짜)·간략 요약·상세 요약·대화(이름, 시각) / txt: 대화만. 휴대폰에서도 내려받게 첨부 파일로 보낸다"""
     from urllib.parse import quote
     from fastapi.responses import Response
     data = get_recording(rec_id)
@@ -1588,17 +1714,12 @@ def export_recording(rec_id: str, fmt: str = "md", tz: int = 0):
         body = "\n".join(f"{ts}{who}: {text}" if who else text for ts, who, text in convo) + "\n"
         media = "text/plain; charset=utf-8"
     else:
-        summ = (data.get("summary") or "요약이 없어요.").strip()
-        if data.get("title") and data.get("summary"):
-            summ = summary.with_title(summ, data["title"])
-        summ = "\n".join("#" + l if l.startswith("#") else l for l in summ.splitlines())  # 요약의 ## → ###
-        if data.get("brief") and data.get("summary"):
-            summ = f"{data['brief']}\n\n{summ}"
-        summ = re.sub(r"화자 ?(\d+)", lambda m: (data.get("summary_names") or {}).get(m[1]) or m[0], summ)
+        summ = "\n\n".join(f"## {sumdoc.NAMES[k]}\n\n{re.sub('^#', '##', t, flags=re.M)}"  # 요약의 ## → ###
+                           for k in sumdoc.KINDS if (t := summary_text(rec_id, k, "md"))) or "## 요약\n\n요약이 없어요."
         title = (f"# {data['title']} ({when})" if data.get("title") else f"# 녹음 {when}") + \
             (f" · {data['filename']}" if data.get("filename") else "")
         convo_md = "\n\n".join(f"**{who}** `{ts.strip()[1:-1]}`  \n{text}" if who else text for ts, who, text in convo)
-        body = f"{title}\n\n## 요약\n\n{summ}\n\n## 대화\n\n{convo_md}\n"
+        body = f"{title}\n\n{summ}\n\n## 대화\n\n{convo_md}\n"
         media = "text/markdown; charset=utf-8"
         fmt = "md"
     # 이름을 붙였으면 파일 이름에도 (파일 이름에 못 쓰는 글자는 _로)
