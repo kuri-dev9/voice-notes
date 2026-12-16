@@ -60,7 +60,7 @@ const activityEls = document.querySelectorAll(".live-activity");
 // ---------------------------------------------------------------------------
 // 녹음 중 활동 표시: 마이크 음량 막대(클라이언트에서 바로)와 받아쓰기 상태(서버가 tick마다 알려 줌)
 // ---------------------------------------------------------------------------
-const LIVE_STATE = { listening: "듣는 중", transcribing: "받아쓰는 중", silence: "조용해요 · 듣는 중" };
+const LIVE_STATE = { preparing: "받아쓰기 준비 중…", offline: "녹음 중 · 받아쓰기는 준비하지 못했어요", listening: "듣는 중", transcribing: "받아쓰는 중", silence: "조용해요 · 듣는 중" };
 let meterTimer = null;
 function setLiveState(state) {
   activityEls.forEach(el => {
@@ -97,6 +97,7 @@ function showActivity(on) {
 
 // 정밀 처리 진행 막대. 워커가 알려 준 받아쓴 초/받아쓸 초(말소리 구간만)로 그리고, 모르면 움직이는 막대만 보인다
 function progressHtml(data) {
+  if (data.waking) return `<div class="progress indet"><i></i></div><div class="progress-text">받아쓰기 준비 중...</div>`;
   const p = data.progress;
   if (!p || p.stage === "queued") {
     const why = p ? "GPU 차례를 기다리는 중" : "다듬는 중";
@@ -421,15 +422,15 @@ modeSelects.forEach(sel => {
 drawSetNow();
 // 새 녹음의 "녹음 설정"과 녹음 중 화면의 실시간 받아쓰기 엔진 표시: Apple(한국어, 이 Mac 안에서, GPU 안 씀) | Whisper(까닭).
 // 녹음 중에 Apple이 실패해 Whisper로 바뀌면 update 메시지로 바뀐 엔진과 까닭이 온다. 저전력(녹음만)이면 숨긴다
-// 받아쓰기 프로그램(추론 워커)이 꺼져 있으면 새 녹음 화면과 [텍스트로 만들기] 자리에 알린다 (.worker-off 칸을 모두 채운다)
+// 받아쓰기 프로그램(추론 워커)은 평소에 꺼져 있고 필요할 때 저절로 켜진다. 저절로 켜질 수 없을 때만(켜다 실패, 관리 프로그램이 꺼짐, "쓸 때만 켜기"를 끔) 새 녹음 화면과 [텍스트로 만들기] 자리에 알린다 (.worker-off 칸을 모두 채운다)
 let workerOff = false, workerTimer = null;
 let server = null;  // 이 노트북에서만: 받아쓰기 프로그램·외부 주소의 상태 (GET /api/settings/server). 관리 프로그램이 꺼졌으면 manager가 거짓
 const srvState = name => (server && server.manager && server[name] ? server[name].state : "");
 function workerOffHtml(what = "녹음은 저장돼요.") {
   const on = srvState("worker") === "starting";
-  return `<div class="off-row"><span><b>${on ? "받아쓰기 프로그램을 켜는 중이에요." : "받아쓰기 프로그램이 꺼져 있어요."}</b> ${on ? "1분쯤 걸릴 수 있어요." : what}${
+  return `<div class="off-row"><span><b>${on ? "받아쓰기 프로그램을 켜는 중이에요." : srvState("worker") === "failed" ? "받아쓰기 프로그램을 켜지 못했어요." : "받아쓰기 프로그램이 꺼져 있어요."}</b> ${on ? "1분쯤 걸릴 수 있어요." : what}${
     !canListen ? "<br>노트북의 [설정] → [기본]에서 켤 수 있어요." : !server || server.manager ? "" : "<br>켜려면 터미널의 voice-notes 폴더에서 <code>./vn.sh start</code>"}${
-    srvState("worker") === "failed" ? `<br>켜지 못했어요: ${escapeHtml(server.worker.error || "")}` : ""}</span>${
+    srvState("worker") === "failed" ? `<br>${escapeHtml(server.worker.error || "")}` : ""}</span>${
     canListen && server && server.manager ? `<button class="btn btn-primary srv-go" data-op="worker/start"${on ? " disabled" : ""}>${on ? "켜는 중..." : "켜기"}</button>` : ""}</div>`;
 }
 async function loadServer() {
@@ -459,7 +460,7 @@ async function checkWorker() {
     const was = workerOff;
     const h = await (await fetch("/health", { cache: "no-store" })).json();
     loginLost(!h.worker);  // 로그인이 풀리면 되는지만 답한다
-    if (h.worker) workerOff = !h.worker.ok;
+    if (h.worker) workerOff = !h.worker.usable;
     if (workerOff) await loadServer();
     if (was && !workerOff) { refreshNotesEngine(); if (page === "settings") workerBack(); }
   } catch (e) { /* 서버에 닿지 않으면 앞서 안 것을 그대로 */ }

@@ -18,7 +18,7 @@ from pathlib import Path
 
 import requests
 
-from server import fix_guard, glossary_fix, settings, summary
+from server import fix_guard, glossary_fix, power, settings, summary
 
 PROMPT_MAX_CHARS = int(os.environ.get("GLOSSARY_MAX_CHARS", "300"))
 HALF_LIFE_DAYS = 30.0      # 이만큼 안 나오면 점수가 절반
@@ -248,6 +248,7 @@ def suggest(transcript: str, current: list[str], eng: settings.Engine | None = N
     text, eng = transcript.strip(), eng or settings.local_engine()
     parts = [text[i:i + summary.CHUNK_CHARS] for i in range(0, len(text), summary.CHUNK_CHARS)] or [""]
     out: list[dict] = []
+    power.ollama_used(eng.url, eng.model)
     for part in parts:
         prompt = (f"<current_glossary>\n{', '.join(current) or '(비어 있음)'}\n</current_glossary>\n\n"
                   f"<transcript>\n{part}\n</transcript>\n\n위 전사본에서 STT 힌트로 쓸 용어를 골라 주세요.")

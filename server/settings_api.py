@@ -10,12 +10,10 @@ import requests
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from server import auth, settings
+from server import auth, power, settings
 from server import translate as tr
 
 LOCAL = "설정은 이 노트북에서 localhost 주소로 열었을 때만 바꿀 수 있어요"
-WORKER_OFF = "받아쓰기 프로그램이 꺼져 있어요. [설정] → [기본]에서 켜 주세요"
-MANAGER_URL = os.environ.get("MANAGER_URL", "http://host.docker.internal:8094").rstrip("/")
 WORKER_HEAD = {"X-Voice-Notes": "1"}
 REGISTRY = os.environ.get("OLLAMA_REGISTRY", "https://registry.ollama.ai").rstrip("/")
 NAME = re.compile(r"(?:([a-z0-9][\w.-]{0,60})/)?([a-z0-9][\w.-]{0,80})(?::([\w.-]{1,80}))?", re.I)
@@ -31,6 +29,7 @@ class Change(BaseModel):
     claude_model: str | None = None
     codex_model: str | None = None
     ollama_url: str | None = None
+    worker_auto: bool | None = None  # 받아쓰기 프로그램을 쓸 때만 켜기
     ok: bool = False          # 주소를 이 맥 밖으로 바꿀 때 알림에 답했는지
 
 
@@ -85,7 +84,7 @@ def model_size(name: str) -> tuple[str, int]:
     return f"{m[1] + '/' if m[1] else ''}{base}:{tag}", size
 
 
-def make_router(only_this_mac, worker_url: str, data_dir, stt_status, why_busy) -> APIRouter:
+def make_router(only_this_mac, data_dir, stt_status, why_busy) -> APIRouter:
     """why_busy(name): worker·tunnel을 지금 끄면 안 되는 까닭 (꺼도 되면 None)"""
     api = APIRouter(prefix="/api/settings")
 
@@ -100,15 +99,27 @@ def make_router(only_this_mac, worker_url: str, data_dir, stt_status, why_busy) 
             return False
 
     def worker(method: str, path: str, timeout: float, **kw) -> dict:
+        """꺼져 있으면 켜서 묻는다 (연결·확인처럼 사용자가 누른 일에만 쓴다. 보기만 할 때는 power.info)"""
         try:
-            r = requests.request(method, worker_url + path, headers=WORKER_HEAD, timeout=(3, timeout), **kw)
+            with power.use(timeout=90):
+                r = requests.request(method, power.WORKER_URL + path, headers=WORKER_HEAD, timeout=(3, timeout), **kw)
+        except power.Failed as e:
+            raise HTTPException(e.code, str(e))
         except requests.ConnectionError:
-            raise HTTPException(503, WORKER_OFF)
+            raise HTTPException(503, "받아쓰기 프로그램이 답하지 않았어요. 다시 눌러 주세요")
         except requests.RequestException:
             raise HTTPException(504, "추론 워커가 제때 답하지 않았어요")
         if not r.ok:
             raise HTTPException(502, worker_error(r))
         return r.json()
+
+    def cli_status(fresh: bool) -> dict | None:
+        """claude·codex의 설치·로그인과 모델 이름. fresh가 아니면 켜져 있을 때만 묻고, 꺼져 있으면 지난번에 안 값"""
+        if not fresh:
+            return power.info("cli", "/cli/status", 90)
+        got = worker("GET", "/cli/status?fresh=1", 90)
+        power.keep("cli", got)
+        return got
 
     @api.get("")
     def view(request: Request):
@@ -146,7 +157,7 @@ def make_router(only_this_mac, worker_url: str, data_dir, stt_status, why_busy) 
         for k in settings.CLI:
             v = getattr(body, k + "_model")
             if v is not None:
-                if v and v not in worker("GET", "/cli/status", 60)[k]["models"]:
+                if v and v not in (cli_status(False) or cli_status(True))[k]["models"]:
                     raise HTTPException(400, "모르는 모델이에요")
                 new[k + "_model"] = v or None
         if body.summary_backend is not None:
@@ -155,48 +166,41 @@ def make_router(only_this_mac, worker_url: str, data_dir, stt_status, why_busy) 
             if body.summary_backend in settings.CLI and not (d.get("connected") or {}).get(body.summary_backend):
                 raise HTTPException(409, "먼저 'AI 연결'에서 연결해 주세요")
             new["summary_backend"] = body.summary_backend
+        if body.worker_auto is not None:
+            new["worker_auto"] = None if body.worker_auto else False  # 기본은 켜짐
         if new:
             settings.update(**new)
         return view(request)
 
     # ---------- 서버 상태, 켜고 끄기 (맥의 manager.py가 한다) ----------
-    def manager(method: str, path: str) -> dict:
-        try:
-            r = requests.request(method, MANAGER_URL + path, timeout=(2, 6), headers={"X-VN-Key": (data_dir / "manager.key").read_text().strip()})
-            d = r.json()
-        except (OSError, ValueError):  # requests의 오류도 OSError다
-            raise HTTPException(503, "관리 프로그램이 꺼져 있어요. 터미널의 voice-notes 폴더에서 ./vn.sh manager start 로 켜 주세요")
-        if not r.ok:
-            raise HTTPException(r.status_code if r.status_code == 409 else 502, str(d.get("error") or "켜고 끄지 못했어요"))
-        return d
-
     @api.get("/server")
     def server_state(request: Request):
         guard(request)
         try:
-            got = {"manager": True, **manager("GET", "/status")}
-        except HTTPException:
-            try:
-                on = bool(requests.get(f"{worker_url}/health", timeout=2).json().get("ok"))
-            except (requests.RequestException, ValueError):
-                on = False
-            got = {"manager": False, "worker": {"state": "on" if on else "off"}, "tunnel": {"state": "on" if auth.tunnel_url() else "off"}}
+            got = {"manager": True, **power.manager("GET", "/status")}
+        except power.Failed:
+            got = {"manager": False, "worker": {"state": power.look()["state"]}, "tunnel": {"state": "on" if auth.tunnel_url() else "off"}}
         try:
             ollama = {"ok": True, "models": len(tags(settings.ollama_url(), 2))}
         except HTTPException:
             ollama = {"ok": False}
-        return {**got, "ollama": ollama, "password": auth.has_password(), "busy": {k: why_busy(k) for k in ("worker", "tunnel")}}
+        return {**got, "auto": power.auto(), "idle_min": round(power.IDLE_SEC / 60), "ollama": ollama, "password": auth.has_password(), "busy": {k: why_busy(k) for k in ("worker", "tunnel")}}
 
     @api.post("/server/{name}/{act}")
     def server_switch(name: str, act: str, request: Request):
         guard(request)
         if name not in ("worker", "tunnel") or act not in ("start", "stop"):
             raise HTTPException(404, "없는 명령이에요")
-        if act == "stop" and (why := why_busy(name)):
-            raise HTTPException(409, why)
         if name == "tunnel" and act == "start" and not auth.has_password():
             raise HTTPException(409, "비밀번호를 먼저 정해 주세요. 그 전에는 외부 주소를 켤 수 없어요")
-        return manager("POST", f"/{name}/{act}")
+        try:
+            if name == "worker" and act == "stop":
+                return power.stop_worker(lambda: why_busy("worker"))
+            if act == "stop" and (why := why_busy(name)):
+                raise HTTPException(409, why)
+            return power.manager("POST", f"/{name}/{act}")
+        except power.Failed as e:
+            raise HTTPException(e.code, str(e))
 
     @api.post("/reset")
     def reset(request: Request):
@@ -212,9 +216,10 @@ def make_router(only_this_mac, worker_url: str, data_dir, stt_status, why_busy) 
         out = {"translate": {"backend": tr.BACKEND, "claude_key": bool(os.environ.get("ANTHROPIC_API_KEY")), "openai_key": bool(os.environ.get("OPENAI_API_KEY")),
                              "claude_model": tr.CLAUDE_MODEL, "openai_model": tr.OPENAI_MODEL}}
         try:
-            return {**out, "cli": worker("GET", "/cli/status" + ("?fresh=1" if fresh else ""), 90)}
+            got = cli_status(fresh)
         except HTTPException as e:
             return {**out, "cli": None, "why": e.detail}
+        return {**out, "cli": got, **({} if got else {"why": "아직 확인한 적이 없어요. 아래 [설치·로그인 다시 확인]을 눌러 주세요."})}
 
     def must_cli(name: str) -> None:
         if name not in settings.CLI:
@@ -228,7 +233,7 @@ def make_router(only_this_mac, worker_url: str, data_dir, stt_status, why_busy) 
         consent = d.get("consent") or {}
         if not consent.get(name) and not body.ok:
             raise HTTPException(409, "회의 글이 전송된다는 것을 먼저 확인해 주세요")
-        st = worker("GET", "/cli/status?fresh=1", 90)[name]
+        st = cli_status(True)[name]
         if not st["installed"] or not st["logged_in"]:
             raise HTTPException(409, f"{st['name']}가 깔려 있지 않아요" if not st["installed"] else f"터미널에서 {st['login_cmd']} 로 먼저 로그인해 주세요")
         settings.update(connected={**(d.get("connected") or {}), name: True},
@@ -259,11 +264,7 @@ def make_router(only_this_mac, worker_url: str, data_dir, stt_status, why_busy) 
         """이 맥의 메모리와 남은 용량. 다른 컴퓨터의 Ollama면 알 수 없다"""
         if not settings.is_this_mac(url):
             return {"mem": None, "free": None}
-        try:
-            mem = worker("GET", "/host", 5)["mem"]
-        except (HTTPException, KeyError):
-            mem = None
-        return {"mem": mem, "free": shutil.disk_usage(data_dir).free}  # data/는 이 맥의 폴더를 그대로 본다
+        return {"mem": (power.info("host", "/host", 5) or {}).get("mem"), "free": shutil.disk_usage(data_dir).free}  # data/는 이 맥의 폴더를 그대로 본다
 
     @api.get("/ollama")
     def ollama(request: Request):
@@ -350,12 +351,9 @@ def make_router(only_this_mac, worker_url: str, data_dir, stt_status, why_busy) 
     def roles(request: Request):
         """일마다 지금 쓰는 모델. 글은 화면(settings.js)이 쓰고 여기서는 코드가 실제로 고른 값만 준다"""
         guard(request)
-        try:
-            health = requests.get(f"{worker_url}/health", timeout=2).json()
-        except (requests.RequestException, ValueError):
-            health = None
+        health = power.info("health", "/health", 2)  # 꺼져 있으면 지난번 값 (모델 이름만 쓴다)
         eng = settings.summary_engine()
-        return {"worker": bool(health and health.get("ok")), "live": stt_status(["ko"], notes=True) if health else None,
+        return {"live": stt_status(["ko"], notes=True),
                 "whisper": (health or {}).get("model"), "speaker": (health or {}).get("diarization"),
                 "translate": tr.BACKEND, "translate_model": settings.translate_model(), "summary": eng.public() if eng else None,
                 "glossary_model": settings.local_engine().model if eng else None}

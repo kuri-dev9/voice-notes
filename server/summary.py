@@ -13,11 +13,11 @@ from datetime import date, timedelta
 import httpx
 import requests
 
-from server import settings, sumdoc
+from server import power, settings, sumdoc
 from server.settings import Engine
 
 WORKER_URL = os.environ.get("WORKER_URL", "http://host.docker.internal:8096").rstrip("/")
-# 다 쓰면 잠시 뒤 메모리(약 8GB)를 비운다
+# 요약이 모두 끝나면 바로 내려 메모리(약 8GB)를 비우고(server/power.py), 그 요청이 실패하면 이만큼 뒤에 내려간다
 OLLAMA_KEEP_ALIVE = os.environ.get("OLLAMA_KEEP_ALIVE", "2m")
 CLI_SEC = 300  # claude·codex가 한 번 답하는 데 줄 시간(초)
 CLI_SYSTEM = """너는 회의록을 쓰는 사람이야. 사용자가 준 형식 그대로 한국어 글만 써. 도구는 쓰지 마.
@@ -161,6 +161,8 @@ def num_ctx(prompt: str, out_tokens: int = 4096) -> int:
 
 
 def _ollama(prompt: str, eng: Engine) -> tuple[str, dict]:
+    power.ollama_used(eng.url, eng.model)
+
     async def ask():
         async with httpx.AsyncClient(timeout=httpx.Timeout(900, connect=5)) as c:
             return await c.post(f"{eng.url}/api/generate", json={
@@ -194,10 +196,13 @@ def _cli(prompt: str, eng: Engine) -> str:
     """이 Mac의 claude·codex 명령에 글을 보낸다 (워커가 도구를 모두 끄고 실행한다)"""
     name = settings.CLI[eng.backend]["name"]
     try:
-        r = requests.post(f"{WORKER_URL}/cli/run", headers={"X-Voice-Notes": "1"}, timeout=(5, CLI_SEC + 60), json={
-            "provider": eng.backend, "model": eng.model, "prompt": prompt, "system": CLI_SYSTEM, "job": eng.job, "timeout": CLI_SEC})
+        with power.use(eng.stop):
+            r = requests.post(f"{WORKER_URL}/cli/run", headers={"X-Voice-Notes": "1"}, timeout=(5, CLI_SEC + 60), json={
+                "provider": eng.backend, "model": eng.model, "prompt": prompt, "system": CLI_SYSTEM, "job": eng.job, "timeout": CLI_SEC})
+    except power.Failed as e:
+        raise SummaryError(str(e)) from e
     except requests.ConnectionError as e:
-        raise SummaryError("받아쓰기 프로그램이 꺼져 있어요. [설정] → [기본]에서 켜 주세요.") from e
+        raise SummaryError("받아쓰기 프로그램이 답하지 않았어요. 다시 만들어 주세요.") from e
     except requests.Timeout as e:
         raise SummaryError(f"{name}가 제때 답하지 않았어요.") from e
     if r.ok:

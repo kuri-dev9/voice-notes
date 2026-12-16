@@ -37,6 +37,29 @@ MODEL = os.environ.get("WORKER_WHISPER_MODEL", "mlx-community/whisper-large-v3-t
 MODELS_DIR = Path(__file__).resolve().parent.parent / "data" / "worker" / "models"
 
 app = FastAPI(title="voice-notes-worker")
+
+
+class Activity:
+    """하고 있는 요청의 수와 마지막으로 일한 때. 웹 서버가 쉬는 워커를 끌 때 묻는다 (GET /busy).
+    상태를 보는 GET은 쉬는 시간을 늘리지 않는다"""
+    doing, last = 0, time.monotonic()
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["path"] in ("/busy", "/health"):
+            return await self.app(scope, receive, send)
+        Activity.doing += 1
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            Activity.doing -= 1
+            if scope["method"] != "GET":
+                Activity.last = time.monotonic()
+
+
+app.add_middleware(Activity)
 app.include_router(cli_llm.router)  # 이 맥의 claude·codex 명령 (요약)
 
 
@@ -584,6 +607,12 @@ def _run(audio: np.ndarray, language: str, initial_prompt: str, word_timestamps:
 @app.get("/health")
 def health():
     return {"ok": ready, "model": MODEL, "diarization": dz.MODEL, "device": dz.device()}
+
+
+@app.get("/busy")
+def busy():
+    """지금 꺼도 되나: 하는 일이 있는지와 쉰 시간(초)"""
+    return {"busy": bool(Activity.doing or WAITING or apple_live.SESSIONS or cli_llm.RUNNING), "idle": round(time.monotonic() - Activity.last, 1)}
 
 
 @app.post("/transcribe")

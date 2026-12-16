@@ -66,7 +66,7 @@ async function setDo(btn, req, done, after = () => openSettings()) {
 const SRV_NAMES = { on: "켜짐", off: "꺼짐", starting: "켜는 중", stopping: "끄는 중", failed: "켜지 못함", retry: "다시 시도하는 중" };
 function srvBtn(d, name) {
   const st = d[name].state, go = st === "off" || st === "failed", wait = st === "starting" || st === "stopping";
-  if (!d.manager) return "";
+  if (!d.manager || (name === "worker" && d.auto && st !== "failed")) return "";
   const no = go ? name === "tunnel" && !d.password : !!d.busy[name];
   return `<button class="btn${go ? " btn-primary" : ""} srv-go" data-op="${name}/${go ? "start" : "stop"}"${wait || no ? " disabled" : ""}>${wait ? SRV_NAMES[st] + "..." : go ? "켜기" : "끄기"}</button>`;
 }
@@ -74,14 +74,17 @@ function drawServer() {
   const box = $s(".srv-box"), d = server;
   if (!box) return;
   if (!d) { box.innerHTML = `<p class="sub">서버 상태를 읽지 못했어요.</p>`; return; }
-  const row = (name, title, what, why) => `<div class="srv"><div><b>${title}</b> ${state(d[name].state === "on", SRV_NAMES[d[name].state])}<span class="sub">${what}</span>${
+  const rest = { off: "쉬는 중 · 필요하면 저절로 켜져요", starting: "켜지는 중" };
+  const row = (name, title, what, why) => `<div class="srv"><div><b>${title}</b> ${state(d[name].state === "on", (name === "worker" && d.manager && d.auto && rest[d[name].state]) || SRV_NAMES[d[name].state])}<span class="sub">${what}</span>${
     d[name].error ? `<span class="error-text">${escapeHtml(d[name].error)}</span>` : ""}${why ? `<span class="sub">${why}</span>` : ""}</div>${srvBtn(d, name)}</div>`;
   const busy = name => (d.manager && d[name].state === "on" && d.busy[name] ? escapeHtml(d.busy[name]) : "");
   box.innerHTML = `${d.manager ? "" : `<p class="set-note">여기서 켜고 끄는 관리 프로그램이 꺼져 있어요. 터미널의 voice-notes 폴더에서 <code>./vn.sh start</code> 를 한 번 실행해 주세요.</p>`}
-    ${row("worker", "받아쓰기 프로그램", "텍스트 만들기, 화자 구분, 번역, Claude·Codex 연결에 써요. 켜는 데 1분쯤 걸릴 수 있어요.", busy("worker"))}
+    ${row("worker", "받아쓰기 프로그램", "녹음할 때 글 보여 주기, 텍스트 만들기, 화자 구분, 번역, Claude·Codex 연결에 써요.", (d.auto ? "" : busy("worker")) + `<label class="srv-auto"><input type="checkbox"${d.auto ? " checked" : ""}> 쓸 때만 켜기 (${d.idle_min}분 동안 안 쓰면 꺼서 메모리를 비워요)</label>`)}
     ${row("tunnel", "외부 주소 (휴대폰)", "켤 때마다 주소가 바뀌어요.", d.password ? busy("tunnel") : `<button class="btn btn-text srv-pw">비밀번호를 먼저 정해 주세요</button>`)}
     <div class="srv"><div><b>Ollama</b> ${state(d.ollama.ok, d.ollama.ok ? `연결됨 · 모델 ${d.ollama.models}개` : "연결 안 됨")}<span class="sub">요약, 번역, 용어집에 써요.</span></div></div>
     <div class="srv"><div><b>웹 화면</b> ${state(true, "켜짐")}<span class="sub">끄면 이 화면도 닫혀서 여기서는 끄지 않아요.</span></div></div>`;
+  $s(".srv-auto input").addEventListener("change", e => setDo(e.target, () => safeFetchJson(SET, jsonReq("PUT", { worker_auto: e.target.checked }), 0),
+    e.target.checked ? "쓸 때만 켜요." : "이제 여기서 직접 켜고 꺼요.", async () => { await checkWorker(); await serverNow(); }));
   if ($s(".srv-pw")) $s(".srv-pw").addEventListener("click", () => openSettings("phone"));
 }
 async function serverNow() {
@@ -168,7 +171,7 @@ async function drawAi(fresh) {
   const cli = name => {
     const s = ai.cli && ai.cli[name], label = name === "claude" ? "Claude" : "Codex", on = now.connected.includes(name), using = engineNow && engineNow.backend === name;
     const head = t => `<h2>${label} ${t}</h2><p class="sub">이 맥에 깔린 ${name} 프로그램과 거기에 된 로그인을 그대로 써요. 요약에만 쓰고, 고르기 전에는 아무것도 보내지 않아요.</p>`;
-    if (!s) return `<div class="set-card">${head(state(false, "확인 못 함"))}<p>${workerOff ? "받아쓰기 프로그램을 켜야 연결할 수 있어요." : escapeHtml(ai.why || "")}</p></div>`;
+    if (!s) return `<div class="set-card">${head(state(false, "확인 못 함"))}<p>${escapeHtml(ai.why || "")}</p></div>`;
     const why = !s.installed ? `이 맥에 ${name} 프로그램이 없어요.` : !s.logged_in ? `로그인이 안 돼 있어요. 터미널에서 <code>${escapeHtml(s.login_cmd)}</code> 를 실행한 뒤 '다시 확인'을 눌러 주세요.` : "";
     return `<div class="set-card" data-cli="${name}">${head(state(on && !why, on ? (why ? "연결됨 · 로그인 필요" : using ? "연결됨 · 요약에 쓰는 중" : "연결됨") : "연결 안 함"))}
       <p>${s.installed ? `설치됨 ${escapeHtml(s.version)} · ${s.logged_in ? `로그인됨${s.method ? ` (${escapeHtml(s.method)})` : ""}` : "로그인 안 됨"}` : "설치 안 됨"}</p>${why ? `<p>${why}</p>` : ""}
@@ -270,11 +273,11 @@ async function drawModels() {
     ["요약", sumSel, !eng ? "-" : eng.company ? `인터넷 (${eng.company})` : here, "[요약 만들기]를 눌러 간략·상세 요약을 만들 때", "모델 칸에서 골라요. 다음 요약부터 써요. Claude·Codex는 'AI 연결'에서 연결하면 보여요."],
     ["용어집 채우기", escapeHtml(r.glossary_model || "꺼짐"), here, "요약을 처음 만든 뒤 회의 글에서 업무 용어를 고를 때", "요약에 고른 Ollama 모델을 같이 써요. 요약을 Claude·Codex로 해도 이 일은 Ollama가 해요."],
   ];
-  // 켜짐·꺼짐: 번역까지는 받아쓰기 프로그램이 켜져 있어야 하고, 번역·요약·용어집은 Ollama도 있어야 한다
+  // 쓸 수 있나: 번역까지는 받아쓰기 프로그램이 켜져 있거나 저절로 켜질 수 있어야 하고, 번역·요약·용어집은 Ollama도 있어야 한다
   rows.forEach((row, i) => {
     const needOll = i > 5 ? !(i === 6 && eng && eng.company) : i === 5 && !cloud, needWorker = i < 6 || (i === 6 && eng && eng.backend in now.company);
     const on = !(needWorker && workerOff) && !(needOll && !ol.ok);
-    row[2] += `<br>${state(on, on ? "켜짐" : "꺼짐")}`;
+    row[2] += `<br>${state(on, on ? "쓸 수 있음" : "꺼짐")}`;
   });
   const heads = ["하는 일", "지금 쓰는 모델", "도는 곳", "언제 쓰나", "바꾸는 방법"];
   setBody.innerHTML = `${offNote("받아쓰기, 화자 구분, 번역, Claude·Codex가 되지 않아요. 녹음은 저장돼요.")}

@@ -2,7 +2,7 @@
 
 웹 서버는 컨테이너 안이라 맥의 프로그램을 켜고 끌 수 없다. 여기서 정해진 vn.sh 명령 네 가지만 대신 실행한다.
 127.0.0.1에만 열고, data/manager.key(권한 600)의 값을 아는 웹 서버만 부를 수 있다. 주소 말고는 아무 값도 받지 않는다.
-받아쓰기 프로그램(워커)과 따로 돌아서 워커가 꺼져도 살아 있다. 표준 라이브러리만 쓴다.
+받아쓰기 프로그램(워커)은 평소에 꺼 두고 웹 서버가 필요할 때 여기에 켜 달라고 한다 (server/power.py). 이 프로그램은 모델을 올리지 않아 가볍다. 표준 라이브러리만 쓴다.
 """
 import hmac
 import json
@@ -39,11 +39,13 @@ def key() -> str:
 
 
 def alive(name: str) -> bool:
+    """적어 둔 pid가 살아 있나. 맥을 다시 켜면 같은 번호를 다른 프로그램이 쓸 수 있어 워커는 명령까지 본다"""
     try:
-        os.kill(int(PIDS[name].read_text()), 0)
-        return True
+        pid = int(PIDS[name].read_text())
+        os.kill(pid, 0)
     except (OSError, ValueError):
         return False
+    return name != "worker" or "worker.app:app" in subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout
 
 
 def worker_ready() -> bool:

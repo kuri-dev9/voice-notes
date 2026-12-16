@@ -3,7 +3,7 @@
 읽을 때마다 파일을 보므로 다시 시작하지 않아도 다음 작업부터 적용된다. 요약은 시작할 때 Engine 하나를 만들어 끝까지 쓰고, 번역은 녹음을
 시작할 때 값을 읽으므로 돌고 있는 일은 바뀌지 않는다. 키나 로그인 정보는 저장하지 않는다.
 {"ollama_url", "summary_backend": ollama|claude|codex, "summary_model", "translate_model", "claude_model", "codex_model",
- "connected": {"claude": true}, "consent": {"claude": 동의한 시각}}
+ "worker_auto": false(받아쓰기 프로그램을 직접 켜고 끈다. 없으면 쓸 때만 켠다), "connected": {"claude": true}, "consent": {"claude": 동의한 시각}}
 """
 import asyncio
 import json

@@ -13,6 +13,8 @@ services:
       - WORKER_URL=http://host.docker.internal:${WORKER_PORT:-8096}
       # 설정 화면의 켜기·끄기를 맡는 관리 프로그램 (manager.py, macOS에서 돈다)
       - MANAGER_URL=http://host.docker.internal:${MANAGER_PORT:-8094}
+      # 워커를 이만큼(초) 안 쓰면 저절로 끈다 (server/power.py)
+      - WORKER_IDLE_SEC=${WORKER_IDLE_SEC:-180}
       # 실시간 받아쓰기 간격(초). 늘리면 GPU를 덜 쓰고 글자가 늦게 뜬다
       - STREAM_TICK_SEC=${STREAM_TICK_SEC:-2.0}
       # 실시간 화자 판별 기준값 (기존 화자와 코사인 유사도가 이 이상이면 같은 사람)
@@ -32,7 +34,7 @@ services:
       - SUMMARY_BACKEND=${SUMMARY_BACKEND:-ollama}
       - OLLAMA_URL=${OLLAMA_URL:-http://host.docker.internal:11434}
       - OLLAMA_MODEL=${OLLAMA_MODEL:-gemma4:12b}
-      # 요약이 끝나고 이만큼 뒤에 Ollama가 모델(약 8GB)을 메모리에서 내린다
+      # 요약이 모두 끝나면 모델(약 8GB)을 바로 내리게 한다. 그 요청이 닿지 않았을 때만 이만큼 뒤에 내려간다
       - OLLAMA_KEEP_ALIVE=${OLLAMA_KEEP_ALIVE:-2m}
       # 실시간 번역 탭: ollama(기본, 이 Mac의 gemma4) | claude | openai | off
       # claude/openai는 키가 있을 때만 쓰고(받아쓴 글만 보냄, 소리는 안 보냄), 실패하거나 1.5초 안에 첫 글자가 안 오면 gemma로

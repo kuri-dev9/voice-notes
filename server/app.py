@@ -15,10 +15,11 @@ import requests
 from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+import httpx
 
 from server import glossary as glossary_ai
 from server.glossary import Glossary
-from server import auth, glossary_fix, publish, settings, settings_api, speakers, sumdoc, summary, suspect
+from server import auth, glossary_fix, power, publish, settings, settings_api, speakers, sumdoc, summary, suspect
 from server import translate as tr
 from server.stream import StreamSession, pcm_to_wav
 
@@ -55,10 +56,6 @@ app = FastAPI(title="voice-notes")
 app.add_middleware(auth.Gate)  # 이 노트북 말고는 모두 로그인 (server/auth.py)
 
 
-class WorkerUnavailable(RuntimeError):
-    pass
-
-
 # ---------- 도는 일과 [중지] ----------
 @dataclass
 class Job:
@@ -66,6 +63,7 @@ class Job:
     stop: threading.Event = field(default_factory=threading.Event)
     id: str = field(default_factory=lambda: uuid.uuid4().hex)  # 워커에 알려 주는 이름 (진행, 중지)
     eng: settings.Engine | None = None                         # 요약이면 쓰는 모델
+    waking: bool = False                                       # 받아쓰기 프로그램이 켜지기를 기다리는 중
     saving: bool = False                                       # 결과를 저장하기 시작했다: 이때부터는 멈추지 않는다
 
     def check(self) -> None:
@@ -94,8 +92,13 @@ def end_job(rec_id: str, job: Job) -> None:
             JOBS.pop(rec_id)
 
 
-def call_worker(audio_path: Path, priority: str = "batch", **fields) -> dict:
-    try:
+def call_worker(audio_path: Path, priority: str = "batch", run: Job | None = None, **fields) -> dict:
+    """run: 이 일의 Job. 워커가 꺼져 있으면 켜지기를 기다리고, 그동안 [중지]를 받는다"""
+    if run:
+        run.waking = True
+    with power.use(run and run.stop):
+        if run:
+            run.waking = False
         with audio_path.open("rb") as f:
             res = requests.post(
                 f"{WORKER_URL}/transcribe",
@@ -104,18 +107,17 @@ def call_worker(audio_path: Path, priority: str = "batch", **fields) -> dict:
                       "priority": priority},
                 timeout=(5, 3600),
             )
-    except requests.ConnectionError as e:
-        raise WorkerUnavailable("받아쓰기 프로그램이 꺼져 있어요. [설정] → [기본]에서 켜 주세요.") from e
     if res.status_code == 409 and "stopped" in res.text:
         raise settings.Stopped
     if res.status_code == 503:
-        raise WorkerUnavailable("추론 워커가 아직 모델을 불러오는 중이에요. 잠시 후 다시 시도해주세요.")
+        raise RuntimeError("추론 워커가 아직 모델을 불러오는 중이에요. 잠시 후 다시 시도해주세요.")
     res.raise_for_status()
     return res.json()
 
 
 @app.on_event("startup")
 def mark_interrupted():
+    power.watch(lambda: bool(JOBS) or why_busy("worker"))
     # 이전 실행 중 컨테이너가 재시작되면서 끊긴 작업은 영원히 "처리 중"으로 남으므로,
     # 재시작 시 그런 항목을 실패로 표시해 재시도 버튼이 뜨게 한다.
     items = read_meta()
@@ -150,8 +152,7 @@ def mark_interrupted():
                 pcm.unlink()
             if wav.exists():
                 item.update(status="recorded", interrupted=True)
-                if item.pop("mode", None) == "translate":  # 원문·번역은 메모리에만 있어 사라졌다: 보통 녹음처럼 받아쓰게 한다
-                    item["stt_langs"] = STT_LANGS[2] if "en" in (item.get("langs") or []) else STT_LANGS[1]
+                as_plain_recording(item)  # 원문·번역은 메모리에만 있어 사라졌다
             else:
                 item.update(status="error", error="녹음 중 서버가 재시작됐고, 저장된 소리가 없어요.")
             changed = True
@@ -161,6 +162,12 @@ def mark_interrupted():
     for d in UPLOADS_DIR.iterdir():
         if d.is_dir() and time.time() - d.stat().st_mtime > 86400:
             shutil.rmtree(d, ignore_errors=True)
+
+
+def as_plain_recording(entry: dict) -> None:
+    """실시간 결과가 없는 번역 녹음을 보통 녹음처럼 받아쓰게 한다"""
+    if entry.pop("mode", None) == "translate":
+        entry["stt_langs"] = STT_LANGS[2] if "en" in (entry.get("langs") or []) else STT_LANGS[1]
 
 
 def utc_now(timespec: str = "auto") -> str:
@@ -425,11 +432,10 @@ def patch_meta(rec_id: str, **fields) -> dict | None:
 
 @app.get("/health")
 def health():
-    try:
-        worker = requests.get(f"{WORKER_URL}/health", timeout=2).json()
-    except requests.RequestException:
-        worker = {"ok": False}
-    return {"ok": True, "worker": worker}
+    """worker.usable: 꺼져 있어도 필요하면 저절로 켜진다 (거짓일 때만 화면이 꺼졌다고 알린다)"""
+    now = power.look()
+    on = now["state"] == "on"
+    return {"ok": True, "worker": {**((on and power.info("health", "/health", 2)) or {}), "ok": on, "state": now["state"], "usable": power.usable(now)}}
 
 
 @app.get("/api/glossary")
@@ -703,7 +709,8 @@ def get_recording(rec_id: str):
     entry["stopping"] = bool(job and job.stop.is_set() and entry.get("status") in BUSY_STATUSES)
     for k in ("speaker_anchors", "summary_spk", "summary_sig", "summary_orig", "published", "before"):  # 안에서만 쓰는 값
         entry.pop(k, None)
-    if entry.get("status") == "transcribing" and job:
+    entry["waking"] = bool(job and job.waking and not entry["stopping"])
+    if entry.get("status") == "transcribing" and job and not job.waking:
         # 정밀 처리 진행 막대용 (워커가 받아쓴 초 / 받아쓸 초). 워커가 모르면 없음
         try:
             r = requests.get(f"{WORKER_URL}/progress/{job.id}", timeout=0.5)
@@ -730,7 +737,7 @@ def process_recording(rec_id: str, audio_path: Path, job: Job, attempt: int = 1)
     try:
         started = time.perf_counter()
         langs = entry.get("stt_langs") or ["ko"]  # 다시 처리에서 고른 언어. 재시도 때도 그대로
-        result = call_worker(audio_path, language="multi" if len(langs) > 1 else "ko", diarize=True, initial_prompt=glossary(),
+        result = call_worker(audio_path, run=job, language="multi" if len(langs) > 1 else "ko", diarize=True, initial_prompt=glossary(),
                              context=hint_context(entry),
                              num_speakers=entry.get("num_speakers") or 0, job=job.id,
                              **({"languages": ",".join(langs)} if len(langs) > 1 else {}))
@@ -799,7 +806,8 @@ def fill_translation(rec_id: str, job: Job) -> None:
     try:
         result = json.loads(path.read_text(encoding="utf-8"))
         wait_live_done(rec_id, job.stop)
-        failed = translate_foreign(result, stop=job.stop)
+        with power.use(job.stop):
+            failed = translate_foreign(result, stop=job.stop)
         path.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
     except Exception as e:
         print(f"[voice-notes] {rec_id} 외국어 줄 번역 실패: {e}")
@@ -813,7 +821,8 @@ def check_language(rec_id: str, audio_path: Path, processed_at: str) -> None:
     hint = None
     try:
         wait_live_done()
-        r = requests.post(f"{WORKER_URL}/langcheck", timeout=(5, 900), data={"path": str(audio_path.relative_to(DATA_DIR))})
+        with power.use():
+            r = requests.post(f"{WORKER_URL}/langcheck", timeout=(5, 900), data={"path": str(audio_path.relative_to(DATA_DIR))})
         r.raise_for_status()
         out = r.json()
         print(f"[voice-notes] {rec_id} 언어 확인: {out}")
@@ -917,7 +926,13 @@ def write_summary(rec_id: str, transcript: str, what: str = "both", tz: int = -5
 
 
 def resummarize(rec_id: str, what: str = "both", tz: int = -540, job: Job | None = None) -> None:
-    """"요약 만들기": 빠진 번역을 채우고 요약한 뒤, 이 글로 아직 안 했으면 용어집도 갱신한다"""
+    """"요약 만들기": 빠진 번역을 채우고 요약한 뒤, 이 글로 아직 안 했으면 용어집도 갱신한다.
+    Ollama 모델은 이 일이 모두 끝나거나 멈춘 뒤에 내린다"""
+    with power.ollama():
+        _resummarize(rec_id, what, tz, job)
+
+
+def _resummarize(rec_id: str, what: str, tz: int, job: Job | None) -> None:
     job = job or start_job(rec_id, settings.summary_engine() or settings.local_engine())
     eng = job.eng
     local = eng if eng.backend == "ollama" else settings.local_engine()  # 용어집은 늘 이 Mac의 모델로
@@ -1161,11 +1176,13 @@ def convert_upload(rec_id: str, orig: Path) -> None:
     """워커가 원본에서 소리만 뽑아 16kHz wav로 바꾼다 (컨테이너엔 ffmpeg가 없음). 글은 사용자가 버튼을 누르면 만든다"""
     wav = RECORDINGS_DIR / f"{rec_id}.wav"
     try:
-        res = requests.post(f"{WORKER_URL}/convert", timeout=(5, 3600), data={
-            "src": str(orig.relative_to(DATA_DIR)), "dst": str(wav.relative_to(DATA_DIR))})
-    except requests.ConnectionError:
-        res = None
-        why = "받아쓰기 프로그램이 꺼져 있어요. [설정] → [기본]에서 켜 주세요."
+        with power.use():
+            res = requests.post(f"{WORKER_URL}/convert", timeout=(5, 3600), data={
+                "src": str(orig.relative_to(DATA_DIR)), "dst": str(wav.relative_to(DATA_DIR))})
+    except power.Failed as e:
+        res, why = None, str(e)
+    except requests.RequestException as e:
+        res, why = None, f"받아쓰기 프로그램이 답하지 않았어요 ({type(e).__name__})"
     if res is not None and not res.ok:
         try:
             why = res.json().get("detail") or res.text[:300]
@@ -1298,15 +1315,20 @@ def retry_recording(rec_id: str, background_tasks: BackgroundTasks):
 def set_speakers(rec_id: str, background_tasks: BackgroundTasks, num_speakers: int = Form(0), dry: bool = Form(False)):
     """녹음 후 화자 수를 바꾼다 (0이면 자동). 정밀 처리가 찾아 둔 목소리 묶음만 다시 묶으므로 다시 받아쓰지 않는다.
     직접 정한 줄의 화자와 이름은 시각으로 찾아 다시 입힌다. dry: 바꾸지 않고 무엇이 이어지고 사라지는지만 센다"""
+    if not _load_result(rec_id)[1].get("voices"):
+        raise HTTPException(409, "목소리 묶음 정보가 없는 예전 기록이에요. 다시 처리하면 화자 수를 바꿀 수 있어요")
+    try:
+        with power.use(timeout=60):  # 켜지기를 기다리는 동안 다른 고치기를 막지 않게 _edit_lock보다 먼저
+            return _set_speakers(rec_id, background_tasks, num_speakers, dry)
+    except (power.Failed, requests.ConnectionError) as e:
+        raise HTTPException(503, str(e) if isinstance(e, power.Failed) else "받아쓰기 프로그램이 답하지 않았어요. 다시 눌러 주세요") from e
+
+
+def _set_speakers(rec_id: str, background_tasks: BackgroundTasks, num_speakers: int, dry: bool):
     with _edit_lock:
         entry, result, json_path = _load_result(rec_id)
-        if not result.get("voices"):
-            raise HTTPException(409, "목소리 묶음 정보가 없는 예전 기록이에요. 다시 처리하면 화자 수를 바꿀 수 있어요")
-        try:
-            res = requests.post(f"{WORKER_URL}/regroup", timeout=(5, 60), json={
-                "voices": result["voices"], "words": result["words"], "num_speakers": max(0, num_speakers)})
-        except requests.ConnectionError as e:
-            raise HTTPException(503, "받아쓰기 프로그램이 꺼져 있어요. [설정] → [기본]에서 켜 주세요.") from e
+        res = requests.post(f"{WORKER_URL}/regroup", timeout=(5, 60), json={
+            "voices": result["voices"], "words": result["words"], "num_speakers": max(0, num_speakers)})
         res.raise_for_status()
         old, old_lines = dict(result), result.get("lines") or []
         cache = {(ln.get("lang"), ln["text"]): ln["tr"] for ln in old_lines if ln.get("tr")}
@@ -1334,7 +1356,8 @@ def set_speakers(rec_id: str, background_tasks: BackgroundTasks, num_speakers: i
 def translate_new_lines(rec_id: str) -> None:
     job = start_job(rec_id)
     try:
-        fill_translation(rec_id, job)
+        with power.ollama():
+            fill_translation(rec_id, job)
     finally:
         end_job(rec_id, job)
         patch_meta(rec_id, status="done")
@@ -1777,7 +1800,8 @@ _speech_lock = threading.Lock()
 
 
 def speech_spans(rec_id: str, result: dict) -> list | None:
-    """말소리 구간. 예전 녹음은 결과에 없어서 처음 한 번 워커가 재고(CPU만, 81분에 10초쯤) 옆 파일에 둔다 (결과 파일은 안 바꾼다)"""
+    """말소리 구간. 예전 녹음은 결과에 없어서 처음 한 번 워커가 재고(CPU만, 81분에 10초쯤) 옆 파일에 둔다 (결과 파일은 안 바꾼다).
+    보기만 하는 화면이라 워커를 켜지는 않는다. 꺼져 있으면 재지 않고 넘어가고, 다음에 켜져 있을 때 잰다"""
     if result.get("speech") is not None:
         return result["speech"]
     path = TRANSCRIPTS_DIR / f"{rec_id}.speech.json"
@@ -1788,9 +1812,12 @@ def speech_spans(rec_id: str, result: dict) -> list | None:
         if audio is None or SESSIONS:  # 녹음 중에는 재지 않는다
             return None
         try:
-            r = requests.post(f"{WORKER_URL}/speech", timeout=(5, 180), data={"path": str(audio.relative_to(DATA_DIR))})
+            with power.use(wake=False):
+                r = requests.post(f"{WORKER_URL}/speech", timeout=(5, 180), data={"path": str(audio.relative_to(DATA_DIR))})
             r.raise_for_status()
             spans = r.json()["speech"]
+        except requests.ConnectionError:
+            return None
         except (requests.RequestException, ValueError, KeyError) as e:
             print(f"[voice-notes] {rec_id} 말소리 구간을 재지 못함: {e}")
             return None
@@ -2059,10 +2086,9 @@ def stt_status(pair: list[str], notes: bool = False) -> dict:
     if (NOTES_STT_ENGINE if notes else STT_ENGINE) == "whisper":
         name = "NOTES_STT_ENGINE" if notes else "STT_ENGINE"
         return {"engine": "whisper", "reason": f"설정({name}=whisper)", "missing": [], "installable": []}
-    try:
-        info = requests.get(f"{WORKER_URL}/live/locales", timeout=20).json()
-    except (requests.RequestException, ValueError):
-        info = {"available": False, "reason": "워커에 연결할 수 없어요"}
+    info = power.info("locales", "/live/locales", 20)  # 워커가 꺼져 있으면 지난번에 안 값
+    if info is None:  # 한 번도 물은 적이 없다: Apple로 시작해 보고, 안 되면 녹음 중에 Whisper로 바꾼다
+        return {"engine": "apple", "reason": None, "missing": [], "installable": []}
     if not info.get("available"):
         return {"engine": "whisper", "reason": info.get("reason") or "Apple 받아쓰기를 쓸 수 없는 컴퓨터예요",
                 "missing": [], "installable": []}
@@ -2094,7 +2120,10 @@ def install_language(lang: str = Form(...)):
     if lang not in TRANSLATE_LANGS:
         raise HTTPException(400, "모르는 언어예요")
     try:
-        r = requests.post(f"{WORKER_URL}/live/install", data={"lang": lang}, timeout=900)
+        with power.use(timeout=60):
+            r = requests.post(f"{WORKER_URL}/live/install", data={"lang": lang}, timeout=900)
+    except power.Failed as e:
+        raise HTTPException(503, str(e))
     except requests.RequestException as e:
         raise HTTPException(502, f"워커에 연결할 수 없어요: {e}")
     if r.status_code != 200:
@@ -2110,6 +2139,9 @@ async def finalize_stream(sess: StreamSession) -> None:
     if getattr(sess, "finalizing", False):
         return
     sess.finalizing = True
+    if not sess.ready and not sess.wake_failed:  # 워커가 켜지기 전에 멈췄다: 모아 둔 소리까지 받아쓰게 조금 기다린다
+        await asyncio.wait({sess.wake_task}, timeout=20)
+    sess.gone.set()
     try:
         await sess.finish()
     except Exception as e:
@@ -2121,7 +2153,9 @@ async def finalize_stream(sess: StreamSession) -> None:
     await asyncio.to_thread(pcm_to_wav, sess.pcm_path, wav)
     sess.pcm_path.unlink(missing_ok=True)
 
-    if not sess.record_only:
+    if sess.langs:
+        power.ollama_end()
+    if not sess.record_only and sess.worked:
         live_text = sess.transcript_text()
         (TRANSCRIPTS_DIR / f"{sess.id}.live.txt").write_text(live_text, encoding="utf-8")
         (TRANSCRIPTS_DIR / f"{sess.id}.live.json").write_text(
@@ -2129,11 +2163,13 @@ async def finalize_stream(sess: StreamSession) -> None:
         # 텍스트로 만들 때까지는 실시간 결과를 임시 글로 보여준다 (정밀 처리가 끝나면 덮어씀)
         (TRANSCRIPTS_DIR / f"{sess.id}.txt").write_text(live_text, encoding="utf-8")
 
-    if sess.langs:
+    if sess.langs and sess.worked:
         await finalize_translate(sess)
         return
 
     entry = dict(get_meta(sess.id) or {"id": sess.id, "created_at": utc_now()})
+    if sess.langs:  # 번역 녹음인데 워커가 끝내 안 켜졌다: 글이 없으니 보통 녹음처럼 나중에 텍스트로 만들게 한다
+        as_plain_recording(entry)
     entry.update(status="recorded", duration=round(sess.now, 3))
     sess._close_zero()
     # 화면 꺼짐 등으로 녹음이 멈춘 구간: 결과 화면에 알려 준다
@@ -2183,6 +2219,26 @@ async def expire_if_abandoned(sess: StreamSession, seq: int) -> None:
         await finalize_stream(sess)
 
 
+async def wake_worker(sess: StreamSession) -> None:
+    """녹음은 이미 저장되고 있다. 워커가 준비되면 그동안 모은 소리부터 받아쓰게 한다. 못 켜면 30초마다 다시 해 본다"""
+    while sess.id in SESSIONS and not sess.ready:
+        try:
+            await asyncio.to_thread(power.ensure, sess.gone)
+        except settings.Stopped:
+            return
+        except Exception as e:
+            if not sess.wake_failed:
+                print(f"[voice-notes] {sess.id} 받아쓰기 프로그램을 켜지 못함 (녹음은 계속): {e}")
+                try:
+                    await sess.ws.send_json({"type": "warning", "message": f"받아쓰기를 준비하지 못했어요. 녹음은 계속 저장돼요. ({e})"})
+                except Exception:
+                    pass
+            sess.wake_failed, sess.activity = True, "offline"
+            await asyncio.sleep(30)
+            continue
+        sess.start_listening()
+
+
 async def ticker(sess: StreamSession) -> None:
     # 새 오디오가 쌓이는 대로 전사를 갱신해서 붙어 있는 클라이언트에 보낸다
     acked = -1
@@ -2200,6 +2256,9 @@ async def ticker(sess: StreamSession) -> None:
                 except Exception:
                     pass
             sess.last_error = str(e)
+            if isinstance(e, httpx.ConnectError) and sess.wake_task.done():  # 워커가 꺼졌다: 다시 켜고 그동안의 소리는 모아 둔다
+                sess.ready, sess.activity = False, "preparing"
+                sess.wake_task = asyncio.create_task(wake_worker(sess))
             await asyncio.sleep(2)
         ws = sess.ws
         if ws is None:
@@ -2256,20 +2315,23 @@ async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_
                              translate=pair, engine=eng, tr_glossary=bool(glossary_on),
                              refine=None if refine < 0 else bool(refine))
         sess.set_light(light)  # 가볍게 (번역 속도 우선): 한·일(+영어)만, 녹음 중에도 {"type": "light"}로 바꾼다
-        SESSIONS[rec_id] = sess
+        SESSIONS[rec_id] = sess  # 이때부터 워커가 저절로 꺼지지 않는다
+        if pair:
+            power.ollama_begin()
         upsert_meta({"id": rec_id, "created_at": utc_now(), "status": "recording",
                      "live": not record_only, "record_only": record_only or None,
                      "num_speakers": num_speakers or None,
                      **({"stt_engine": eng} if not record_only else {}),
                      **({"stt_langs": picked} if picked else {}),
                      **({"mode": "translate", "langs": pair} if pair else {})})
+        if not record_only:
+            sess.wake_task = asyncio.create_task(wake_worker(sess))
         asyncio.create_task(ticker(sess))
-        if sess.translator is not None:
-            asyncio.create_task(sess.translator.warmup())
     elif reload:
         # 페이지가 다시 불러와져 브라우저에 남은 오디오가 없다: 끊긴 동안은 녹음되지 않은 구간으로 남긴다
         lost = time.time() - sess.disc_at if sess.ws is None and getattr(sess, "disc_at", None) else 0.0
         sess.gaps.append({"at": round(sess.now, 1), "lost": round(lost)})
+    sess.activity_sent = None
     sess.ws, sess.remote = ws, not auth.is_local(ws.scope)  # remote: 휴대폰 등 외부 주소로 녹음 중 (그동안 외부 주소를 끄지 않는다)
     await ws.send_json({"type": "session", "id": sess.id, "received": sess.total})
     if resume:
@@ -2359,5 +2421,5 @@ def why_busy(name: str) -> str | None:
     return "요약하거나 번역하는 중이라 끌 수 없어요" if "summarizing" in now else None
 
 
-app.include_router(settings_api.make_router(_only_this_mac, WORKER_URL, DATA_DIR, stt_status, why_busy))
+app.include_router(settings_api.make_router(_only_this_mac, DATA_DIR, stt_status, why_busy))
 app.mount("/", StaticFiles(directory="/app/public", html=True), name="public")

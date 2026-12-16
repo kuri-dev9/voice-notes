@@ -14,10 +14,10 @@ import time
 
 import httpx
 
-from server import fix_guard, settings
+from server import fix_guard, power, settings
 
 BACKEND = os.environ.get("TRANSLATE_BACKEND", "ollama").lower()
-# 번역 녹음 중에는 모델을 내리지 않게 넉넉히. 녹음이 끝나면 이만큼 뒤에 메모리(약 8GB)를 비운다
+# 번역 녹음 중에는 모델을 내리지 않게 넉넉히. 녹음이 끝나면 바로 내리고(server/power.py), 그 요청이 실패하면 이만큼 뒤에 내려간다
 OLLAMA_KEEP_ALIVE = os.environ.get("TRANSLATE_KEEP_ALIVE", "5m")
 # 워커 GPU 큐를 거칠지. 거치면 번역 하나(2~3초)가 도는 동안 실시간 받아쓰기가 기다려야 해서(큐는 돌고 있는 작업을 끊지
 # 못한다) 3분 시험에서 틱이 76번 → 28~36번으로 줄고 확정도 늦었다. 0이면 Whisper와 GPU를 동시에 나눠 쓴다
@@ -64,6 +64,7 @@ class OllamaBackend:
     def __init__(self, worker_url: str):
         self.worker_url = worker_url.rstrip("/")
         self.model, self.url = settings.translate_model(), settings.worker_ollama_url()  # 이 녹음이 끝날 때까지 이 값으로
+        self.home = settings.ollama_url()  # 같은 Ollama를 서버에서 부를 주소 (다 쓰고 내릴 때)
         self.http = httpx.AsyncClient(timeout=httpx.Timeout(120, connect=5))
 
     def _messages(self, text: str, src: str, dst: str, context: list[dict], terms: list[str]) -> list[dict]:
@@ -95,6 +96,7 @@ class OllamaBackend:
         if fix:
             payload["format"] = "json"
         t0 = time.perf_counter()
+        power.ollama_used(self.home, self.model)
         try:
             r = await self.http.post(f"{self.worker_url}/llm", json={"payload": payload, "priority": "batch", "queue": GPU_QUEUE, "url": self.url})
         except httpx.HTTPError as e:
@@ -117,6 +119,7 @@ class OllamaBackend:
 
     async def warmup(self) -> None:
         """녹음을 시작할 때 모델을 미리 올린다 (처음 한 번은 올리는 데 5초쯤 걸린다)"""
+        power.ollama_used(self.home, self.model)
         try:
             await self.http.post(f"{self.worker_url}/llm", json={"payload": {
                 "model": self.model, "messages": [{"role": "user", "content": "hi"}], "think": False,

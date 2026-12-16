@@ -51,8 +51,31 @@ wait_for_url() {
   echo ""
 }
 
+# 적어 둔 pid가 정말 그 프로그램인지 명령까지 본다 (맥을 다시 켜면 같은 번호를 다른 프로그램이 쓸 수 있다)
+is_running() {
+  local pid
+  pid=$(cat "$1" 2>/dev/null) || return 1
+  [ -n "$pid" ] && ps -ww -o command= -p "$pid" 2>/dev/null | grep -qF "$2"
+}
+
 worker_running() {
-  [ -f "$WORKER_PID_FILE" ] && kill -0 "$(cat "$WORKER_PID_FILE")" 2>/dev/null
+  is_running "$WORKER_PID_FILE" "worker.app:app"
+}
+
+# 워커는 쓸 때만 켠다(웹 서버가 관리 프로그램에 시킨다). 설정에서 "쓸 때만 켜기"를 껐을 때만 미리 켠다
+prepare_worker() {
+  if grep -q '"worker_auto": *false' data/settings.json 2>/dev/null; then
+    start_worker
+  else
+    setup_worker
+  fi
+}
+
+# 낮은 우선순위(nice)로 켜면 거기서 켜는 워커도 내내 느리다. 한번 낮아지면 올릴 수 없어서 알리기만 한다
+warn_nice() {
+  local n
+  n=$(ps -o nice= -p $$ | tr -d ' ')
+  [ "${n:-0}" -le 0 ] || echo "주의: 낮은 우선순위(nice $n)로 실행했어요. 받아쓰기가 느려질 수 있으니 nice 없이 다시 켜 주세요." >&2
 }
 
 setup_worker() {
@@ -88,6 +111,7 @@ start_worker() {
     return 0
   fi
   setup_worker
+  warn_nice
   mkdir -p "$WORKER_DIR"
   # .env의 워커용 값(WORKER_*, HF_TOKEN)만 넘긴다. 모델 캐시는 Hugging Face 기본 위치
   # (~/.cache/huggingface)를 쓴다. 다른 곳에 두려면 .env에 WORKER_HF_HOME을 지정한다.
@@ -136,13 +160,14 @@ stop_worker() {
 }
 
 manager_running() {
-  [ -f "$MANAGER_PID_FILE" ] && kill -0 "$(cat "$MANAGER_PID_FILE")" 2>/dev/null
+  is_running "$MANAGER_PID_FILE" "manager.py"
 }
 
 start_manager() {
   if manager_running; then
     return 0
   fi
+  warn_nice
   mkdir -p "$WORKER_DIR"
   MANAGER_PORT="$MANAGER_PORT" WORKER_PORT="$WORKER_PORT" nohup python3 "$(pwd)/manager.py" >> "$MANAGER_LOG" 2>&1 &
   echo $! > "$MANAGER_PID_FILE"
@@ -165,10 +190,11 @@ usage() {
   cat <<'USAGE'
 사용법: ./vn.sh <command>
 
-  start     워커 기동 -> 이미지 빌드 -> 컨테이너 기동 -> cloudflared 터널 + 터널 감시 시작 (전체 스택)
+  start     워커 준비(설치) -> 관리 프로그램 -> 이미지 빌드 -> 컨테이너 기동 -> cloudflared 터널 + 터널 감시 시작 (전체 스택)
+            워커는 미리 켜지 않는다: 녹음하거나 글을 만들 때 저절로 켜지고, 3분 쉬면 저절로 꺼진다
             --local 을 붙이면 터널 없이 로컬(http://localhost:포트)에서만 띄운다
   stop      터널 감시·터널 종료 + 컨테이너 정지 + 워커 종료 (데이터 볼륨은 유지)
-  restart   설정(.env) 변경 반영 후 재기동 (컨테이너 재생성, 워커가 꺼져 있으면 켬) + 터널 확인·감시
+  restart   설정(.env) 변경 반영 후 재기동 (컨테이너 재생성) + 터널 확인·감시
   rebuild   소스 변경 반영 후 재빌드 + 재기동 + 터널 확인·감시
             restart/rebuild 모두 --local 을 붙이면 터널은 건드리지 않는다. 터널이 살아 있으면 주소를 유지한다
   status    워커 + 컨테이너 + 접속 주소(로컬·터널) + 터널 감시 상태
@@ -392,8 +418,8 @@ watch_loop() {
 
 case "${1:-}" in
   start|up)
-    echo "[1/3] 추론 워커 기동..."
-    start_worker
+    echo "[1/3] 추론 워커 준비, 관리 프로그램 기동..."
+    prepare_worker
     start_manager
     echo "[2/3] 컨테이너 기동..."
     docker compose up -d --build
@@ -416,13 +442,13 @@ case "${1:-}" in
     stop_manager
     ;;
   restart)
-    worker_running || start_worker
+    prepare_worker
     start_manager
     docker compose up -d --force-recreate voice-notes
     after_restart "${2:-}"
     ;;
   rebuild)
-    worker_running || start_worker
+    prepare_worker
     start_manager
     docker compose build voice-notes
     docker compose up -d --force-recreate voice-notes
@@ -433,7 +459,7 @@ case "${1:-}" in
     if worker_running; then
       echo "실행 중 (pid $(cat "$WORKER_PID_FILE"), $(curl -s "http://127.0.0.1:${WORKER_PORT}/health" || echo '응답 없음'))"
     else
-      echo "꺼짐"
+      echo "꺼짐 (쉬는 중이면 정상이에요: 필요할 때 저절로 켜져요)"
     fi
     echo "--- 관리 프로그램 ---"
     if manager_running; then

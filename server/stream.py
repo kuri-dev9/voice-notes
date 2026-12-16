@@ -13,6 +13,7 @@ import difflib
 import io
 import os
 import re
+import threading
 import time
 import wave
 from pathlib import Path
@@ -24,6 +25,7 @@ from server import glossary_fix
 from server import translate as tr
 
 SR = 16000
+CATCH_SEC = 28.0         # 받아쓰기 프로그램이 켜지는 동안 모인 소리는 이만큼씩 쉼에서 끊어 받아쓴다 (Whisper가 한 번에 듣는 30초 안쪽)
 GLOSSARY_RETRY_SEC = 60  # 용어집 힌트가 거부되면 이만큼 지난 뒤 다시 써 본다
 # 새 오디오가 이만큼 쌓이면 다시 전사. 전사할 때마다 최근 버퍼 전체를 다시 받아쓰므로 GPU 사용량이 이 값에 거의 반비례한다.
 # 늘리면 GPU를 덜 쓰는 대신 확정이 늦어진다. 발화 끝 판정(CHUNK_GAP + TICK_SEC)도 그만큼 늦어진다.
@@ -302,6 +304,14 @@ class StreamSession:
         self.light = False
         # 저전력 모드: 오디오만 저장하고 받아쓰기·화자 판별은 전혀 하지 않는다 (멈춘 뒤 정밀 처리만)
         self.record_only = record_only
+        # 받아쓰기 프로그램(워커)은 쓸 때만 켜진다. 준비될 때까지는 소리만 저장하고 모아 두었다가 앞에서부터 받아쓴다 (app.wake_worker)
+        self.ready = record_only
+        self.worked = False                 # 한 번이라도 준비됐나
+        self.wake_failed = False
+        self.wake_task: asyncio.Task | None = None
+        self.gone = threading.Event()       # 녹음이 끝나 더 기다리지 않는다
+        self.backlog = False                # Whisper: 모인 소리를 아직 다 받아쓰지 않았다
+        self.warm_task: asyncio.Task | None = None
         self.glossary_off_until = 0.0  # 용어집 힌트가 대화와 맞지 않아 잠시 끈 경우, 다시 써 볼 시각(초)
         self.id = rec_id
         self.pcm_path = pcm_path
@@ -348,7 +358,7 @@ class StreamSession:
         # 녹음 전체의 100ms RMS (최근 5분). 워커가 무음에서 지어낸 조각을 가려낼 때 쓰는 VAD 음량 기준(vad_gain)을 만든다.
         # 조각 하나만 보고 소리를 키우면 무음뿐인 조각에서 잡음이 말소리로 커진다
         self.level: list[float] = []
-        self.activity = "listening"  # 화면 표시용: listening(시작) | transcribing(말이 있어 받아쓰는 중) | silence(조용함)
+        self.activity = "listening" if record_only else "preparing"  # 화면 표시용: preparing(워커를 켜는 중) | offline(못 켰다, 녹음만) | listening(시작) | transcribing(말이 있어 받아쓰는 중) | silence(조용함)
         self.sent_log: list[tuple[float, str, str]] = []  # 확정된 문장 (끝 시각, 정규화 글자, 원래 글자): 반복 거르기용
         self.level_carry = np.zeros(0, dtype=np.float32)
         # 소리가 정확히 0으로 들어온 구간(초). 안드로이드 브라우저는 화면이 꺼지면 마이크를 막고 0을 보낸다.
@@ -408,13 +418,21 @@ class StreamSession:
             data = f.read(int((end - start) * SR) * 2)
         return np.frombuffer(data, dtype="<i2").astype(np.float32) / 32768.0
 
+    def start_listening(self) -> None:
+        """워커가 준비됐다"""
+        self.ready = self.worked = self.backlog = True
+        self.wake_failed, self.last_error, self.activity = False, None, "listening"
+        if self.translator is not None and self.warm_task is None:
+            self.warm_task = asyncio.create_task(self.translator.warmup())
+
     # ---------- 워커 호출 ----------
-    async def _transcribe(self, samples: np.ndarray, lang_from: float = 0.0) -> dict:
+    async def _transcribe(self, samples: np.ndarray, lang_from: float = 0.0, detect: bool = False) -> dict:
+        """detect: 번역 녹음에서 언어를 새로 감지한다 (모인 소리를 조각마다 받아쓸 때)"""
         # 힌트 = 용어집 + 직전에 확정된 말 끝부분. Whisper는 힌트의 뒤쪽 약 220토큰만 쓰므로
         # 용어집이 잘리지 않게 직전 문맥은 짧게 둔다.
         lang = {"language": "ko"}
         recent = self.committed[-20:]
-        if self.langs and self.mode == "rolling":
+        if self.langs and self.mode == "rolling" and not detect:
             lang = {"language": self.lang_cur}  # 언어는 _lang_check가 말소리 구간마다 정해 둔다
             recent = [w for w in recent if w.get("lang", self.lang_cur) == self.lang_cur]
         elif self.langs:
@@ -1030,6 +1048,8 @@ class StreamSession:
                 print(f"[voice-notes] {self.id} 남은 번역을 {wait:.0f}초 안에 끝내지 못했어요")
                 self.tr_task.cancel()
         if self.translator is not None:
+            if self.warm_task is not None and not self.warm_task.done():  # 모델을 올리는 중에 멈췄다: 내리라는 요청이 앞서지 않게 기다린다
+                await asyncio.wait({self.warm_task}, timeout=15)
             await self.translator.aclose()
         for u in self.utts:  # 끝내 번역하지 못한 발화: 초벌이라도 있으면 그것을 (비워 두는 것보다 낫다)
             if u.get("tr") is None:
@@ -1282,6 +1302,8 @@ class StreamSession:
     # ---------- 한 번의 갱신 ----------
     async def tick(self, force: bool = False) -> bool:
         """새 오디오를 반영한다. 화면에 보낼 변화가 있으면 True."""
+        if not self.ready:
+            return False
         changed = await self._tick(force)
         if not force and not self.draft_off and not self.light:
             self._maybe_draft()
@@ -1299,6 +1321,11 @@ class StreamSession:
         if self.mode in ("utterance", "hybrid"):
             async with self.lock:
                 return await self._tick_utterance(force)
+        while self.backlog:
+            async with self.lock:
+                changed = await self._catch_up()
+            if changed and not force:
+                return True
         async with self.lock:
             new = self.total - self.last_tick_total
             # 발화가 끝났는지(쉼이 이어지는지)는 전사 없이도 판단할 수 있다
@@ -1378,20 +1405,7 @@ class StreamSession:
             lang = {"lang": res["language"]} if self.langs else {}
             self.stats["ticks"] += 1
             self.stats["stt_sec"] += res.get("elapsed", 0)
-            words, repeated = [], {n for n in self._repeated(norm=True)}
-            for seg in res["segments"]:
-                # Whisper 기준과 같은 무음 판정: 말소리 없을 확률이 높고 확신도 낮으면 환각으로 본다
-                if seg.get("no_speech_prob", 0) > 0.6 and seg.get("avg_logprob", 0) < -1.0:
-                    continue
-                sn = norm_word(seg["text"])
-                if sn in repeated:  # 최근 REPEAT_WINDOW 안에 이미 REPEAT_MAX번 확정된 문장
-                    self.stats["repeat_drops"] += 1
-                    continue
-                seg_words = [w for w in seg["words"] if norm_word(w["word"])]
-                for i, w in enumerate(seg_words):
-                    words.append({"start": w["start"] + start, "end": w["end"] + start, "word": w["word"], **lang,
-                                  "seg_end": i == len(seg_words) - 1, "seg_norm": sn, "seg_text": seg["text"].strip()})
-            words = self._drop_overlap(words)
+            words = self._words(res, start, lang)
 
             eos = None
             if (self.langs and not force and VAD_SKIP and spans and len(buf) / SR - spans[-1][1] >= EOS_GAP
@@ -1433,6 +1447,54 @@ class StreamSession:
                 self.audio = self.audio[drop:]
                 self.buf_start += drop / SR
             return True
+
+    def _words(self, res: dict, start: float, lang: dict) -> list[dict]:
+        """받아쓴 결과에서 쓸 단어만, 녹음 시작부터의 시각으로"""
+        words, repeated = [], {n for n in self._repeated(norm=True)}
+        for seg in res["segments"]:
+            # Whisper 기준과 같은 무음 판정: 말소리 없을 확률이 높고 확신도 낮으면 환각으로 본다
+            if seg.get("no_speech_prob", 0) > 0.6 and seg.get("avg_logprob", 0) < -1.0:
+                continue
+            sn = norm_word(seg["text"])
+            if sn in repeated:  # 최근 REPEAT_WINDOW 안에 이미 REPEAT_MAX번 확정된 문장
+                self.stats["repeat_drops"] += 1
+                continue
+            seg_words = [w for w in seg["words"] if norm_word(w["word"])]
+            for i, w in enumerate(seg_words):
+                words.append({"start": w["start"] + start, "end": w["end"] + start, "word": w["word"], **lang,
+                              "seg_end": i == len(seg_words) - 1, "seg_norm": sn, "seg_text": seg["text"].strip()})
+        return self._drop_overlap(words)
+
+    async def _catch_up(self) -> bool:
+        """워커가 켜지는 동안 모인 소리를 앞에서부터 한 조각 받아써 확정한다 (Whisper rolling).
+        번역 녹음은 쉼마다 끊어 언어를 새로 감지한다: 평소 방식(_lang_check)은 언어가 바뀌면 그 앞의 소리를 버린다.
+        짧게 남았거나 아직 말이 이어지는 중이면 나머지는 평소 방식에 맡긴다"""
+        have = len(self.audio) / SR
+        if have <= (2.0 if self.langs else CATCH_SEC):
+            self.backlog = False
+            return False
+        start, buf = self.buf_start, self.audio[:int(CATCH_SEC * SR)].copy()
+        size = len(buf) / SR
+        spans = await self._speech_spans(buf)
+        cut = size - 1.0  # 쉼이 없으면 여기서 끊는다
+        if spans:
+            stops = [b for (_, b), (a, _) in zip(spans, spans[1:]) if a - b >= LANG_GAP] + ([spans[-1][1]] if size - spans[-1][1] >= LANG_GAP else [])
+            if stops:
+                cut = min(size, (stops[0] if self.langs else stops[-1]) + LANG_GAP / 2)
+            elif have < CATCH_SEC:
+                self.backlog = False
+                return False
+        if spans is None or spans:
+            res = await self._transcribe(buf[:int(cut * SR)], detect=bool(self.langs))
+            words = self._words(res, start, {"lang": res["language"]} if self.langs else {})
+            await self._commit([{k: w[k] for k in ("start", "end", "word", "lang") if k in w} for w in words])
+            if self.langs and self.open_utt:
+                await self._close_utterance()
+        n = int(cut * SR)
+        self.audio = self.audio[n:]
+        self.buf_start += n / SR
+        self.last_tick_total = min(self.last_tick_total, self.total - int(self.tick_sec * SR))
+        return True
 
     async def finish(self) -> None:
         """남은 오디오를 모두 확정하고 마지막 발화의 화자를 정한다."""
@@ -1511,7 +1573,7 @@ class StreamSession:
             except httpx.HTTPError as e:
                 await self._apple_fallback(f"Apple 받아쓰기를 시작하지 못했어요: {e}")
                 return False
-            self.apple_open, self.apple_out_at = True, self.now
+            self.apple_open, self.apple_out_at, self.backlog = True, self.now, False
         if force:
             # 녹음 끝: 남은 소리를 넘기고 세션을 닫아 남은 글을 모두 확정한다
             body, self.apple_pending = bytes(self.apple_pending), bytearray()
