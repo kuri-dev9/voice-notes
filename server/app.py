@@ -328,7 +328,7 @@ _meta_lock = threading.RLock()
 # 사용자가 화면에서 바꾸는 값과 요약이 만든 값. 뒤에서 도는 처리는 시작할 때 읽어 둔 entry를 끝에 통째로 쓰는데,
 # 그 사이 바꾼 이름·목록·휴지통이 옛 값으로 돌아가지 않게 저장할 때 늘 지금 저장된 값을 유지한다
 # (이 값들은 patch_meta로만 바꾼다)
-STICKY_FIELDS = ("title", "note", "summary_sig", "list_id", "deleted_at", "brief", "summary_title", "published")
+STICKY_FIELDS = ("title", "note", "summary_sig", "list_id", "deleted_at", "brief", "summary_title", "published", "audio_deleted")
 # 상태 흐름: recording → (converting) → recorded(녹음만 저장됨) → queued → transcribing → done(글 있음, 요약은 없을 수 있음)
 # → summarizing → done. recorded와 done에서는 사용자가 버튼을 눌러야 다음으로 간다
 # 처리 중이라 지울 수 없는 상태
@@ -1451,6 +1451,29 @@ def get_audio(rec_id: str, request: Request, start: float = 0, end: float = 0):
         **({"Content-Range": f"bytes {a}-{b}/{len(head) + data}"} if part else {})})
 
 
+@app.delete("/api/recordings/{rec_id}/audio")
+def delete_audio(rec_id: str, request: Request, dry: bool = False):
+    """소리만 지운다: 녹음과 올린 원본(파생 파일 포함). 글·요약·이름은 남고, 되살릴 수 없다. dry: 지우지 않고 줄어들 크기만 센다"""
+    _only_this_mac(request, "음성 삭제는 이 노트북에서 localhost 주소로 열었을 때만 할 수 있어요")
+    if not re.fullmatch(r"[0-9A-Za-z_]+", rec_id):
+        raise HTTPException(404, "not found")
+    with _edit_lock, _meta_lock:
+        entry = _must_meta(rec_id)
+        if _busy(entry) or entry.get("lang_check"):
+            raise HTTPException(409, "녹음하거나 처리하는 중이라 지울 수 없어요. 끝난 뒤에 지워 주세요.")
+        if entry.get("status") != "done" or not (TRANSCRIPTS_DIR / f"{rec_id}.json").exists():
+            raise HTTPException(409, "아직 텍스트로 만들지 않은 녹음이에요. 텍스트를 만든 뒤에 지울 수 있어요.")
+        files = [p for d in (RECORDINGS_DIR, ORIGINALS_DIR) for p in d.glob(f"{rec_id}.*")]
+        if not files:
+            raise HTTPException(404, "지울 음성 파일이 없어요")
+        size = sum(p.stat().st_size for p in files)
+        if not dry:
+            for p in files:
+                p.unlink(missing_ok=True)
+            patch_meta(rec_id, audio_deleted=utc_now("seconds"), lang_hint=None)
+    return {"id": rec_id, "bytes": size, "files": len(files)}
+
+
 @app.post("/api/recordings/{rec_id}/termfix")
 def fix_term(rec_id: str, line: int = Form(...), src: str = Form(...), dst: str = Form(...), action: str = Form(...)):
     """대화 줄의 용어 바꾸기를 화면에서 고친다. revert: 바꾼 용어를 원래 표기로 되돌리고 앞으로 바꾸지 않음으로 기억,
@@ -1752,7 +1775,7 @@ def publish_summary(rec_id: str, body: PublishPick, request: Request):
             raise HTTPException(409, "지금 보내는 중이에요")
         payload, rev = _publish_view(rec_id, body.kind, body.tz)
         if rev != body.rev:
-            raise HTTPException(409, "미리 본 뒤에 글이 바뀌었거나 이미 보냈어요. [게시]를 다시 눌러 확인해 주세요")
+            raise HTTPException(409, "미리 본 뒤에 글이 바뀌었거나 이미 보냈어요. [공유]를 다시 열어 확인해 주세요")
         _publishing.add(rec_id)
         was = (_must_meta(rec_id).get("published") or {}).get(body.kind)
 
