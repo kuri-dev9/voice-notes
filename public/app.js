@@ -265,9 +265,9 @@ function drawNoteCard(data, changed) {
   }
 }
 
-// 이름 글자색으로도 쓰므로 흰 바탕에서 잘 읽히는 색만
-const SPEAKER_COLORS = ["#005bab", "#18722b", "#a02e6d", "#8a5200", "#5645d4",
-                        "#00707a", "#b03a12", "#3a4a9f", "#566400", "#a3233b"];
+// 이름 앞 동그라미에만 쓴다. 단추의 파랑과 녹음 중 빨강과는 다른 색으로
+const SPEAKER_COLORS = ["#e8710a", "#1e8e5a", "#8e4ec6", "#d6407f", "#0b94a3",
+                        "#b58900", "#5c6bc0", "#8c4a2f", "#6b8e23", "#6e6e73"];
 
 // 알림: 새 녹음·녹음 중 화면에는 글로 남고, 다른 화면에서는 아래에 잠깐 떴다가 사라진다
 const toastEl = document.querySelector(".toast");
@@ -1018,7 +1018,7 @@ async function stopStream() {
 }
 
 function lineHtml(speaker, html) {
-  const color = speaker ? speakerColorByNum(speaker) : "#6b6963";
+  const color = speaker ? speakerColorByNum(speaker) : "#c7c7cc";
   return `<div class="transcript-line plain"><span class="who" style="--c:${color}">${speaker ? `화자 ${speaker}` : "…"}</span><div class="text">${html}</div></div>`;
 }
 
@@ -1204,7 +1204,7 @@ const statusObserver = new MutationObserver(() => { trStatusEl.textContent = sta
 if (statusEls[0]) statusObserver.observe(statusEls[0], { childList: true, characterData: true, subtree: true });
 
 function trLineHtml(speaker, srcHtml, lang, dstHtml, cls) {
-  const color = speaker ? speakerColorByNum(speaker) : "#9ca3af";
+  const color = speaker ? speakerColorByNum(speaker) : "#c7c7cc";
   return `<div class="tr-line${cls ? " " + cls : ""}" style="--c:${color}">
     <div class="tr-src"><b>${speaker ? `화자 ${speaker}` : "…"}</b>${lang ? `<span class="tr-lang">${LANG_TAG[lang] || lang}</span>` : ""}${srcHtml}</div>
     ${dstHtml}</div>`;
@@ -1451,7 +1451,7 @@ function renderLines(data) {
   const time = (l, i) => (canListen ? `<button class="line-time" data-i="${i}" title="여기부터 듣기">${fmtClock(l.start)}</button>` : `<span class="line-time">${fmtClock(l.start)}</span>`);
   return chipsHtml(data) + carryNotes(data) + `<div class="termcheck"></div><div class="sus-list"></div>` +
     data.lines.map((l, i) => `<div class="transcript-line" data-i="${i}">${time(l, i)}
-        <div><button class="who line-who" data-i="${i}" style="--c:${speakerColorByNum(l.speaker)}" title="화자 바꾸기, 줄 나누기·합치기" aria-haspopup="menu">${escapeHtml(spkName(data, l.speaker))} ▾</button>${l.edited ? `<span class="line-tag">직접 정함</span>` : ""}
+        <div><button class="who line-who" data-i="${i}" style="--c:${speakerColorByNum(l.speaker)}" title="화자 바꾸기, 줄 나누기·합치기" aria-haspopup="menu">${escapeHtml(spkName(data, l.speaker))} <i>▾</i></button>${l.edited ? `<span class="line-tag">직접 정함</span>` : ""}
           ${l.orig != null ? `<button class="line-fixed" data-i="${i}" title="처음 글을 보거나 되돌려요">직접 고침</button>` : ""}
           <div class="text" data-i="${i}">${markFixed(escapeHtml(l.text), fixes.get(i) || [], i)}${l.tr ? `<span class="tr-under">${escapeHtml(l.tr)}</span>` : ""}</div></div></div>`).join("");
 }
