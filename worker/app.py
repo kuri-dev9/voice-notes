@@ -960,7 +960,8 @@ def embed(audio: UploadFile = File(...), priority: str = Form("live")):
     if not ready:
         raise HTTPException(503, "모델 로딩 중")
     samples = load_audio(audio.file.read(), Path(audio.filename or "").suffix)
-    vec = gpu.submit(dz.embed_one, samples, priority=priority).result()
+    # 기본 모델(campp)은 CPU에서 돈다. GPU 차례에 세우면 Whisper와 gemma 뒤에서 10초 넘게 기다렸다
+    vec = dz.embed_one(samples) if dz.MODEL == "campp" else gpu.submit(dz.embed_one, samples, priority=priority).result()
     return {"embedding": [round(float(x), 5) for x in vec]}
 
 

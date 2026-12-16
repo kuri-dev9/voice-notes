@@ -2213,7 +2213,7 @@ async def finalize_translate(sess: StreamSession) -> None:
     TRANSLATIONS_DIR.mkdir(parents=True, exist_ok=True)
     stats = sess.translation_summary()
     utts = [{k: u.get(k) for k in ("speaker", "start", "end", "text", "lang", "tr", "tr_lag", "draft", "draft_lag", "fix", "fixed",
-                                    "apple_text", "tr_first_lag", "retr", "early_src")}
+                                    "apple_text")}
             for u in sess.utts]
     (TRANSLATIONS_DIR / f"{sess.id}.json").write_text(json.dumps(
         {"langs": sess.langs, "lines": lines, "utterances": utts, "stats": stats}, ensure_ascii=False, indent=1), encoding="utf-8")

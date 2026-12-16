@@ -1333,10 +1333,15 @@ function renderTranslate() {
   // 번역하면서 받아쓰기를 고친 곳: 원문은 그대로 두고 번역 밑에 작게
   const fixHtml = l => l.fix && l.fix.length ? `<div class="tr-fix">고친 곳: ${l.fix.map(([a, b]) =>
     `<s>${escapeHtml(a)}</s> → ${escapeHtml(b)}`).join(", ")}</div>` : "";
-  let html = rec.lines.map(l => trLineHtml(l.speaker, escapeHtml(l.text), l.lang,
-    l.tr ? `<div class="tr-dst">${escapeHtml(l.tr)}</div>${fixHtml(l)}${l.tr_pending && l.tr_draft ? draftHtml(l.tr_draft) : ""}`
-      : l.tr_draft ? draftHtml(l.tr_draft)
-      : `<div class="tr-dst pending">${l.tr_pending ? "번역 중…" : "(번역 없음)"}</div>`)).join("");
+  // 말한 순서대로: 확정 번역이 온 곳은 확정을, 아직인 곳은 그 자리에 초벌을 (초벌도 없으면 …)
+  const partsHtml = parts => parts.map(([t, wait], i) => !wait ? escapeHtml(t)
+    : `<span class="draft${i && parts[i - 1][1] ? " cont" : ""}">${escapeHtml(t || "…")}</span>`).join(" ");
+  let html = rec.lines.map(l => {
+    const parts = l.tr_parts || (l.tr ? [[l.tr, false]] : []);
+    return trLineHtml(l.speaker, escapeHtml(l.text), l.lang, parts.some(p => p[0])
+      ? `<div class="tr-dst">${partsHtml(parts)}</div>${fixHtml(l)}`
+      : `<div class="tr-dst pending">${l.tr_pending ? "번역 중…" : "(번역 없음)"}</div>`);
+  }).join("");
   const openText = rec.open.text ? escapeHtml(rec.open.text) : "";
   const tent = rec.tentative ? `<span class="tentative">${openText ? " " : ""}${escapeHtml(rec.tentative)}</span>` : "";
   if (openText || tent) {

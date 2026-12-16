@@ -8,6 +8,7 @@ pyannote(약관 동의 + HF 토큰 필요) 없이 동작한다. 단어 단위로
 Whisper 구간 하나 안에서 화자가 바뀌어도 나눠서 표시할 수 있다.
 """
 import os
+import threading
 import urllib.request
 from pathlib import Path
 
@@ -31,6 +32,7 @@ THRESHOLD = float(os.environ.get("WORKER_SPK_THRESHOLD", "0.54" if MODEL == "cam
 
 _encoder = None
 _campp = None
+_campp_lock = threading.Lock()
 
 
 def device() -> str:
@@ -84,7 +86,8 @@ def _campp_embed(clip: np.ndarray) -> np.ndarray:
     st = _campp.create_stream()
     st.accept_waveform(SR, np.ascontiguousarray(clip, dtype=np.float32))
     st.input_finished()
-    return np.asarray(_campp.compute(st), dtype=np.float32)
+    with _campp_lock:  # 실시간 화자 판별(GPU 줄 밖)과 정밀 처리가 같이 부를 수 있다
+        return np.asarray(_campp.compute(st), dtype=np.float32)
 
 
 @torch.inference_mode()
