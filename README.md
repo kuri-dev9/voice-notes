@@ -34,7 +34,7 @@ PC와 폰 브라우저 양쪽에서 쓸 수 있도록 반응형으로 만들어�
   실제 인원(예: 3명)을 고르면 비슷한 목소리끼리 합쳐 바로 다시 그립니다. 다시 받아쓰지 않아서 1초 안에 바뀌고,
   "자동"으로 언제든 되돌릴 수 있습니다. 녹음 전에 화자 수를 고르는 방식도 그대로 쓸 수 있습니다.
 - **용어집** (왼쪽 아래 "용어집"): 영어 약어·업무 용어(VoLTE, eNB 등)를 받아쓰기 힌트로 줍니다. 화면에서 직접 추가·삭제하고,
-  "요약 만들기"를 누를 때 이 Mac의 Ollama(요약과 같은 `gemma4:12b`)가 전사본에서 용어를 골라 갱신합니다(`SUMMARY_BACKEND=off`면 끔).
+  "요약 만들기"를 누를 때 이 Mac의 Ollama(설정에서 요약에 고른 Ollama 모델, 처음에는 `gemma4:12b`)가 전사본에서 용어를 골라 갱신합니다(`SUMMARY_BACKEND=off`면 끔).
   모델이 고른 용어는 로마자가 들어 있고 전사본에 실제로 나온 것만, 잘못 받아쓴 표기는 전사본에 있고 용어의 자동 한글 발음과 소리가 닮은 것만
   받습니다(맞는 한국어 "지연"이 latency의 표기로 들어가 바뀌는 일을 막으려고). 한 녹음에 새 용어는 10개까지입니다.
   힌트가 대화 주제와 맞지 않아 엉뚱한 말이 나오는 조각은 힌트 없이 다시 받아씁니다.
@@ -137,7 +137,19 @@ PC와 폰 브라우저 양쪽에서 쓸 수 있도록 반응형으로 만들어�
   - 같이 만든 짧은 글은 meta `brief`로 두어 지난 기록의 툴팁(폰은 목록 아래 한 줄)으로 보여 줍니다
     (예전 녹음은 `docker compose exec voice-notes python -m server.backfill_brief`로 채움).
   - 같은 GPU를 써서 실시간 녹음 중이면 끝날 때까지 미룹니다. Ollama가 꺼져 있으면 이유를 보여 주고 받아쓴 글은 그대로 남습니다.
-    `SUMMARY_BACKEND=auto`로 두고 `ANTHROPIC_API_KEY`를 넣으면 Claude로 요약합니다.
+    `SUMMARY_BACKEND=auto`로 두고 `ANTHROPIC_API_KEY`를 넣으면 Claude API로 요약합니다.
+  - 무엇으로 만드는지는 버튼 옆에 보입니다. 시작할 때 고른 모델로 끝까지 하고, 설정이 그 사이 바뀌었으면 보내지 않고 다시 묻습니다.
+- **설정** (왼쪽 아래): 화면(글자 크기) · AI 연결 · 모델. 고른 값은 `data/settings.json`에 저장하고 `.env`보다 먼저 씁니다. 다시 시작하지 않아도
+  다음 작업부터 적용되고, [처음 설정으로]는 이 파일을 지웁니다. 글자 크기 말고는 이 노트북의 localhost에서만 보고 바꿀 수 있습니다(`server/settings.py`, `server/settings_api.py`, `public/settings.js`).
+  - **Claude·Codex**: 이 Mac에 깔린 `claude`·`codex` 명령을 워커가 실행합니다(`worker/cli_llm.py`). 각 프로그램에 이미 된 로그인을 쓰고, 키·로그인 정보·설정 파일은
+    읽지 않습니다. 로그인은 터미널에서 `claude auth login` / `codex login`. 연결할 때 "회의 글, 제목, 메모, 용어가 전송된다"고 한 번 묻고, '모델'에서 요약에 골라야 씁니다.
+    요약에만 쓰고 소리는 보내지 않습니다. 실패하면 다른 곳으로 바꿔 보내지 않고, 이 Mac의 모델로 만들지 묻습니다. [중지]와 시간 제한(한 번 답하는 데 5분)이 있습니다.
+  - 회의 글은 믿을 수 없는 입력으로 다룹니다: 표준 입력으로만 넘기고 빈 임시 폴더에서 돌리며 대화 기록을 남기지 않습니다. `claude`는 `--tools ""`로 도구가 없고
+    `--safe-mode`·`--strict-mcp-config` 등으로 훅·MCP·프로젝트 설정을 끕니다. `codex`는 켜진 기능을 모두 끄고(`codex features list`에서 읽어 `--disable`) 읽기 전용으로 돌립니다.
+    도구 이름 몇 개는 목록에 남지만 불러도 모두 거절됩니다.
+  - **Ollama**: 주소, 깔린 모델과 크기, 새 모델 받기(크기·남은 용량·메모리를 본 뒤 [받기], 진행률과 취소). 주소를 이 Mac 밖으로 바꾸면 회의 글이 그 컴퓨터로 간다고 묻습니다.
+    모델 지우기는 없습니다(터미널에서 `ollama rm`).
+  - **모델**: 하는 일마다 쓰는 모델과 바꾸는 방법. 바꿀 수 있는 것은 요약과 번역 다듬기입니다. 클라우드 번역은 `.env`로만 켭니다.
 - **공유**: 요약이 있으면 회의 화면 위의 [공유]에서 간략/상세를 고르고 미리 봅니다(`public/share.js`). 제목·날짜·요약만 나가고 대화·메모·음성은 넣지 않습니다.
   - 메일로 보내기: 메일 앱을 제목과 내용이 채워진 채로 엽니다(보내는 것은 사용자). 너무 길면 서식 있는 내용을 복사해 두고 붙여 넣으라고 알립니다.
   - 웹페이지용 복사: 제목·목록 모양이 남는 서식과 일반 글을 함께 복사합니다. 웹페이지 파일 저장: 바깥 파일을 부르지 않는 한 장짜리 `.html`.
@@ -147,7 +159,7 @@ PC와 폰 브라우저 양쪽에서 쓸 수 있도록 반응형으로 만들어�
   - 받는 곳은 2xx로 답해야 합니다. 넘기기(3xx)는 따라가지 않고, 실패해도 저절로 다시 보내지 않습니다. 15초 안에 답이 없으면
     "보내졌는지 확인해 주세요"라고 알립니다. 보낸 시각과 받는 곳은 meta `published`에 남고, 그 뒤 글이 바뀌면 "게시한 뒤 바뀜"이 보입니다.
   - 이 노트북에서 localhost로 연 화면에서만 됩니다(소리 듣기와 같은 기준).
-- **화면**: 왼쪽에 [새 녹음]과 회의 목록, 아래에 실시간 번역·용어집·설정(글자 크기 13~18px, 기본 15px), 맨 아래 휴지통은 누르면 위로 펼쳐집니다. 회의 화면은 위에 제목(눌러서 고치기)·메모(접어 둠)·복사·공유·⋯,
+- **화면**: 왼쪽에 [새 녹음]과 회의 목록([달력]으로 바꾸면 녹음한 날에 점이나 개수, 날짜를 누르면 그날의 시간과 제목. 한국 시간, `public/calendar.js`), 아래에 실시간 번역·용어집·설정, 맨 아래 휴지통은 누르면 위로 펼쳐집니다. 회의 화면은 위에 제목(눌러서 고치기)·메모(접어 둠)·복사·공유·⋯,
   그 아래 "지금 할 일" 하나, 왼쪽 요약과 오른쪽 대화, 맨 아래 재생 막대(이 노트북의 localhost에서만). 자주 안 쓰는 것은 ⋯ 메뉴에 있습니다.
   요약은 [대화만]·[나란히]·[요약만]으로 접거나 펼쳐 대화를 덮을 수 있고, 경계를 끌어(키보드는 ←→) 너비를 바꿉니다. 글자 크기·너비는 그 브라우저에 기억합니다.
   좌우를 바꾸려면 `public/app.js`의 `SUMMARY_SIDE`를 `"right"`로 바꿉니다.
@@ -172,6 +184,7 @@ PC와 폰 브라우저 양쪽에서 쓸 수 있도록 반응형으로 만들어�
    ▼
 [macOS 직접 실행] 추론 워커 (worker/)    ── 상태 없음: 오디오를 받아 결과만 돌려줌
    ├─ mlx-whisper large-v3-turbo  ── 전사 (Apple GPU / Metal)
+   ├─ claude / codex 명령          ── 설정에서 고른 요약만 (글만, 인터넷)
    ├─ CAM++(sherpa-onnx) + 군집화 ── 화자 분리 (CPU), 목소리 묶음 다시 묶기(/regroup, CPU)
    └─ Zipformer (sherpa-onnx)      ── hybrid 방식의 임시 글자 (CPU, 세션별 상태가 있는 유일한 부분)
    │
@@ -242,7 +255,7 @@ cp .env.example .env
 | `TRANSLATE_BACKEND` | 실시간 번역 방식: `ollama`(이 Mac의 gemma4) / `claude` / `openai` / `off`. `claude`·`openai`는 키가 있을 때만 쓰고(받아쓴 글·직전 몇 줄·용어만 보냄, 소리는 안 보냄) 흘려 받아 바로 보여 줌. 실패하거나 첫 글자가 1.5초 안에 안 오면 gemma로 | `ollama` |
 | `TRANSLATE_CLAUDE_MODEL` / `TRANSLATE_OPENAI_MODEL` | 클라우드 번역 모델 (키는 `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`) | `claude-haiku-5-5` / `gpt-5-mini` |
 | `STREAM_FAST_DRAFT_SEC` | 한·일(+영어) 번역에서 말하는 중 초벌 번역을 새로 하는 최소 간격(초) | `0.7` |
-| `SUMMARY_BACKEND` | 요약 방식: `ollama` / `auto`(키 있으면 Claude, 없으면 Ollama) / `anthropic` / `off` | `ollama` |
+| `SUMMARY_BACKEND` | 요약 방식 (설정 화면에서 고르면 그것이 먼저. `OLLAMA_URL`·`OLLAMA_MODEL`도 같음): `ollama` / `auto`(키 있으면 Claude, 없으면 Ollama) / `anthropic` / `off` | `ollama` |
 | `OLLAMA_URL` | 요약에 쓸 Ollama 주소 (컨테이너에서 본 주소) | `http://host.docker.internal:11434` |
 | `OLLAMA_MODEL` | 요약 모델 | `gemma4:12b` |
 | `OLLAMA_KEEP_ALIVE` | 요약 뒤 모델을 메모리에 남겨 두는 시간 | `2m` |
@@ -384,7 +397,12 @@ voice-notes/
 | `GET /api/recordings/{id}/export?fmt=md\|txt` | 내보내기 (md: 제목·간략·상세 요약·대화 / txt: 대화만) |
 | `POST /api/recordings/{id}/transcribe` | 텍스트로 만들기 (`recorded`일 때만). 선택: `langs`, `num_speakers` |
 | `PUT /api/recordings/{id}/note` | 제목과 내용 (json: `title`, `note`. 보낸 것만 바꿈, 처리 중에도 됨) |
-| `POST /api/recordings/{id}/summary?what=both\|detail\|brief` | 요약 만들기·다시 만들기 (상세와 간략 / 상세만 / 지금 상세에서 간략만) |
+| `POST /api/recordings/{id}/summary?what=both\|detail\|brief` | 요약 만들기·다시 만들기 (상세와 간략 / 상세만 / 지금 상세에서 간략만). `local=true`면 이번만 Ollama로 |
+| `POST /api/recordings/{id}/summary/stop` | 만드는 중인 요약 멈추기 |
+| `GET·PUT /api/settings`, `POST /api/settings/reset` | 설정 보기·바꾸기·처음으로 (아래까지 모두 localhost에서만, `GET /api/settings`만 다른 기기에 요약 모델 이름을 알려 줌) |
+| `GET /api/settings/ai`, `POST·DELETE /api/settings/ai/{claude\|codex}`, `POST …/check` | 설치·로그인 여부 / 연결·끊기 / "안녕"으로 확인 |
+| `GET /api/settings/ollama`, `GET …/size?name=`, `GET·POST·DELETE …/pull` | 깔린 모델 / 받을 크기와 남은 용량 / 받기 상태·받기·취소 |
+| `GET /api/settings/models` | 하는 일별로 지금 쓰는 모델 |
 | `POST /api/recordings` | 녹음 업로드 → 저장만. 선택: `num_speakers`, `stt_langs`, `title`, `note` |
 | `POST /api/recordings/partial` | 실시간 미리보기용 끝부분 전사 (`tail_seconds`) |
 | `POST /api/recordings/{id}/retry` | 실패한 녹음 재처리 |
