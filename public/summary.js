@@ -17,7 +17,67 @@ const noBold = t => (t || "").replace(/\*\*(.+?)\*\*/g, "$1");
 function prepSummary(data) {
   const s = data.summaries || {};
   if (sumTab.id !== data.id) sumTab = { id: data.id, kind: s.brief || !s.detail ? "brief" : "detail" };
+  if (pub && (pub.id !== data.id || (!pub.busy && pub.seen !== pubSeen(data)))) pub = null;  // 미리 본 글이 옛것이 됐다
   if (sumEdit && (sumEdit.id !== data.id || data.status !== "done" || !s[sumEdit.kind] || s[sumEdit.kind].rev !== sumEdit.rev)) sumEdit = null;
+}
+
+// ---------- 게시 ----------
+// 나갈 글을 서버에서 받아 그대로 보여 주고, [보내기]를 누를 때만 서버가 .env에 정해 둔 곳으로 한 번 보낸다
+let pub = null;  // {id, seen(열었을 때의 요약), to, kinds, kind, busy, error}
+const pubSeen = data => JSON.stringify([data.title, data.speaker_names, Object.values(data.summaries || {}).map(s => [s.rev, s.published])]);
+const fmtWhen = at => new Date(at).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+
+function publishHtml() {
+  if (!pub) return "";
+  if (!pub.to) return `<div class="sum-behind pub-panel"><b>보낼 곳이 아직 없어요.</b> <span class="step-sub">정해지면 서버의 .env 파일에 PUBLISH_URL을 넣어 주세요. 그 전에는 아무것도 보내지 않아요.</span>
+    <div class="step-row"><button class="btn btn-ghost pub-close">닫기</button></div></div>`;
+  const { payload } = pub.kinds[pub.kind], done = viewedData.summaries[pub.kind].published;
+  return `<div class="sum-behind pub-panel"><b>받는 곳: ${escapeHtml(pub.to)}</b>
+    <div class="sum-fields">${Object.keys(pub.kinds).map(k => `<label><input type="radio" name="pub-kind" value="${k}"${k === pub.kind ? " checked" : ""}${pub.busy ? " disabled" : ""}>${SUM_NAMES[k]}</label>`).join("")}</div>
+    <div class="step-sub">이 글이 나가요. 음성과 대화 내용은 보내지 않아요.</div>
+    <pre class="pub-text">${escapeHtml(payload.text)}</pre>
+    <details><summary>함께 나가는 값 전체 보기</summary><pre class="pub-text">${escapeHtml(JSON.stringify(payload, null, 2))}</pre></details>
+    ${pub.error ? `<p class="error-text">${escapeHtml(pub.error)}</p>` : ""}
+    ${done && !pub.error ? `<div class="step-sub">${fmtWhen(done.at)}에 ${escapeHtml(done.to)}(으)로 ${done.unknown ? "보냈지만 받았는지 확인하지 못했어요. 먼저 받는 곳을 확인해 주세요." : "이미 보냈어요."}</div>` : ""}
+    <div class="step-row"><button class="btn btn-primary pub-send"${pub.busy ? " disabled" : ""}>${pub.busy ? "보내는 중..." : done ? "다시 보내기" : "보내기"}</button><button class="btn btn-ghost pub-close"${pub.busy ? " disabled" : ""}>닫기</button></div></div>`;
+}
+
+async function openPublish(data, error) {
+  if (!dropSumEdit()) return;
+  const kind = pub && pub.id === data.id ? pub.kind : sumTab.kind;
+  await sentNotes();
+  try {
+    const d = await safeFetchJson(`/api/recordings/${data.id}/publish?tz=${new Date().getTimezoneOffset()}`, undefined, 0);
+    if (viewedId !== data.id) return;
+    pub = { id: data.id, seen: pubSeen(viewedData), to: d.to, kinds: d.kinds, kind, error };
+    renderResult(viewedData);
+  } catch (e) { setStatus("게시할 수 없어요: " + e.message); }
+}
+
+async function sendPublish(data) {
+  const p = pub;
+  if (!p || p.busy) return;
+  p.busy = true;
+  p.error = "";
+  renderResult(data);
+  let error = "";
+  try {
+    const res = await safeFetchJson(`/api/recordings/${data.id}/publish`, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: p.kind, rev: p.kinds[p.kind].rev, tz: new Date().getTimezoneOffset() }) }, 0);
+    error = res.publish_error ? res.publish_error.message : "";
+    p.busy = false;
+    if (viewedId !== data.id) return;
+    if (!error) pub = null;
+    renderResult(res);
+    if (!error) { setStatus(`${SUM_NAMES[p.kind]}을 ${p.to}(으)로 보냈어요.`); return; }
+    setStatus(error);
+    await openPublish(res, error);  // 보낸 기록이 바뀌었으니 미리 보기도 새로 받는다
+  } catch (e) {
+    error = e instanceof TypeError || e.message === "일시적 연결 문제" ? "앱 서버의 답을 받지 못했어요. 보내졌는지 확인해 주세요." : e.message;
+    p.busy = false;
+    p.error = error;
+    if (viewedId === data.id) { if (pub === p) renderResult(viewedData); setStatus(error); }
+  }
 }
 
 // ---------- 그리기 ----------
@@ -25,7 +85,7 @@ function summaryHtml(data, locked) {
   const both = data.summaries, kind = sumTab.kind, s = both[kind];
   const tabs = `<div class="sum-top"><div class="sum-tabs" role="tablist">${Object.entries(SUM_NAMES).map(([k, n]) =>
     `<button class="sum-tab${k === kind ? " active" : ""}" role="tab" aria-selected="${k === kind}" data-kind="${k}">${n}</button>`).join("")}</div>
-    ${s ? `<button class="btn btn-ghost sum-copy" title="캘린더나 메신저처럼 서식이 없는 칸에 붙여 넣기 좋은 글자로 복사해요">요약 복사</button>` : ""}</div>`;
+    ${s ? `<button class="btn btn-ghost sum-copy" title="캘린더나 메신저처럼 서식이 없는 칸에 붙여 넣기 좋은 글자로 복사해요">요약 복사</button>${locked ? "" : `<button class="btn btn-ghost sum-pub">게시</button>`}` : ""}</div>${s && !locked ? publishHtml() : ""}`;
   if (!s) {
     const ask = kind === "detail" ? "아직 상세 요약이 없어요. 만들어도 지금 간략 요약은 바뀌지 않아요." : "아직 간략 요약이 없어요. 상세 요약에서 뽑아요.";
     return tabs + `<div class="empty-hint">${ask}</div>${locked ? "" : `<div class="step-row"><button class="btn btn-primary sum-make" data-what="${kind}">${SUM_NAMES[kind]} 만들기</button></div>`}`;
@@ -37,10 +97,11 @@ function summaryHtml(data, locked) {
     if (s.kept) acts.push(`<button class="sum-act" data-act="kept" title="지금 요약과 맞바꿔요. 다시 누르면 돌아와요">${s.kept.edited ? "고쳤던 요약으로 바꾸기" : "다른 요약으로 바꾸기"}</button>`);
   }
   const src = `<div class="summary-src">${[escapeHtml(info.label || ""), info.sec && `${Math.round(info.sec)}초`, s.edited && "직접 고침", ...acts].filter(Boolean).join(" · ")}</div>`;
+  const p = s.published, sent = p ? `<div class="summary-src${p.unknown || p.changed ? " sum-warn" : ""}">${p.unknown ? "보내졌는지 확인이 필요해요" : "게시함"} · ${fmtWhen(p.at)} · ${escapeHtml(p.to)}${p.changed ? " · <b>게시한 뒤 바뀜</b>" : ""}</div>` : "";
   const behind = kind === "brief" && s.behind && !locked ? `<div class="sum-behind"><b>상세 요약이 바뀌었어요. 간략 요약도 다시 만들까요?</b>
     ${s.edited ? `<span class="step-sub">직접 고친 간략 요약은 새 요약으로 바뀌어요. 하나 보관하니 되돌릴 수 있어요.</span>` : ""}
     <div class="step-row"><button class="btn btn-primary sum-make" data-what="brief">간략 다시 만들기</button><button class="btn btn-ghost sum-asis">그대로 두기</button></div></div>` : "";
-  return tabs + src + behind + docHtml(data, s.doc, locked);
+  return tabs + src + sent + behind + docHtml(data, s.doc, locked);
 }
 
 function docHtml(data, doc, locked) {
@@ -160,6 +221,7 @@ async function sumAction(data, kind, action, done) {
 }
 
 summaryEl.addEventListener("input", e => {
+  if (e.target.name === "pub-kind" && pub) { pub.kind = e.target.value; pub.error = ""; renderResult(viewedData); return; }
   if (!sumEdit) return;
   const c = e.target.classList, v = sumEdit.vals;
   if (c.contains("se-text")) { v.text = e.target.value; autoGrow(e.target); }
@@ -184,6 +246,9 @@ summaryEl.addEventListener("keydown", e => {
 summaryEl.addEventListener("click", e => {
   const data = viewedData, b = e.target.closest("button"), has = c => b && b.classList.contains(c);
   if (!data || !data.summaries) return;
+  if (has("sum-pub")) { if (pub && !pub.busy) { pub = null; renderResult(data); } else if (!pub) openPublish(data); return; }
+  if (has("pub-close")) { pub = null; renderResult(data); return; }
+  if (has("pub-send")) { sendPublish(data); return; }
   if (has("sum-tab")) {
     if (b.dataset.kind === sumTab.kind || !dropSumEdit()) return;
     sumTab.kind = b.dataset.kind;

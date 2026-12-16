@@ -43,6 +43,10 @@ services:
       - NOTES_STT_ENGINE=${NOTES_STT_ENGINE:-auto}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - ANTHROPIC_MODEL=${ANTHROPIC_MODEL:-claude-sonnet-5}
+      # 요약 게시 (server/publish.py). 주소를 비우면 아무 데도 보내지 않는다
+      - PUBLISH_URL=${PUBLISH_URL:-}
+      - PUBLISH_TOKEN=${PUBLISH_TOKEN:-}
+      - PUBLISH_NAME=${PUBLISH_NAME:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     restart: unless-stopped

@@ -135,6 +135,12 @@ PC와 폰 브라우저 양쪽에서 쓸 수 있도록 반응형으로 만들어�
     (예전 녹음은 `docker compose exec voice-notes python -m server.backfill_brief`로 채움).
   - 같은 GPU를 써서 실시간 녹음 중이면 끝날 때까지 미룹니다. Ollama가 꺼져 있으면 이유를 보여 주고 받아쓴 글은 그대로 남습니다.
     `SUMMARY_BACKEND=auto`로 두고 `ANTHROPIC_API_KEY`를 넣으면 Claude로 요약합니다.
+- **게시**: 요약 화면의 [게시]를 누르면 간략/상세를 고르고 실제로 나갈 글을 미리 본 뒤 [보내기]로 한 번 보냅니다(`server/publish.py`).
+  `.env`의 `PUBLISH_URL`로 JSON을 POST합니다: `title`, `date`(ISO), `kind`(`brief`/`detail`), `kind_name`, `text`(서식 없는 글), `markdown`,
+  `decisions`(글 목록), `todos`(`text`·`who`·`due`), `recording_id`. 음성과 대화 전문은 보내지 않습니다.
+  - 받는 곳은 2xx로 답해야 합니다. 넘기기(3xx)는 따라가지 않고, 실패해도 저절로 다시 보내지 않습니다. 15초 안에 답이 없으면
+    "보내졌는지 확인해 주세요"라고 알립니다. 보낸 시각과 받는 곳은 meta `published`에 남고, 그 뒤 글이 바뀌면 "게시한 뒤 바뀜"이 보입니다.
+  - 이 노트북에서 localhost로 연 화면에서만 됩니다(소리 듣기와 같은 기준).
 - **반응형 UI**: 좁은 화면(폰)은 카드형 레이아웃, 넓은 화면(PC)은 사이드바 + 2단 레이아웃.
 - **재시도**: 처리 중 실패하거나(컨테이너 재시작 등) 끊긴 작업은 자동으로 몇 번 재시도하고,
   그래도 실패하면 "다시 시도" 버튼으로 수동 재처리할 수 있습니다.
@@ -232,6 +238,9 @@ cp .env.example .env
 | `OLLAMA_KEEP_ALIVE` | 요약 뒤 모델을 메모리에 남겨 두는 시간 | `2m` |
 | `ANTHROPIC_API_KEY` | `SUMMARY_BACKEND=auto/anthropic`일 때 쓸 Anthropic API 키 | (없음) |
 | `ANTHROPIC_MODEL` | 요약에 쓸 모델명 | `claude-sonnet-5` |
+| `PUBLISH_URL` | 요약 게시: JSON을 받을 주소. 비우면 보내지 않음. 이 노트북의 프로그램이면 `http://host.docker.internal:포트` | (없음) |
+| `PUBLISH_TOKEN` | 있으면 `Authorization: Bearer`로 보냄 | (없음) |
+| `PUBLISH_NAME` | 화면에 보일 받는 곳 이름 | 주소의 호스트 이름 |
 | `WORKER_PORT` | 추론 워커 포트 (127.0.0.1 전용) | `8096` |
 | `WORKER_WHISPER_MODEL` | 전사 모델 (mlx-community 변환본) | `mlx-community/whisper-large-v3-turbo` |
 | `WORKER_SPK_MODEL` | 화자 임베딩 모델 `campp`(CAM++, 첫 실행 때 `data/worker/models/spk/`에 받음) / `ecapa` | `campp` |
@@ -319,6 +328,7 @@ voice-notes/
 │   ├── speakers.py            # 화자 정리 (대표 발언, 줄 나누기·합치기, 직접 정한 화자 이어 붙이기)
 │   ├── summary.py             # 상세·간략 요약 만들기 (Ollama)
 │   ├── sumdoc.py              # 요약 저장 형식, 복사·내보내기·게시용 글로 바꾸기
+│   ├── publish.py             # 요약 게시 (PUBLISH_URL로 JSON 보내기)
 │   ├── stream.py              # 실시간 세션 (받아쓰기 방식, 확정, 실시간 화자)
 │   ├── glossary.py            # 용어집 (힌트 문자열, AI 갱신)
 │   ├── glossary_fix.py        # 한글로 적힌 영어 용어 고치기 (GLOSSARY_FIX)
@@ -373,6 +383,7 @@ voice-notes/
 | `POST /api/recordings/{id}/suspects/ok` | "괜찮음": 이 표시를 다시 보이지 않게 (form: key) |
 | `PUT·DELETE /api/recordings/{id}/lines/{줄}/text` | 줄 글 직접 고치기 / 처음 글로 되돌리기 |
 | `GET /api/recordings/{id}/summary/{brief\|detail}?fmt=plain\|md` | 요약 하나를 밖에 붙일 글로 (이름까지 입힘) |
+| `GET·POST /api/recordings/{id}/publish` | 게시 미리 보기 / 미리 본 글을 한 번 보내기 (`kind`, `rev`) |
 | `PUT /api/recordings/{id}/summary/{brief\|detail}` | 요약 직접 고치기 (문서를 통째로) |
 | `POST /api/recordings/{id}/summary/{brief\|detail}/{undo\|first\|kept\|asis}` | 바로 전으로 / 처음 만든 요약으로 / 보관한 요약과 맞바꾸기 / 간략 그대로 두기 |
 | `POST /api/recordings/{id}/restore` | 다시 처리하기 전 결과로 되돌리기 |

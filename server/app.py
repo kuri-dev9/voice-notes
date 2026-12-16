@@ -17,7 +17,7 @@ from pydantic import BaseModel
 
 from server import glossary as glossary_ai
 from server.glossary import Glossary
-from server import glossary_fix, speakers, sumdoc, summary, suspect
+from server import glossary_fix, publish, speakers, sumdoc, summary, suspect
 from server import translate as tr
 from server.stream import StreamSession, pcm_to_wav
 
@@ -290,6 +290,10 @@ def view_summaries(rec_id: str, entry: dict, lines: list[dict]) -> dict:
                   "kept": {"edited": bool(slot["kept"].get("edited"))} if slot.get("kept") else None,
                   "stale": bool(doc.get("sig") and entry.get("status") == "done" and doc["sig"] != sig),
                   "plain": sumdoc.to_plain({**named(doc, names), "title": ""})}
+        sent = (entry.get("published") or {}).get(k)
+        if sent:
+            out[k]["published"] = {x: sent.get(x) for x in ("at", "to", "unknown")} | {
+                "changed": sent["sha"] != publish_sha(publish_payload(entry, k, doc))}
     if "brief" in out and detail:
         # 상세를 고쳐서 간략과 달라졌나. 예전 요약(from 없음)은 상세를 직접 고쳤을 때만 묻는다
         cur, was = sumdoc.rev(detail["doc"]), slots["brief"]["doc"].get("from")
@@ -324,7 +328,7 @@ _meta_lock = threading.RLock()
 # 사용자가 화면에서 바꾸는 값과 요약이 만든 값. 뒤에서 도는 처리는 시작할 때 읽어 둔 entry를 끝에 통째로 쓰는데,
 # 그 사이 바꾼 이름·목록·휴지통이 옛 값으로 돌아가지 않게 저장할 때 늘 지금 저장된 값을 유지한다
 # (이 값들은 patch_meta로만 바꾼다)
-STICKY_FIELDS = ("title", "note", "summary_sig", "list_id", "deleted_at", "brief", "summary_title")
+STICKY_FIELDS = ("title", "note", "summary_sig", "list_id", "deleted_at", "brief", "summary_title", "published")
 # 상태 흐름: recording → (converting) → recorded(녹음만 저장됨) → queued → transcribing → done(글 있음, 요약은 없을 수 있음)
 # → summarizing → done. recorded와 done에서는 사용자가 버튼을 눌러야 다음으로 간다
 # 처리 중이라 지울 수 없는 상태
@@ -460,7 +464,7 @@ def refresh_glossary_from(rec_id: str, background_tasks: BackgroundTasks):
 @app.get("/api/recordings")
 def list_recordings():
     """휴지통에 넣은 것(deleted_at)까지 모두 준다. 화면이 목록·휴지통으로 나눠 보여 준다"""
-    return [{k: v for k, v in i.items() if k not in ("summary_orig", "summary_sig", "summary_spk", "speaker_anchors", "prev")} | ({"prev": True} if i.get("prev") else {}) for i in read_meta()]
+    return [{k: v for k, v in i.items() if k not in ("summary_orig", "summary_sig", "summary_spk", "speaker_anchors", "published", "prev")} | ({"prev": True} if i.get("prev") else {}) for i in read_meta()]
 
 
 # ---------- 녹음 이름·목록·휴지통 ----------
@@ -651,7 +655,7 @@ def get_recording(rec_id: str):
             entry["pins"] = sum(bool(ln.get("edited")) for ln in res.get("lines") or [])
         except ValueError:
             pass
-    for k in ("speaker_anchors", "summary_spk", "summary_sig", "summary_orig"):  # 안에서만 쓰는 값
+    for k in ("speaker_anchors", "summary_spk", "summary_sig", "summary_orig", "published"):  # 안에서만 쓰는 값
         entry.pop(k, None)
     if entry.get("status") == "transcribing":
         # 정밀 처리 진행 막대용 (워커가 받아쓴 초 / 받아쓸 초). 워커가 모르면 없음
@@ -1397,13 +1401,13 @@ def undo_change(rec_id: str):
 AUDIO_MAX_SEC = 900
 
 
-def _only_this_mac(request: Request) -> None:
-    """회의 소리는 이 Mac의 브라우저에서만. 이 앱에는 로그인이 없어서, 임시 주소(터널)나 같은 공유기의 다른 기기에는 들려주지 않는다.
+def _only_this_mac(request: Request, what: str = "소리는 이 노트북에서 localhost 주소로 열었을 때만 들을 수 있어요") -> None:
+    """회의 소리와 게시는 이 Mac의 브라우저에서만. 이 앱에는 로그인이 없어서, 임시 주소(터널)나 같은 공유기의 다른 기기에는 열지 않는다.
     컨테이너 안에서는 모든 요청의 IP가 같으므로 주소(Host)와 터널이 붙이는 헤더로 가린다"""
     host = re.sub(r":\d+$", "", request.headers.get("host", "")).lower()
     relayed = any(k.startswith(("cf-", "x-forwarded", "x-real-ip", "forwarded")) for k in request.headers.keys())
     if host not in ("localhost", "127.0.0.1", "[::1]") or relayed or request.headers.get("sec-fetch-site") in ("cross-site", "same-site"):
-        raise HTTPException(403, "소리는 이 노트북에서 localhost 주소로 열었을 때만 들을 수 있어요")
+        raise HTTPException(403, what)
 
 
 @app.get("/api/recordings/{rec_id}/audio")
@@ -1685,6 +1689,91 @@ def get_summary_text(rec_id: str, kind: str, fmt: str = "plain"):
     if not text:
         raise HTTPException(404, "아직 만들지 않은 요약이에요")
     return {"kind": kind, "name": sumdoc.NAMES[kind], "fmt": fmt, "text": text}
+
+
+# ---------- 게시: 요약 하나를 .env에 정해 둔 곳으로 보낸다 (보내는 방법은 server/publish.py) ----------
+PUBLISH_LOCAL = "게시는 이 노트북에서 localhost 주소로 열었을 때만 할 수 있어요"
+_publishing: set[str] = set()  # 보내는 중인 녹음
+
+
+class PublishPick(BaseModel):
+    kind: str
+    rev: str       # 미리 본 글의 지문. 그 사이 글이 바뀌었거나 이미 보냈으면 보내지 않는다
+    tz: int = -540
+
+
+def publish_payload(entry: dict, kind: str, doc: dict, tz: int = -540) -> dict:
+    """보낼 JSON. 음성과 대화 전문은 넣지 않는다. doc의 화자 번호는 지금 번호"""
+    doc = named(doc, entry.get("speaker_names") or {})
+    title = entry.get("title") or doc.get("title") or ""
+    plain = lambda t: re.sub(r"\*\*(.+?)\*\*", r"\1", t or "")
+    items = {t: [it for s in doc["sections"] if s["type"] == t for it in s["items"]] for t in ("decisions", "todos")}
+    local = timezone(-timedelta(minutes=max(-840, min(840, tz))))
+    return {"title": title, "date": parse_utc(entry["created_at"]).astimezone(local).isoformat(timespec="minutes"),
+            "kind": kind, "kind_name": sumdoc.NAMES[kind], "text": sumdoc.to_plain(doc, title), "markdown": sumdoc.to_md(doc, title),
+            "decisions": [plain(it["text"]) for it in items["decisions"]],
+            "todos": [{"text": plain(it["text"]), "who": it.get("who") or "", "due": it.get("due") or ""} for it in items["todos"]],
+            "recording_id": entry["id"]}
+
+
+def publish_sha(payload: dict) -> str:
+    """보낸 글의 지문 (보낸 뒤 요약을 고쳤는지 알아본다)"""
+    return hashlib.sha1(json.dumps([payload[k] for k in ("title", "text", "markdown")], ensure_ascii=False).encode()).hexdigest()[:16]
+
+
+def _publish_view(rec_id: str, kind: str, tz: int) -> tuple[dict, str]:
+    """(보낼 JSON, 화면이 본 것과 같은지 견줄 지문)"""
+    entry = _must_meta(rec_id)
+    doc = now_doc(_summary_slot(rec_id, kind)[1]["doc"], _lines_of(rec_id))
+    payload, sent = publish_payload(entry, kind, doc, tz), (entry.get("published") or {}).get(kind)
+    return payload, hashlib.sha1(json.dumps([payload, sent, publish.target()], ensure_ascii=False).encode()).hexdigest()[:16]
+
+
+@app.get("/api/recordings/{rec_id}/publish")
+def preview_publish(rec_id: str, request: Request, tz: int = -540):
+    """게시 미리 보기: 받는 곳 이름(정하지 않았으면 null)과 실제로 나갈 JSON. 아무것도 보내지 않는다"""
+    _only_this_mac(request, PUBLISH_LOCAL)
+    out = {}
+    for kind in (k for k, slot in read_summaries(rec_id).items() if slot):
+        payload, rev = _publish_view(rec_id, kind, tz)
+        out[kind] = {"payload": payload, "rev": rev}
+    return {"to": publish.target(), "kinds": out}
+
+
+@app.post("/api/recordings/{rec_id}/publish")
+def publish_summary(rec_id: str, body: PublishPick, request: Request):
+    """미리 본 글을 그대로 한 번 보낸다. 실패해도 다시 보내지 않는다"""
+    _only_this_mac(request, PUBLISH_LOCAL)
+    to = publish.target()
+    if not to:
+        raise HTTPException(409, "보낼 곳이 아직 없어요")
+    with _edit_lock:
+        if rec_id in _publishing:
+            raise HTTPException(409, "지금 보내는 중이에요")
+        payload, rev = _publish_view(rec_id, body.kind, body.tz)
+        if rev != body.rev:
+            raise HTTPException(409, "미리 본 뒤에 글이 바뀌었거나 이미 보냈어요. [게시]를 다시 눌러 확인해 주세요")
+        _publishing.add(rec_id)
+        was = (_must_meta(rec_id).get("published") or {}).get(body.kind)
+
+    def record(value):
+        with _meta_lock:
+            patch_meta(rec_id, published={**(_must_meta(rec_id).get("published") or {}), body.kind: value})
+    sent = {"at": utc_now("seconds"), "to": to, "sha": publish_sha(payload)}
+    try:
+        record({**sent, "unknown": True})  # 보내는 중에 서버가 멈춰도 "확인해 주세요"가 남게 먼저 적는다
+        try:
+            publish.send(payload)
+            record(sent)
+            error = None
+        except publish.PublishError as e:
+            print(f"[voice-notes] {rec_id} 게시 실패: {e}")
+            error = {"message": str(e), "unknown": e.unknown}
+            if not e.unknown:
+                record(was)
+    finally:
+        _publishing.discard(rec_id)
+    return {**get_recording(rec_id), "publish_error": error}
 
 
 def _fmt_ts(sec: float) -> str:
