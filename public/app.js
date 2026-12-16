@@ -128,10 +128,70 @@ function applyResultView(recordShown) {
     b.classList.toggle("active", b.dataset.view === resultView);
     b.setAttribute("aria-selected", String(b.dataset.view === resultView));
   });
+  drawSplit();
 }
+
+// 넓은 화면: 요약을 한쪽에 두고 펼쳐서 대화를 덮거나(요약만) 접어서 띠로 둔다(대화만). 고른 것과 너비는 이 브라우저에 기억한다
+const SUMMARY_SIDE = "left";  // "right"로 바꾸면 요약이 오른쪽에 온다
+const SPLIT_W = 46;  // 나란히 볼 때 요약의 너비(%)
+const wideScreen = window.matchMedia("(min-width: 861px)");
+const splitEl = document.querySelector(".split"), stripEl = document.querySelector(".sum-strip"), splitSeg = document.querySelector(".split-seg");
+let split = { mode: "both", w: SPLIT_W };
+let splitNow = null;  // 이 회의에서만 잠깐 다르게 {id, mode}. 요약이 없으면 접어 두지만 펼쳐 볼 수는 있다
+colsEl.classList.toggle("flip", SUMMARY_SIDE === "right");
+const sumToShow = () => !!viewedData && (hasSummary(viewedData) || !!viewedData.summary_error);
+function drawSplit() {
+  const off = !viewedId || !!rec || colsEl.classList.contains("one");
+  const mode = off ? "" : splitNow && splitNow.id === viewedId ? splitNow.mode : sumToShow() ? split.mode : "talk";
+  colsEl.dataset.split = mode;
+  colsEl.classList.toggle("has-sum", !off);
+  colsEl.style.setProperty("--w", split.w + "%");
+  splitEl.hidden = stripEl.hidden = splitSeg.hidden = off;
+  splitEl.setAttribute("aria-valuenow", Math.round(split.w));
+  splitSeg.querySelectorAll("button").forEach(b => { b.classList.toggle("active", b.dataset.mode === mode); b.setAttribute("aria-pressed", String(b.dataset.mode === mode)); });
+  stripEl.firstElementChild.textContent = off || sumToShow() ? "요약 펼치기" : viewedData.status === "summarizing" ? "요약 만드는 중" : "요약 없음";
+  transcriptCard.inert = wideScreen.matches && mode === "sum";  // 덮인 칸에 키보드가 들어가지 않게
+}
+function setSplit(mode, w) {
+  if (w != null) split.w = Math.max(22, Math.min(78, w));
+  if (sumToShow()) { split.mode = mode; splitNow = null; } else splitNow = { id: viewedId, mode };
+  localStorage.setItem("vn.split", JSON.stringify(split));
+  drawSplit();
+}
+splitSeg.addEventListener("click", e => { if (e.target.dataset.mode) setSplit(e.target.dataset.mode); });
+stripEl.addEventListener("click", () => setSplit("both"));
+splitEl.addEventListener("dblclick", () => setSplit("both", SPLIT_W));
+splitEl.addEventListener("keydown", e => {
+  const step = { ArrowLeft: -3, ArrowRight: 3 }[e.key];
+  if (!step) return;
+  e.preventDefault();
+  setSplit("both", split.w + (SUMMARY_SIDE === "right" ? -step : step));
+});
+splitEl.addEventListener("pointerdown", e => {
+  e.preventDefault();
+  splitEl.focus({ preventScroll: true });
+  splitEl.setPointerCapture(e.pointerId);
+  const box = colsEl.getBoundingClientRect();
+  let w = split.w;
+  colsEl.classList.add("resizing");
+  const move = m => {
+    w = (SUMMARY_SIDE === "right" ? box.right - m.clientX : m.clientX - box.left) / box.width * 100;
+    colsEl.style.setProperty("--w", Math.max(4, Math.min(96, w)) + "%");
+  };
+  const end = () => {
+    splitEl.removeEventListener("pointermove", move);
+    colsEl.classList.remove("resizing");
+    // 끝까지 끌면 대화를 다 덮거나(요약만) 요약을 접는다(대화만). 나란히 볼 때의 너비는 그대로 기억한다
+    if (w > 88) setSplit("sum"); else if (w < 12) setSplit("talk"); else setSplit("both", w);
+  };
+  splitEl.addEventListener("pointermove", move);
+  splitEl.addEventListener("lostpointercapture", end, { once: true });
+});
+wideScreen.addEventListener("change", () => drawSplit());
 function setResultView(view) {
   resultView = view;
   if (view !== "transcript") stopPick();
+  if (wideScreen.matches && colsEl.dataset.split === (view === "summary" ? "talk" : "sum")) setSplit("both");  // 덮이거나 접힌 쪽을 보여 준다
   applyResultView(true);
   document.querySelectorAll(".line-editor textarea, .sum-editor textarea").forEach(autoGrow);  // 감춰진 동안에는 높이를 못 잰다
 }
@@ -147,6 +207,9 @@ const hintHost = document.querySelector(".hint-host");
 const nextNoteEls = [...document.querySelectorAll(".next-note")];
 const noteVals = el => ({ title: el.querySelector(".nf-title").value, note: el.querySelector(".nf-note").value });
 const readStore = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch { return d; } };
+const savedSplit = readStore("vn.split", {});
+if (["talk", "both", "sum"].includes(savedSplit.mode)) split.mode = savedSplit.mode;
+if (savedSplit.w >= 22 && savedSplit.w <= 78) split.w = savedSplit.w;
 let noteTarget = null;  // 새 녹음 칸이 가리키는 녹음 id. null이면 아직 시작하지 않은 다음 녹음
 let noteTimer = null, noteSending = false;
 
@@ -234,10 +297,14 @@ noteCard.addEventListener("input", e => {
 });
 titleEl.addEventListener("keydown", e => { if (!e.isComposing && (e.key === "Enter" || e.key === "Escape")) { e.preventDefault(); titleEl.blur(); } });
 window.addEventListener("resize", () => autoGrow(titleEl));
+// 메모는 접어 둔다. 적은 글은 적는 대로 저장하므로 접어도 남는다
+function foldMemo(box, fold = true) {
+  box.querySelector(".memo").hidden = fold;
+  box.querySelector(".memo-btn").textContent = fold ? "메모 보기" : "메모 닫기";
+}
 document.querySelectorAll(".memo-btn").forEach(b => b.addEventListener("click", () => {
   const box = b.closest(".note-card, .next-note"), memo = box.querySelector(".memo");
-  memo.hidden = !memo.hidden;
-  b.textContent = memo.hidden ? "메모 보기" : "메모 닫기";
+  foldMemo(box, !memo.hidden);
   if (!memo.hidden) { const t = memo.querySelector("textarea"); autoGrow(t); t.focus(); }
 }));
 // 머리글: 제목(눌러서 고치기), 날짜·길이·언어·사람 수, 메모, 복사·게시·⋯
@@ -246,8 +313,7 @@ function drawNoteCard(data, changed) {
   if (noteCard.hidden) return;
   if (changed) {
     noteCard.querySelector(".note-state").textContent = "";
-    noteCard.querySelector(".memo").hidden = true;
-    noteCard.querySelector(".memo-btn").textContent = "메모 보기";
+    foldMemo(noteCard);
   }
   const langs = data.mode === "translate" ? (data.langs || []) : data.stt_langs || ["ko"];
   noteCard.querySelector(".note-meta").innerHTML = [dayStamp(data.created_at), data.duration && fmtDur(data.duration),
@@ -305,6 +371,7 @@ function setRecordingUi(isRecording) {
     stopPick();
     resultSpkEl.style.display = "none";
     viewedId = viewedStage = null;
+    foldMemo(document.querySelector(".next-note.live-only"));
     noteCard.hidden = stepBar.hidden = playerEl.hidden = true;
     hintHost.innerHTML = taskHost.innerHTML = "";
     colsEl.classList.remove("one");
@@ -1892,7 +1959,8 @@ function renderResult(data) {
   if (opened || stage !== viewedStage) resultView = stage;
   if (opened || data.lines_rev !== (viewedData || {}).lines_rev) closeTmp();  // 처리 중 다시 그릴 때 열어 둔 메뉴는 그대로 둔다
   taskHost.innerHTML = "";
-  if (opened) { stopSound(); stopPick(); spkOpen = susOpen = null; }
+  if (opened) { stopSound(); stopPick(); spkOpen = susOpen = splitNow = null; }
+  else if (!sumToShow() && (hasSummary(data) || data.summary_error)) splitNow = split.mode === "talk" ? { id: data.id, mode: "both" } : null;  // 방금 만든 요약은 펼쳐 보인다
   viewedId = data.id || null;
   viewedStage = stage;
   viewedData = data;
@@ -2118,13 +2186,15 @@ let historyTimer = null;
 const BUSY = new Set(["recording", ...PENDING]);
 let allItems = [];
 let userLists = [];
-let listFilter = (localStorage.getItem("vn.list") || "all").replace("trash", "all");  // all | trash | 목록 id
+let listFilter = localStorage.getItem("vn.list") || "all";  // all | 목록 id
+let trashOpen = false;
 const listRowsEl = document.querySelector(".list-rows");
 const listHead = document.querySelector(".list-head");
 const listSelect = document.querySelector(".list-select");
 const trashBtn = document.querySelector(".trash-btn");
 const sidebarEl = document.querySelector(".sidebar");
-const trashNoteEl = document.querySelector(".trash-note");
+const trashEl = document.querySelector(".trash");
+const trashListEl = document.querySelector(".trash-list");
 const popMenu = document.querySelector(".pop-menu");
 const briefTip = document.querySelector(".brief-tip");
 
@@ -2270,28 +2340,24 @@ async function createList() {
 
 function setListFilter(f) {
   listFilter = f;
-  if (f !== "trash") localStorage.setItem("vn.list", f);  // 휴지통은 새로 열면 닫혀 있다
+  localStorage.setItem("vn.list", f);
   drawHistory();
 }
 
 const itemName = i => i.title || dayStamp(i.created_at, true);
 
 function filtered() {
-  if (listFilter === "trash") return allItems.filter(i => i.deleted_at);
   const live = allItems.filter(i => !i.deleted_at);
   return listFilter === "all" ? live : live.filter(i => i.list_id === listFilter);
 }
 
 function drawLists() {
-  const live = allItems.filter(i => !i.deleted_at), trash = listFilter === "trash";
+  const live = allItems.filter(i => !i.deleted_at), gone = allItems.length - live.length;
   const rows = [{ id: "all", name: "전체 회의", n: live.length }, ...userLists.map(l => ({ ...l, n: live.filter(i => i.list_id === l.id).length }))];
-  listHead.hidden = !trash && !userLists.length;
-  listHead.querySelector("b").hidden = listHead.querySelector(".list-back").hidden = !trash;
-  listSelect.hidden = listHead.querySelector(".list-more").hidden = trash;
+  listHead.querySelector("b").hidden = !!userLists.length;  // 묶음이 있으면 고르는 칸이 제목 자리에 온다
+  listSelect.hidden = listHead.querySelector(".list-more").hidden = !userLists.length;
   listSelect.innerHTML = rows.map(r => `<option value="${r.id}"${listFilter === r.id ? " selected" : ""}>${escapeHtml(r.name)} (${r.n})</option>`).join("");
-  trashBtn.textContent = allItems.length > live.length ? `휴지통 (${allItems.length - live.length})` : "휴지통";
-  trashBtn.classList.toggle("active", trash);
-  trashNoteEl.hidden = !trash;
+  trashBtn.querySelector(".trash-name").textContent = gone ? `휴지통 (${gone})` : "휴지통";
   listRowsEl.innerHTML = userLists.map(l => `<div class="list-row" data-list="${l.id}">${escapeHtml(l.name)}</div>`).join("");
   listRowsEl.querySelectorAll(".list-row").forEach(dropTarget);
 }
@@ -2319,8 +2385,42 @@ function dropTarget(el) {
   });
 }
 dropTarget(trashBtn);
-trashBtn.addEventListener("click", () => setListFilter(listFilter === "trash" ? "all" : "trash"));
-document.querySelector(".list-back").addEventListener("click", () => setListFilter("all"));
+// 휴지통은 회의 목록을 그대로 둔 채 왼쪽 맨 아래에서 위로 펼쳐진다
+trashBtn.addEventListener("click", () => {
+  trashOpen = !trashOpen;
+  trashEl.classList.toggle("open", trashOpen);
+  trashEl.querySelector(".trash-body").inert = !trashOpen;
+  trashBtn.setAttribute("aria-expanded", String(trashOpen));
+  trashBtn.querySelector(".trash-x").hidden = !trashOpen;
+});
+
+// ---------- 설정: 글자 크기 (이 브라우저에 기억한다. index.html 머리의 짧은 스크립트가 처음 그리기 전에 입힌다) ----------
+const FONT = { min: 13, max: 18, base: 15 };
+const fontSize = () => parseFloat(document.documentElement.style.fontSize) || FONT.base;
+function setFontSize(n) {
+  n = Math.max(FONT.min, Math.min(FONT.max, n));
+  document.documentElement.style.fontSize = n + "px";
+  if (n === FONT.base) localStorage.removeItem("vn.fontsize"); else localStorage.setItem("vn.fontsize", n);
+  document.querySelectorAll(".line-editor textarea, .big-title, .note-card .nf-note").forEach(autoGrow);
+}
+const setBtn = document.querySelector(".set-btn");
+setBtn.addEventListener("click", () => {
+  openPop(setBtn, `<b>설정</b><div class="set-row"><span>글자 크기</span><button class="btn fs-down" aria-label="글자 작게">−</button><output aria-live="polite"></output><button class="btn fs-up" aria-label="글자 크게">+</button></div>
+    <button class="btn fs-base">기본으로</button>`);
+  const draw = () => {
+    const n = fontSize();
+    popEl.querySelector("output").textContent = n + "px";
+    popEl.querySelector(".fs-down").disabled = n <= FONT.min;
+    popEl.querySelector(".fs-up").disabled = n >= FONT.max;
+    popEl.querySelector(".fs-base").disabled = n === FONT.base;
+    placePop(setBtn);
+  };
+  const set = n => { setFontSize(n); draw(); };
+  popEl.querySelector(".fs-down").addEventListener("click", () => set(fontSize() - 1));
+  popEl.querySelector(".fs-up").addEventListener("click", () => set(fontSize() + 1));
+  popEl.querySelector(".fs-base").addEventListener("click", () => set(FONT.base));
+  draw();
+});
 listSelect.addEventListener("change", () => setListFilter(listSelect.value));
 document.querySelector(".list-more").addEventListener("click", e => {
   e.stopPropagation();
@@ -2353,16 +2453,17 @@ function drawHistory() {
   const state = i => (i.status === "done" ? (i.summary_info || i.summary ? "" : "요약 만들기 전") : i.status === "recorded" ? "텍스트 만들기 전" : statusLabel(i).replace("...", ""));
   const sub = i => [i.title && dayStamp(i.created_at, true), i.duration && fmtDur(i.duration), i.status === "done" && i.speakers && `${i.speakers}명`,
     i.mode === "translate" && "번역", !i.title && file(i)].filter(Boolean).map(escapeHtml).concat(state(i) ? `<span class="badge">${escapeHtml(state(i))}</span>` : []).join(" · ");
-  const items = filtered();
-  const empty = listFilter === "trash" ? "휴지통이 비어 있어요." : listFilter === "all" ? "아직 회의가 없어요." : "이 묶음에 회의가 없어요. ⋯ 메뉴나 끌어다 놓기로 넣어요.";
-  histListEl.innerHTML = items.map(i => `
+  const empty = listFilter === "all" ? "아직 회의가 없어요." : "이 묶음에 회의가 없어요. ⋯ 메뉴나 끌어다 놓기로 넣어요.";
+  const rows = items => items.map(i => `
     <div class="hist-item${i.id === viewedId && page === "notes" ? " active" : ""}" data-id="${i.id}" tabindex="0" role="button"${i.deleted_at ? "" : ` draggable="true"`}>
       <div class="hi-main"><div class="hi-title">${escapeHtml(itemName(i))}</div><div class="meta">${sub(i)}</div>${i.brief ? `<div class="row-brief">${escapeHtml(i.brief)}</div>` : ""}</div>
       <button class="hi-more" aria-label="메뉴">⋯</button>
-    </div>`).join("") || `<div class="empty-hint">${empty}</div>`;
+    </div>`).join("");
+  histListEl.innerHTML = rows(filtered()) || `<div class="empty-hint">${empty}</div>`;
+  trashListEl.innerHTML = rows(allItems.filter(i => i.deleted_at)) || `<div class="empty-hint">휴지통이 비어 있어요.</div>`;
   drawLists();
 
-  histListEl.querySelectorAll("[data-id]").forEach(el => {
+  sidebarEl.querySelectorAll(".hist-item").forEach(el => {
     const i = allItems.find(x => x.id === el.dataset.id);
     el.querySelector(".hi-more").addEventListener("click", e => {
       e.stopPropagation();
@@ -2395,6 +2496,7 @@ async function openRecording(id) {
   if (page !== "notes") setStatus("");
   showTab("notes");
   renderResult(data);
+  foldMemo(noteCard);
   drawHistory();
   transcriptCard.scrollTop = summaryCard.scrollTop = 0;
   if (PENDING.has(data.status)) pollRecording(id);
@@ -2418,7 +2520,7 @@ async function loadHistory() {
     Object.assign(viewedData, { title: seen.title, note: seen.note, ...readStore("vn.notes", {})[viewedId] });
     drawNoteCard(viewedData, false);
   }
-  if (!["all", "trash", ...lists.map(l => l.id)].includes(listFilter)) listFilter = "all";
+  if (!["all", ...lists.map(l => l.id)].includes(listFilter)) listFilter = "all";
   drawHistory();
 }
 
@@ -2433,7 +2535,7 @@ function showTab(name) {
   document.querySelectorAll(".page").forEach(p => p.hidden = p.dataset.panel !== name);
   sidebarEl.classList.toggle("on-new", name === "new");
   sidebarEl.classList.remove("open");
-  histListEl.querySelectorAll(".hist-item").forEach(e => e.classList.toggle("active", name === "notes" && e.dataset.id === viewedId));
+  sidebarEl.querySelectorAll(".hist-item").forEach(e => e.classList.toggle("active", name === "notes" && e.dataset.id === viewedId));
   if (name === "notes") autoGrow(titleEl);  // 감춰진 동안에는 높이를 못 잰다
 }
 document.querySelectorAll(".tab").forEach(tab => tab.addEventListener("click", () => showTab(tab.dataset.tab)));
