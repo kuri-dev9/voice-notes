@@ -129,6 +129,7 @@ function applyResultView(recordShown) {
 }
 function setResultView(view) {
   resultView = view;
+  if (view !== "transcript") stopPick();
   applyResultView(true);
   document.querySelectorAll(".line-editor textarea, .sum-editor textarea").forEach(autoGrow);  // 감춰진 동안에는 높이를 못 잰다
   resultViewsEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -264,6 +265,8 @@ function setRecordingUi(isRecording) {
   trGlChk.disabled = isRecording;
   document.querySelector(".tr-tab-chk").disabled = isRecording;
   if (isRecording) {
+    stopSound();  // 마이크로 다시 들어가지 않게
+    stopPick();
     resultSpkEl.style.display = "none";
     viewedId = viewedStage = null;
     noteCard.hidden = stepBar.hidden = true;
@@ -1395,24 +1398,22 @@ const fmtClock = sec => fmtTime(sec || 0);
 function renderLines(data) {
   const names = data.speaker_names || {};
   const label = n => names[n] || `화자 ${n}`;
-  const nums = [...new Set(data.lines.map(l => l.speaker))].sort((a, b) => a - b);
-  const fixes = data.glossary_fix || [];
-  const dropped = (data.names_dropped || []).length
-    ? `<div class="muted-note">지금 나눈 화자에는 붙이지 못한 이름: ${data.names_dropped.map(escapeHtml).join(", ")}. 그 사람의 말이 여러 화자로 나뉘었거나 다른 사람과 합쳐졌어요. 화자 수를 바꾸면 다시 붙을 수 있고, 직접 붙여도 돼요.</div>` : "";
-  return dropped + `<div class="lines-tools"><button class="btn btn-ghost termcheck-btn">용어집으로 고치기</button>
+  const fixes = new Map();
+  (data.glossary_fix || []).forEach(f => fixes.set(f.line, [...(fixes.get(f.line) || []), f]));
+  return `<div class="spk-panel"></div>` + carryNotes(data) + `<div class="lines-tools"><button class="btn btn-ghost pick-btn">줄 골라 화자 바꾸기</button>
+      <button class="btn btn-ghost termcheck-btn">용어집으로 고치기</button>
+      ${data.undo ? `<button class="btn btn-ghost undo-btn" title="바로 전 상태로 되돌려요">되돌리기: ${escapeHtml(data.undo)}</button>` : ""}
       <label class="sus-toggle"><input type="checkbox"> 이상한 부분 표시</label></div><div class="termcheck"></div><div class="sus-list"></div>
-    <div class="lines-hint">글을 누르면 그 자리에서 고쳐요. 이름을 누르면 이름을 붙이고, 동그라미를 누르면 그 줄의 화자를 바꿔요.</div>` +
+    <div class="lines-hint">글을 누르면 그 자리에서 고쳐요. 동그라미를 누르면 그 줄의 화자를 바꾸고, ⋯에서 줄을 나누거나 합쳐요.</div>` +
     data.lines.map((l, i) => {
       const color = speakerColorByNum(l.speaker);
-      const opts = nums.map(n => `<option value="${n}"${n === l.speaker ? " selected" : ""}>${escapeHtml(label(n))}</option>`).join("") +
-        `<option value="0">+ 새 화자</option>`;
       return `<div class="transcript-line" data-i="${i}">
         <label class="avatar avatar-btn" style="background:${color}" title="이 줄의 화자 바꾸기">${escapeHtml(names[l.speaker] ? names[l.speaker][0] : String(l.speaker))}
-          <select class="line-spk" data-i="${i}" aria-label="이 줄의 화자">${opts}</select></label>
+          <select class="line-spk" data-i="${i}" aria-label="이 줄의 화자"><option value="${l.speaker}" selected>${escapeHtml(label(l.speaker))}</option></select></label>
         <div><div class="name"><button class="name-btn" data-spk="${l.speaker}" style="color:${color}" title="이름 붙이기">${escapeHtml(label(l.speaker))}</button>
-          <span class="line-time">${fmtClock(l.start)}${l.edited ? " · 화자 바꿈" : ""}</span>
-          ${l.orig != null ? `<button class="line-fixed" data-i="${i}" title="처음 글을 보거나 되돌려요">직접 고침</button>` : ""}<button class="line-edit" data-i="${i}" aria-label="이 줄 고치기">고치기</button></div>
-          <div class="text" data-i="${i}">${markFixed(escapeHtml(l.text), fixes.filter(f => f.line === i), i)}${l.tr ? `<span class="tr-under">${escapeHtml(l.tr)}</span>` : ""}</div></div>
+          <span class="line-time">${fmtClock(l.start)}${l.edited ? " · 직접 정함" : ""}</span>${playBtn(l.start, l.end)}
+          ${l.orig != null ? `<button class="line-fixed" data-i="${i}" title="처음 글을 보거나 되돌려요">직접 고침</button>` : ""}<button class="line-more" data-i="${i}" aria-label="이 줄 나누기, 합치기, 고치기" title="나누기, 합치기, 고치기">⋯</button></div>
+          <div class="text" data-i="${i}">${markFixed(escapeHtml(l.text), fixes.get(i) || [], i)}${l.tr ? `<span class="tr-under">${escapeHtml(l.tr)}</span>` : ""}</div></div>
       </div>`;
     }).join("");
 }
@@ -1635,7 +1636,7 @@ async function loadSuspects(data) {
   let d;
   try { d = await safeFetchJson(`/api/recordings/${data.id}/suspects`, undefined, 0); }
   catch (e) { if (box.isConnected) box.innerHTML = `<div class="tc-note">이상한 부분을 찾지 못했어요: ${escapeHtml(e.message)}</div>`; return; }
-  if (!box.isConnected || !susOn()) return;  // 그 사이 화면이 바뀌었거나 껐다
+  if (!box.isConnected || !susOn() || (d.rev && d.rev !== data.lines_rev)) return;  // 그 사이 화면이나 대화가 바뀌었거나 껐다
   susState = { id: data.id, items: d.items, limit: Math.max(limit, d.top), open: susState?.id === data.id && susState.open };
   drawSuspects(data);
 }
@@ -1726,7 +1727,6 @@ function bindLines(data) {
   });
   if (susOn()) loadSuspects(data);
   transcriptEl.querySelector(".termcheck-btn").addEventListener("click", () => openTermCheck(data));
-  transcriptEl.querySelectorAll(".line-edit").forEach(b => b.addEventListener("click", () => openLineEditor(data, Number(b.dataset.i))));
   transcriptEl.querySelectorAll(".text[data-i]").forEach(t => t.addEventListener("click", e => {
     const sus = e.target.closest(".sus, .sus-gap");
     if (sus && !e.target.closest("mark[data-line]") && window.getSelection().isCollapsed) { openSuspect(data, susState.items[sus.dataset.k]); return; }
@@ -1770,28 +1770,9 @@ function bindLines(data) {
     m.addEventListener("click", open);
     m.addEventListener("keydown", e => { if (e.key === "Enter") open(e); });
   });
-  transcriptEl.querySelectorAll(".name-btn").forEach(b => b.addEventListener("click", async () => {
-    const n = b.dataset.spk;
-    const cur = (data.speaker_names || {})[n] || "";
-    const name = prompt(`화자 ${n}의 이름 (비우면 지워요). 이 녹음의 화자 ${n} 줄 모두에 붙어요.`, cur);
-    if (name === null || name.trim() === cur) return;
-    const form = new FormData();
-    form.append("speaker", n);
-    form.append("name", name.trim());
-    try {
-      renderResult(await safeFetchJson(`/api/recordings/${data.id}/speaker-name`, { method: "POST", body: form }, 0));
-      setStatus("이름을 붙였어요. 요약에도 넣으려면 '요약 다시 만들기'를 눌러 주세요.");
-    } catch (e) { setStatus("이름 붙이기 실패: " + e.message); }
-  }));
-  transcriptEl.querySelectorAll(".line-spk").forEach(sel => sel.addEventListener("change", async () => {
-    const form = new FormData();
-    form.append("speaker", sel.value);
-    try {
-      renderResult(await safeFetchJson(`/api/recordings/${data.id}/lines/${sel.dataset.i}/speaker`, { method: "POST", body: form }, 0));
-      setStatus("이 줄의 화자를 바꿨어요. 요약에도 반영하려면 '요약 다시 만들기'를 눌러 주세요.");
-    } catch (e) { setStatus("화자 바꾸기 실패: " + e.message); }
-  }));
+  bindSpeakerTools(data);
 }
+transcriptEl.addEventListener("click", pickClick, true);
 
 function glossaryAddedHtml(data) {
   const g = data.glossary_update;
@@ -1814,22 +1795,35 @@ function renderSpeakerPicker(data) {
   resultSpkSelect.disabled = false;
   resultSpkSelect.dataset.id = data.id;
   resultSpkSelect.dataset.was = resultSpkSelect.value;
-  const fixedLines = (data.lines || []).filter(l => l.orig != null).length;
-  resultSpkSelect.dataset.warn = fixedLines ? `직접 고친 줄이 ${fixedLines}개 있어요. 화자가 바뀌어 다시 나뉘는 줄은 고친 글이 사라져요.` : "";
   resultSpkEl.querySelector(".result-spk-hint").textContent =
-    `지금 ${data.speakers || 1}명 · 찾은 목소리 ${data.voices}개` +
-    ((data.lines || []).some(l => l.edited) ? " · 바꾸면 줄마다 바꾼 화자는 처음으로 돌아가요 (이름은 겹치는 화자로 옮겨요)" : "");
+    `지금 ${data.speakers || 1}명 · 찾은 목소리 ${data.voices}개` + (data.pins ? ` · 직접 정한 ${data.pins}줄과 이름은 다시 나눈 뒤에도 이어 붙여요` : "");
   resultSpkEl.style.display = "";
 }
 
 resultSpkSelect.addEventListener("change", async () => {
-  const { id, warn, was } = resultSpkSelect.dataset;
-  if (warn && !confirm(`${warn}\n화자 수를 바꿀까요?`)) { resultSpkSelect.value = was; return; }
+  const { id, was } = resultSpkSelect.dataset;
   const form = new FormData();
   form.append("num_speakers", resultSpkSelect.value);
   resultSpkSelect.disabled = true;
   setStatus("화자를 다시 묶는 중...");
   try {
+    // 직접 정한 것이 있으면 먼저 바꾸지 않고 세어 보고, 이어 붙일 수 없는 것이 있으면 물어본다
+    const d0 = viewedData || {}, t = { pins_lost: 0, names_dropped: [], texts_lost: 0 };
+    if (d0.pins || Object.keys(d0.speaker_names || {}).length || (d0.lines || []).some(l => l.orig != null)) {
+      form.append("dry", "true");
+      Object.assign(t, await safeFetchJson(`/api/recordings/${id}/speakers`, { method: "POST", body: form }, 0));
+      form.delete("dry");
+    }
+    const lost = [t.pins_lost && `직접 정한 화자 ${t.pins_lost}곳은 이어 붙일 수 없어요.`,
+      t.names_dropped.length && `이름 ${t.names_dropped.map(n => `'${n}'`).join(", ")}은(는) 붙일 화자가 없어요 (다른 사람과 합쳐지거나 여러 화자로 나뉘어요).`,
+      t.texts_lost && `직접 고친 글 ${t.texts_lost}줄은 줄이 다시 나뉘어 처음 글로 돌아가요.`].filter(Boolean);
+    if (activeViewId !== id) return;
+    if (lost.length && !confirm(`${lost.join("\n")}\n그래도 화자 수를 바꿀까요? 바꾼 뒤 '되돌리기'로 돌아올 수 있어요.`)) {
+      resultSpkSelect.value = was;
+      resultSpkSelect.disabled = false;
+      setStatus("화자 수를 바꾸지 않았어요.");
+      return;
+    }
     const data = await safeFetchJson(`/api/recordings/${id}/speakers`, { method: "POST", body: form }, 0);
     if (activeViewId !== id) return;
     setStatus(statusLabel(data));
@@ -1847,6 +1841,7 @@ function renderResult(data) {
   const stage = data.summary || (data.status === "summarizing" && !data.translating) || data.summary_error ? "summary" : "transcript";
   const opened = data.id !== viewedId;
   if (opened || stage !== viewedStage) resultView = stage;
+  if (opened) { stopSound(); stopPick(); }
   viewedId = data.id || null;
   viewedStage = stage;
   viewedData = data;
@@ -1967,7 +1962,7 @@ function drawStep(data, opened) {
         <button class="btn btn-primary make-text">텍스트로 만들기</button></div>`;
     stepBar.querySelector(".make-text").addEventListener("click", e => makeText(data.id, e.target));
   } else if (st === "done" && data.transcript && !data.summary) {
-    stepBar.innerHTML = `<b>글이 준비됐어요.</b> <span class="step-sub">화자와 틀린 글을 먼저 고치면 요약이 더 정확해요.</span>
+    stepBar.innerHTML = `<b>글이 준비됐어요. 화자를 확인해 주세요.</b> <span class="step-sub">아래 '화자 정리' 칸에서 이름을 적고 틀린 글을 고친 뒤 요약하면 더 정확해요.</span>
       <div class="step-row"><button class="btn btn-primary make-sum">요약 만들기</button></div>`;
   } else if (st === "done" && data.summary_stale) {
     stepBar.innerHTML = `<b>대화가 바뀌었어요. 요약을 다시 만들까요?</b> <span class="step-sub">지금 요약은 바뀌기 전 대화로 만든 거예요.</span>
@@ -2087,7 +2082,7 @@ async function revertSummary(id) {
 // 요약 글(## 섹션)을 섹션별로 그린다. 새 형식: 제목 / 핵심 내용 / 결정 사항 / 할 일([담당자] … (기한)), 짧은 요약은
 // 서버가 따로 떼어 data.brief로 준다. 예전 형식(## 핵심 요약 / 주요 논의 내용 / 결정 사항 / 액션 아이템)도 같은 식으로 그린다
 function summaryHtml(data) {
-  const text = data.summary || "";
+  const text = withNames(data, data.summary);
   if (!/^#{1,3} /m.test(text)) return `<pre class="summary-body">${escapeHtml(text)}</pre>`;
   const inline = s => escapeHtml(s).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
   const secs = [];
@@ -2120,16 +2115,14 @@ function summaryHtml(data) {
       ${paras.map(l => `<p>${item(l)}</p>`).join("")}${bullets.length ? `<ul>${bullets.map(l => `<li>${item(l)}</li>`).join("")}</ul>` : ""}</div>`);
   }
   return (title ? `<h2 class="sum-title">${escapeHtml(title)}</h2>` : "") +
-    (data.brief ? `<p class="sum-brief">${escapeHtml(data.brief)}</p>` : "") + out.join("");
+    (data.brief ? `<p class="sum-brief">${escapeHtml(withNames(data, data.brief))}</p>` : "") + out.join("");
 }
 
 // 요약 복사: 서식 없는 칸(캘린더 등)에 붙여도 모양이 남게 기호로 적는다.
 // [제목] / 짧은 요약 / ■ 섹션 / • 항목(하위 항목은 들여쓰기) / □ 할 일 (담당 / 기한)
 function summaryPlain(data) {
-  const names = data.speaker_names || {};
   // 요약은 이름을 붙이기 전에 만들어졌을 수 있다: "화자 3"을 지금 이름으로
-  const clean = t => t.replace(/\*\*(.+?)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1")
-    .replace(/화자 ?(\d+)/g, (m, n) => names[n] || m).trim();
+  const clean = t => withNames(data, t.replace(/\*\*(.+?)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1")).trim();
   const secs = [];
   let cur = null;
   for (const raw of (data.summary || "").split("\n")) {
@@ -2208,12 +2201,14 @@ function toggleReprocPanel(data, preset) {
   const old = summaryEl.querySelector(".reproc-panel");
   if (old) { old.remove(); if (!preset) return; }
   const cur = preset || (data.stt_langs || ["ko"]).join(",");
-  const edited = (data.lines || []).filter(l => l.edited || l.orig != null).length;
+  const edited = (data.lines || []).filter(l => l.orig != null).length, pins = data.pins || 0;
+  const named = Object.keys(data.speaker_names || {}).length;
   summaryEl.insertAdjacentHTML("beforeend", `<div class="reproc-panel">
     <b>저장된 녹음을 처음부터 다시 받아써요</b>
     <label>말한 언어 <select class="reproc-langs">${STT_LANG_OPTS.map(([v, t]) => `<option value="${v}"${v === cur ? " selected" : ""}>${t}</option>`).join("")}</select></label>
     <div class="reproc-lang-note"></div>
     ${edited ? `<div class="reproc-warn">직접 고친 줄 ${edited}개의 고친 내용이 사라져요.</div>` : ""}
+    ${pins || named ? `<div class="reproc-hint">${[named && `이름 ${named}개`, pins && `직접 정한 화자 ${pins}줄`].filter(Boolean).join("와 ")}은 시각을 맞춰 새 글에 다시 붙여요. 맞는 자리가 없는 곳은 끝난 뒤 몇 곳인지 알려 줘요.</div>` : ""}
     <div class="reproc-hint">지금 용어집과 위에 적은 제목·내용으로 다시 해요. ${data.summary ? "요약은 그대로 두고, 끝나면 다시 만들지 물어봐요. " : ""} 지금 결과는 하나 보관해서 되돌릴 수 있어요.</div>
     <div class="reproc-row"><button class="btn btn-primary reproc-go">다시 처리 시작</button><button class="btn btn-ghost reproc-cancel">취소</button></div></div>`);
   const panel = summaryEl.querySelector(".reproc-panel");

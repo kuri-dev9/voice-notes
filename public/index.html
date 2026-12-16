@@ -212,10 +212,46 @@
   .transcript-line .text[data-i] { cursor: text; border-radius: 6px; }
   .transcript-line .text[data-i]:hover { background: var(--sidebar); }
   .text[hidden] { display: none; }
-  .line-edit, .line-fixed { border: none; background: none; padding: 2px 6px; font: inherit; font-weight: 400; font-size: 0.95em; color: var(--muted); cursor: pointer; }
-  .line-edit:hover, .line-fixed:hover { color: var(--accent); }
+  .line-fixed { border: none; background: none; padding: 2px 6px; font: inherit; font-weight: 400; font-size: 0.95em; color: var(--muted); cursor: pointer; }
+  .line-fixed:hover { color: var(--accent); }
   .line-fixed { color: #b45309; }
-  @media (hover: hover) { .line-edit { opacity: 0; } .transcript-line:hover .line-edit, .line-edit:focus-visible { opacity: 1; } }
+  /* 화자 정리 */
+  .spk-card { margin-bottom: 14px; padding: 12px 14px; border: 2px solid var(--accent); border-radius: 12px; font-size: 0.9em; line-height: 1.5; }
+  .spk-card summary { cursor: pointer; font-weight: 700; color: var(--accent); }
+  .spk-card .muted, .pick-bar .muted { color: var(--muted); font-weight: 400; font-size: 0.92em; }
+  .who-row { display: flex; align-items: flex-start; gap: 10px; border-top: 1px solid var(--border); margin-top: 10px; padding-top: 10px; }
+  .spk-body { flex: 1; min-width: 0; }
+  .spk-head { display: flex; align-items: center; gap: 4px 10px; flex-wrap: wrap; }
+  .spk-input { width: 170px; max-width: 100%; box-sizing: border-box; border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; font: inherit; font-size: 16px; background: var(--card); color: var(--text); }
+  .spk-input:focus { outline: none; border-color: var(--accent); }
+  .spk-tips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+  .spk-tips[hidden] { display: none; }
+  .spk-tips button { border: none; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font: inherit; padding: 5px 11px; cursor: pointer; }
+  .spk-sample { display: flex; align-items: flex-start; gap: 6px; margin-top: 6px; }
+  .spk-go { flex: 1; min-width: 0; text-align: left; border: none; background: none; font: inherit; color: var(--text); padding: 3px 2px; cursor: pointer; overflow-wrap: anywhere; }
+  .spk-go:hover { background: var(--sidebar); border-radius: 6px; }
+  .play-btn { flex-shrink: 0; border: none; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font: inherit; font-size: 0.82em; line-height: 1; min-width: 30px; min-height: 26px; padding: 4px 9px; margin-left: 4px; cursor: pointer; }
+  .play-btn.on { background: var(--accent); color: white; }
+  .line-more { border: none; background: none; color: var(--muted); font: inherit; font-size: 1.1em; line-height: 1; min-width: 34px; min-height: 26px; padding: 2px 8px; cursor: pointer; }
+  .line-more:hover { color: var(--accent); }
+  .picking .transcript-line .text[data-i]:hover { background: none; }
+  .flash-line { background: var(--accent-soft); border-radius: 8px; }
+  .picking .transcript-line { cursor: pointer; border-radius: 8px; user-select: none; -webkit-user-select: none; }
+  .picking .transcript-line select { pointer-events: none; }
+  .picking .transcript-line:hover { background: var(--sidebar); }
+  .picking .transcript-line.picked { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+  .pick-bar { position: fixed; left: 10px; right: 10px; bottom: calc(14px + env(safe-area-inset-bottom)); width: fit-content; margin: 0 auto; z-index: 30; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 12px;
+    box-sizing: border-box; padding: 10px 14px; border: 1px solid var(--border); border-radius: 14px; background: var(--card); color: var(--text); box-shadow: 0 6px 24px rgba(0,0,0,.2); font-size: 0.9em; }
+  .pick-bar[hidden] { display: none; }
+  .pick-bar select, .splitter select { border: 1px solid var(--border); border-radius: 8px; padding: 7px 8px; font: inherit; font-size: 16px; background: var(--card); color: var(--text); max-width: 150px; }
+  .pick-bar .btn { padding: 8px 12px; font-size: 0.95em; width: auto; }
+  .sp-words { font-size: 1em; line-height: 2; padding: 6px 8px; border: 1px solid var(--accent); border-radius: 8px; }
+  .sp-words span { padding: 3px 1px; border-radius: 4px; cursor: pointer; }
+  .sp-words span:hover { background: var(--accent-soft); }
+  .sp-words .b { background: #fef3c7; }
+  .sp-words .cut { box-shadow: -3px 0 0 var(--accent); }
+  .sp-next { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; font-size: 0.9em; }
+  .sp-next[hidden] { display: none; }
   .line-editor textarea, .sum-editor textarea { display: block; width: 100%; box-sizing: border-box; min-height: 44px; max-height: 60vh; resize: vertical; border: 1px solid var(--accent);
     border-radius: 8px; padding: 8px 10px; font-family: inherit; font-size: 16px; line-height: 1.6; background: var(--card); color: var(--text); }
   .le-label { display: block; margin-top: 10px; font-size: 0.85em; font-weight: 600; color: var(--muted); }
@@ -555,6 +591,7 @@
   </div>
 </div>
 
+<script src="speakers.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
