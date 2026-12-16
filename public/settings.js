@@ -1,0 +1,199 @@
+// 설정 화면: 화면(글자 크기) · AI 연결(Claude, Codex, Ollama) · 모델(하는 일마다 무엇을 쓰는지).
+// 바꾸기는 서버가 이 노트북의 localhost에서만 받는다 (server/settings_api.py). 키나 로그인 정보는 여기에 오지 않는다.
+// 요약을 무엇으로 만드는지(engineNow)는 다른 기기에서도 요약 버튼 옆에 보인다.
+const setPage = document.querySelector('[data-panel="settings"]');
+const setBody = setPage.querySelector(".set-body");
+const SET = "/api/settings";
+let localName = "이 맥의 모델로";  // Claude·Codex가 실패했을 때 대신 쓸 Ollama가 있는 곳
+let setTab = "view", setData = null, pullTimer = null;
+const jsonReq = (method, body) => ({ method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+const gb = n => n == null ? "확인 못 함" : `${(n / 1e9).toFixed(n < 1e10 ? 1 : 0)}GB`;
+const $s = q => setBody.querySelector(q);
+
+// ---------- 요약 버튼 옆: 지금 무엇으로 만드나 ----------
+const engineText = () => !engineNow ? "" : engineNow.label + (engineNow.company ? ` · 회의 글을 ${engineNow.company}에 보내요` : engineNow.remote ? " · 회의 글을 그 컴퓨터로 보내요" : "");
+function takeSettings(d) {
+  setData = d;
+  engineNow = d.summary;
+  localName = d.local_mac ? "이 맥의 모델로" : "다른 컴퓨터의 Ollama로";
+  document.querySelectorAll(".by-engine").forEach(e => { e.textContent = engineText(); });
+  return d;
+}
+async function loadEngine() {
+  try { takeSettings(await safeFetchJson(SET, undefined, 1)); } catch { /* 다음에 다시 */ }
+}
+loadEngine();
+document.addEventListener("visibilitychange", () => { if (!document.hidden) loadEngine(); });
+
+// ---------- 틀 ----------
+setBtn.addEventListener("click", () => openSettings());
+setPage.querySelectorAll(".set-seg button").forEach(b => b.addEventListener("click", () => openSettings(b.dataset.s)));
+function openSettings(tab = setTab) {
+  setTab = tab;
+  if (page !== "settings") showTab("settings");
+  setPage.querySelectorAll(".set-seg button").forEach(b => { b.classList.toggle("active", b.dataset.s === tab); b.setAttribute("aria-pressed", String(b.dataset.s === tab)); });
+  clearTimeout(pullTimer);
+  if (tab === "view") return drawView();
+  if (!canListen) { setBody.innerHTML = `<div class="set-card"><p>AI 연결과 모델은 이 노트북에서 localhost 주소로 열었을 때만 보고 바꿀 수 있어요.</p>${engineNow ? `<p class="sub">지금 요약에 쓰는 모델: ${escapeHtml(engineText())}</p>` : ""}</div>`; return; }
+  setBody.innerHTML = `<div class="empty-hint">확인하는 중...</div>`;
+  (tab === "ai" ? drawAi() : drawModels()).catch(e => { if (setTab === tab) setBody.innerHTML = `<p class="error-text">설정을 읽지 못했어요: ${escapeHtml(e.message)}</p>`; });
+}
+// 바꾸기 하나: 서버에 보내고, 성공하면 다시 그린다
+async function setDo(btn, req, done, after = () => openSettings()) {
+  const t = btn && btn.textContent;
+  if (btn) { btn.disabled = true; if (btn.matches("button")) btn.textContent = "잠시만요..."; }
+  try {
+    const d = await req();
+    if (d && "summary" in d) takeSettings(d);
+    if (done) setStatus(done);
+    await after(d);
+  } catch (e) {
+    setStatus(e.message);
+    if (btn && btn.isConnected) { btn.disabled = false; if (btn.matches("button")) btn.textContent = t; else openSettings(); }
+  }
+}
+
+// ---------- 화면 ----------
+function drawView() {
+  setBody.innerHTML = `<div class="set-card"><h2>글자 크기</h2><div class="set-row"><button class="btn fs-down" aria-label="글자 작게">−</button><output aria-live="polite"></output><button class="btn fs-up" aria-label="글자 크게">+</button>
+    <button class="btn btn-text fs-base">기본으로</button></div><p class="sub">이 브라우저에만 기억해요. 실시간 번역의 큰 글씨는 바뀌지 않아요.</p></div>`;
+  const draw = () => {
+    const n = fontSize();
+    $s("output").textContent = n + "px";
+    $s(".fs-down").disabled = n <= FONT.min;
+    $s(".fs-up").disabled = n >= FONT.max;
+    $s(".fs-base").disabled = n === FONT.base;
+  };
+  [[".fs-down", () => fontSize() - 1], [".fs-up", () => fontSize() + 1], [".fs-base", () => FONT.base]].forEach(([q, n]) => $s(q).addEventListener("click", () => { setFontSize(n()); draw(); }));
+  draw();
+}
+
+// ---------- AI 연결 ----------
+const state = (on, t) => `<span class="set-state${on ? " on" : ""}">${t}</span>`;
+async function drawAi(fresh) {
+  const [ai, ol, pull, now] = await Promise.all([safeFetchJson(`${SET}/ai${fresh ? "?fresh=true" : ""}`, undefined, 0), safeFetchJson(SET + "/ollama", undefined, 0), safeFetchJson(SET + "/ollama/pull", undefined, 0), safeFetchJson(SET, undefined, 0)]);
+  takeSettings(now);
+  if (setTab !== "ai" || page !== "settings") return;
+  const cli = name => {
+    const s = ai.cli && ai.cli[name], label = name === "claude" ? "Claude" : "Codex", on = now.connected.includes(name), using = engineNow && engineNow.backend === name;
+    const head = t => `<h2>${label} ${t}</h2><p class="sub">이 맥에 깔린 ${name} 프로그램과 거기에 된 로그인을 그대로 써요. 요약에만 쓰고, 고르기 전에는 아무것도 보내지 않아요.</p>`;
+    if (!s) return `<div class="set-card">${head(state(false, "확인 못 함"))}<p class="error-text">${escapeHtml(ai.why || "")}</p></div>`;
+    const why = !s.installed ? `이 맥에 ${name} 프로그램이 없어요.` : !s.logged_in ? `로그인이 안 돼 있어요. 터미널에서 <code>${escapeHtml(s.login_cmd)}</code> 를 실행한 뒤 '다시 확인'을 눌러 주세요.` : "";
+    return `<div class="set-card" data-cli="${name}">${head(state(on && !why, on ? (why ? "연결됨 · 로그인 필요" : using ? "연결됨 · 요약에 쓰는 중" : "연결됨") : "연결 안 함"))}
+      <p>${s.installed ? `설치됨 ${escapeHtml(s.version)} · ${s.logged_in ? `로그인됨${s.method ? ` (${escapeHtml(s.method)})` : ""}` : "로그인 안 됨"}` : "설치 안 됨"}</p>${why ? `<p>${why}</p>` : ""}
+      <div class="set-btns">${on ? `<button class="btn cli-off">연결 끊기</button>` : `<button class="btn btn-primary cli-on"${why ? " disabled" : ""}>연결</button>`}
+        <button class="btn cli-check" title="'안녕' 한마디만 보내 답이 오는지 봐요"${why || !on ? " disabled" : ""}>연결 확인</button></div><p class="sub cli-out" role="status">${on && !using ? "요약에 쓰려면 '모델'에서 요약 모델을 바꿔 주세요." : ""}</p></div>`;
+  };
+  const t = ai.translate, cloud = [["Claude", "claude", t.claude_key, t.claude_model, "ANTHROPIC_API_KEY"], ["OpenAI", "openai", t.openai_key, t.openai_model, "OPENAI_API_KEY"]];
+  setBody.innerHTML = cli("claude") + cli("codex") + `
+    <div class="set-btns"><button class="btn ai-fresh">설치·로그인 다시 확인</button></div>
+    <div class="set-card"><h2>Ollama ${state(ol.ok, ol.ok ? `연결됨 · 모델 ${ol.models.length}개` : "연결 안 됨")}</h2><p class="sub">내 컴퓨터에서 AI 모델을 돌리는 프로그램이에요. 요약, 번역, 용어집이 써요.</p>
+      <form class="set-form ol-url"><label>주소 <input name="url" value="${attr(ol.url)}" autocomplete="off" spellcheck="false" inputmode="url"></label><button class="btn">저장하고 확인</button></form>
+      ${ol.this_mac ? "" : `<p class="sum-warn">이 맥 밖의 컴퓨터예요. 요약·번역할 회의 글이 그 컴퓨터로 가요.</p>`}${ol.ok ? "" : `<p class="error-text">${escapeHtml(ol.why)}</p>`}
+      <h3>깔린 모델</h3><ul class="ol-list">${ol.models.map(m => `<li><span>${escapeHtml(m.name)}</span><span class="sub">${gb(m.size)}</span></li>`).join("") || `<li class="sub">없음</li>`}</ul>
+      <h3>새 모델 받기</h3><form class="set-form ol-new"><label>이름 <input name="name" placeholder="예: gemma4:12b" autocomplete="off" spellcheck="false" autocapitalize="off"></label><button class="btn"${ol.ok ? "" : " disabled"}>크기 확인</button></form>
+      <p class="sub">이름은 <a href="https://ollama.com/search" target="_blank" rel="noreferrer">ollama.com</a>에서 찾아요. 크기를 보고 [받기]를 눌러야 받아요.</p><div class="ol-look"></div></div>
+    <div class="set-card"><h2>클라우드 번역 ${state(t.backend === "claude" || t.backend === "openai", t.backend === "claude" || t.backend === "openai" ? "켜짐" : "꺼짐")}</h2>
+      <p>${cloud.map(([n, b, key, m]) => `${n}: ${key ? "키 있음" : "키 없음"}${t.backend === b ? " · 쓰는 중" : ""} (${escapeHtml(m)})`).join("<br>")}</p>
+      <details><summary>켜는 방법</summary><p class="sub">실시간 번역을 인터넷의 모델로 하는 방식이에요. 화면에서는 켤 수 없어요. 프로그램 폴더의 <code>.env</code>에 <code>TRANSLATE_BACKEND=claude</code>(또는 <code>openai</code>)와 <code>${cloud[0][4]}</code>(또는 <code>${cloud[1][4]}</code>)를 적고 <code>./vn.sh restart --local</code> 로 다시 시작해요. 켜면 받아쓴 문장과 바로 앞 몇 줄, 용어가 그 회사로 가요. 소리는 보내지 않아요. 위의 Claude·Codex 연결과는 따로예요.</p></details></div>`;
+
+  $s(".ai-fresh").addEventListener("click", e => { e.target.disabled = true; e.target.textContent = "확인하는 중..."; drawAi(true).catch(x => setStatus(x.message)); });
+  setBody.querySelectorAll("[data-cli]").forEach(card => {
+    const name = card.dataset.cli, label = name === "claude" ? "Claude" : "Codex", on = (q, f) => { const b = card.querySelector(q); if (b) b.addEventListener("click", () => f(b)); };
+    on(".cli-on", b => {
+      const known = now.consent.includes(name);
+      if (!known && !confirm(`요약 모델로 ${label}를 고르면 회의 글, 제목, 메모, 용어가 ${now.company[name]}${name === "codex" ? "로" : "으로"} 전송돼요. 소리는 보내지 않아요.\n\n연결할까요? (연결만으로는 보내지 않아요)`)) return;
+      setDo(b, () => safeFetchJson(`${SET}/ai/${name}`, jsonReq("POST", { ok: true }), 0), `${label}를 연결했어요. '모델'에서 요약 모델로 고르면 써요.`);
+    });
+    on(".cli-off", b => setDo(b, () => safeFetchJson(`${SET}/ai/${name}`, { method: "DELETE" }, 0), `${label} 연결을 끊었어요. ${label} 프로그램의 로그인은 그대로예요.`));
+    on(".cli-check", b => setDo(b, () => safeFetchJson(`${SET}/ai/${name}/check`, jsonReq("POST"), 0), "", r => {
+      card.querySelector(".cli-out").textContent = `답이 왔어요${r.model ? ` · ${r.model}` : ""} · ${r.sec}초`;
+      b.disabled = false;
+      b.textContent = "연결 확인";
+    }));
+  });
+  $s(".ol-url").addEventListener("submit", e => {
+    e.preventDefault();
+    const url = e.target.url.value.trim(), b = e.target.querySelector("button"), put = ok => safeFetchJson(SET, jsonReq("PUT", { ollama_url: url, ok }), 0);
+    setDo(b, () => put(false).catch(x => {
+      if (!x.message.startsWith("이 맥 밖의")) throw x;
+      if (!confirm(`${url}\n\n이 맥 밖의 주소예요. 저장하면 요약·번역할 회의 글이 그 컴퓨터로 전송돼요. 바꿀까요?`)) throw new Error("주소를 바꾸지 않았어요");
+      return put(true);
+    }), "Ollama 주소를 저장했어요. 다음 요약·번역부터 써요.");
+  });
+  $s(".ol-new").addEventListener("submit", e => {
+    e.preventDefault();
+    const name = e.target.name.value.trim(), b = e.target.querySelector("button");
+    if (name) setDo(b, () => safeFetchJson(`${SET}/ollama/size?name=${encodeURIComponent(name)}`, undefined, 0), "", r => { b.disabled = false; b.textContent = "크기 확인"; drawLook(r); });
+  });
+  if (pull.state) drawPull(pull);
+}
+
+function drawLook(r) {
+  const notes = [r.have && "이미 깔려 있어요. 받으면 새 버전으로 바뀔 수 있어요.", !r.this_mac && "다른 컴퓨터에 받아요. 그 컴퓨터의 남은 용량은 알 수 없어요.", r.full && "남은 용량이 모자라요.",
+    r.heavy === "too" && `이 맥의 메모리(${Math.round(r.mem / 2 ** 30)}GB)로는 돌지 않을 수 있어요.`, r.heavy === "heavy" && `이 맥의 메모리(${Math.round(r.mem / 2 ** 30)}GB)에 무거워요. 요약하는 동안 다른 프로그램이 느려질 수 있어요.`].filter(Boolean);
+  $s(".ol-look").innerHTML = `<div class="ol-box"><b>${escapeHtml(r.name)}</b><p>받을 크기 ${gb(r.size)} · 남은 용량 ${gb(r.free)}</p>${notes.map(n => `<p class="sum-warn">${n}</p>`).join("")}
+    <div class="set-btns"><button class="btn btn-primary ol-get"${r.full ? " disabled" : ""}>받기</button></div></div>`;
+  $s(".ol-get").addEventListener("click", e => setDo(e.target, () => safeFetchJson(SET + "/ollama/pull", jsonReq("POST", { name: r.name }), 0), "", drawPull));
+}
+function drawPull(p) {
+  const box = $s(".ol-look"), pct = p.total ? Math.min(100, Math.floor(p.done / p.total * 100)) : 0;
+  if (!box || setTab !== "ai" || page !== "settings") return;
+  const end = { done: "다 받았어요. '모델'에서 고를 수 있어요.", stopped: "받기를 취소했어요. 다시 받으면 이어서 받아요.", error: `받지 못했어요: ${p.error || ""}` }[p.state];
+  box.innerHTML = `<div class="ol-box" role="status"><b>${escapeHtml(p.name)}</b>${end ? `<p${p.state === "error" ? ` class="error-text"` : ""}>${escapeHtml(end)}</p>`
+    : `<div class="progress"><i style="width:${pct}%"></i></div><p class="sub">${gb(p.done)} / ${gb(p.total)} (${pct}%)</p><div class="set-btns"><button class="btn ol-stop">취소</button></div>`}</div>`;
+  if (end) return;
+  box.querySelector(".ol-stop").addEventListener("click", e => setDo(e.target, () => safeFetchJson(SET + "/ollama/pull", { method: "DELETE" }, 0), "", () => {}));
+  pullTimer = setTimeout(async () => {
+    try {
+      const n = await safeFetchJson(SET + "/ollama/pull", undefined, 2);
+      if (n.state === "done" && setTab === "ai" && page === "settings") drawAi(); else drawPull(n);
+    } catch (e) { setStatus("받기 상태를 읽지 못했어요: " + e.message); }
+  }, 1000);
+}
+
+// ---------- 모델 ----------
+async function drawModels() {
+  const [r, ol, now] = await Promise.all([safeFetchJson(SET + "/models", undefined, 0), safeFetchJson(SET + "/ollama", undefined, 0), safeFetchJson(SET, undefined, 0)]);
+  const ai = now.connected.length ? await safeFetchJson(SET + "/ai", undefined, 0) : null;  // 고를 수 있는 모델 이름. 연결했을 때만 묻는다
+  takeSettings(now);
+  if (setTab !== "models" || page !== "settings") return;
+  const names = [...new Set([...ol.models.map(m => m.name)])], here = ol.this_mac ? "이 맥 (Ollama, GPU)" : "다른 컴퓨터 (Ollama)";
+  const opt = (v, t, cur, off) => `<option value="${attr(v)}"${v === cur ? " selected" : ""}${off ? " disabled" : ""}>${escapeHtml(t)}</option>`;
+  const oll = (cur, pre = "") => [...names, ...(names.includes(cur) ? [] : [cur])].map(n => opt(pre + n, n + (names.includes(n) ? "" : ol.ok ? " (깔려 있지 않음)" : ""), pre + cur, !names.includes(n))).join("");
+  const eng = now.summary, cur = !eng ? "" : eng.backend === "ollama" ? "ollama|" + now.summary_model : eng.backend === "anthropic" ? "anthropic|" : `${eng.backend}|${now[eng.backend + "_model"]}`;
+  const sumSel = `<select class="md-sum" aria-label="요약 모델">${!eng ? opt("", "꺼짐 (.env의 SUMMARY_BACKEND=off)", "") : eng.backend === "anthropic" ? opt("anthropic|", eng.label + " (.env)", cur) : ""}
+    <optgroup label="${ol.this_mac ? "이 맥" : "다른 컴퓨터"} (Ollama)">${oll(now.summary_model, "ollama|").replace(/ selected/, m => cur.startsWith("ollama|") ? m : "")}</optgroup>
+    ${now.connected.map(n => { const label = n === "claude" ? "Claude" : "Codex", list = (ai && ai.cli && ai.cli[n].models) || [], own = now[n + "_model"];
+      return `<optgroup label="${label} (인터넷, ${now.company[n]})">${["", ...new Set([...list, ...(own ? [own] : [])])].map(m => opt(`${n}|${m}`, `${label} · ${m || "기본 모델"}`, cur)).join("")}</optgroup>`; }).join("")}</select>`;
+  const cloud = r.translate === "claude" || r.translate === "openai";
+  const live = r.live && r.live.engine === "whisper" ? "Whisper large-v3-turbo" : "Apple 받아쓰기";
+  const wh = !r.whisper || /whisper-large-v3-turbo$/.test(r.whisper) ? "Whisper large-v3-turbo" : r.whisper.split("/").pop();
+  const rows = [
+    ["말하는 동안 받아쓰기", live, "이 맥", "녹음하면서 화면에 글을 보여 줄 때", live[0] === "A" ? "macOS에 든 기능이라 고를 수 없어요. 한국어 언어팩이 없으면 Whisper로 바뀌어요." : `지금은 Whisper로 해요${r.live.reason ? ` (${escapeHtml(r.live.reason)})` : ""}.`],
+    ["텍스트로 만들기", wh, "이 맥 (GPU)", "[텍스트로 만들기]를 눌러 녹음 전체를 다시 들을 때. 실시간 번역에서 외국어를 한 번 더 확인할 때", "바꿀 수 없어요"],
+    ["말소리 찾기", "Silero VAD", "이 맥 (CPU)", "조용한 곳을 건너뛰고, 없는 말을 지어낸 줄을 걸러 낼 때", "바꿀 수 없어요"],
+    ["화자 구분", r.speaker === "ecapa" ? "ECAPA" : "CAM++", "이 맥 (CPU)", "누가 말했는지 목소리로 나눌 때", "바꿀 수 없어요"],
+    ["번역 초벌", "NLLB 600M", "이 맥 (CPU)", "실시간 번역에서 말이 끝나기 전 흐리게 보이는 번역", "바꿀 수 없어요. 비상업용으로만 쓸 수 있는 모델이에요."],
+    ["번역 다듬기", cloud ? `${r.translate === "claude" ? "Claude" : "OpenAI"} (실패하면 ${escapeHtml(r.translate_model)})` : r.translate === "off" ? "꺼짐" : `<select class="md-tr" aria-label="번역 모델">${oll(now.translate_model)}</select>`, cloud ? "인터넷" : here, "실시간 번역에서 말이 끝난 뒤 크게 보이는 번역. 외국어 줄에 한국어 번역을 붙일 때", cloud || r.translate === "off" ? ".env의 TRANSLATE_BACKEND로 정해요" : "모델 칸에서 골라요. 다음 번역부터 써요."],
+    ["요약", sumSel, !eng ? "-" : eng.company ? `인터넷 (${eng.company})` : here, "[요약 만들기]를 눌러 간략·상세 요약을 만들 때", "모델 칸에서 골라요. 다음 요약부터 써요. Claude·Codex는 'AI 연결'에서 연결하면 보여요."],
+    ["용어집 채우기", escapeHtml(r.glossary_model || "꺼짐"), here, "요약을 처음 만든 뒤 회의 글에서 업무 용어를 고를 때", "요약에 고른 Ollama 모델을 같이 써요. 요약을 Claude·Codex로 해도 이 일은 Ollama가 해요."],
+  ];
+  const heads = ["하는 일", "지금 쓰는 모델", "도는 곳", "언제 쓰나", "바꾸는 방법"];
+  setBody.innerHTML = `${r.worker ? "" : `<p class="set-note">지금 추론 워커가 꺼져 있어요. 받아쓰기, 화자 구분, 번역, Claude·Codex가 되지 않아요. 터미널에서 <code>./vn.sh worker start</code> 로 켜 주세요.</p>`}
+    ${ol.ok ? "" : `<p class="set-note">${escapeHtml(ol.why)}</p>`}
+    <table class="md"><thead><tr>${heads.map(h => `<th scope="col">${h}</th>`).join("")}</tr></thead><tbody>${rows.map(row => `<tr>${row.map((c, i) => i ? `<td data-h="${heads[i]}">${c}</td>` : `<th scope="row">${c}</th>`).join("")}</tr>`).join("")}</tbody></table>
+    <div class="set-card"><h2>바꾸는 순서</h2><ol><li>'AI 연결'에서 Claude·Codex를 연결하거나 Ollama에 새 모델을 받아요.</li><li>위 표에서 '요약'이나 '번역 다듬기'의 모델을 골라요.</li><li>다음에 만드는 것부터 그 모델을 써요. 만들고 있던 요약과 번역은 처음 고른 모델로 끝나요.</li></ol>
+      <p class="sub">요약을 Claude나 Codex로 고르면 회의 글이 인터넷으로 나가요. 나머지 일은 바뀌지 않아요.</p></div>
+    <div class="set-btns"><button class="btn danger set-reset"${now.saved ? "" : " disabled"}>처음 설정으로</button><span class="sub">모델, Ollama 주소, Claude·Codex 연결을 처음으로 돌려요. 글자 크기와 회의는 그대로예요.</span></div>`;
+  const put = (el, body, done) => setDo(el, () => safeFetchJson(SET, jsonReq("PUT", body), 0), done);
+  $s(".md-sum").addEventListener("change", e => {
+    const [b, m] = e.target.value.split(/\|(.*)/s);
+    if (!b || b === "anthropic") return;
+    put(e.target, { summary_backend: b, [b === "ollama" ? "summary_model" : b + "_model"]: m }, b === "ollama" ? "다음 요약부터 이 모델로 만들어요." : `다음 요약부터 회의 글을 ${now.company[b]}에 보내 만들어요.`);
+  });
+  if ($s(".md-tr")) $s(".md-tr").addEventListener("change", e => put(e.target, { translate_model: e.target.value }, "다음 번역부터 이 모델로 해요."));
+  $s(".set-reset").addEventListener("click", e => {
+    if (confirm("모델, Ollama 주소, Claude·Codex 연결을 처음 설정으로 돌릴까요? 받은 모델과 각 프로그램의 로그인은 지워지지 않아요.")) setDo(e.target, () => safeFetchJson(SET + "/reset", jsonReq("POST"), 0), "처음 설정으로 돌렸어요.");
+  });
+}

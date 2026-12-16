@@ -1996,7 +1996,7 @@ function renderResult(data) {
     summaryEl.innerHTML = `<div class="empty-hint">${data.translating ? "번역이 끝나면 요약을 만들 수 있어요." : "요약을 만드는 중이에요." + (hasSummary(data) ? " 아래는 앞서 만든 요약이에요." : "")}</div>`
       + (hasSummary(data) ? summaryHtml(data, true) : "");
   } else if (data.status === "done") {
-    const err = data.summary_error ? `<p class="error-text">요약을 만들지 못했어요: ${escapeHtml(data.summary_error)}</p>` : "";
+    const err = data.summary_error && !(data.summary_fail || {}).stopped ? `<p class="error-text">요약을 만들지 못했어요: ${escapeHtml(data.summary_error)}</p>` : "";
     summaryEl.innerHTML = err + langNote + (hasSummary(data) ? summaryHtml(data)
       : (err ? "" : `<div class="empty-hint">아직 요약이 없어요. 글과 화자를 확인한 뒤 '요약 만들기'를 눌러 주세요.</div>`))
       + glossaryFixHtml(data) + glossaryAddedHtml(data);
@@ -2017,12 +2017,14 @@ function drawStep(data, opened) {
   const st = data.status;
   stepBar.hidden = !data.id || !!rec;
   if (stepBar.hidden) return;
+  const cli = { claude: "Claude", codex: "Codex" }[st === "summarizing" ? (data.summary_run || {}).backend : (data.summary_fail || {}).by], by = `<span class="step-sub by-engine">${escapeHtml(engineText())}</span>`;
   if (PENDING.has(st)) {
     const why = st === "converting" ? "올린 파일에서 소리를 뽑는 중" : st === "queued" ? "차례를 기다리는 중 (실시간 받아쓰기 중인 녹음이 있으면 끝난 뒤 시작해요)"
       : st === "summarizing" ? (data.summary_wait ? "실시간 녹음이 끝나면 시작해요 (같은 GPU를 써서 기다려요)"
-        : data.translating ? "외국어로 말한 줄을 한국어로 번역하는 중" : "요약하는 중" + (data.summary_step ? ` (${data.summary_step.join("/")}단계)` : "")) : "";
+        : data.translating ? "외국어로 말한 줄을 한국어로 번역하는 중" : (cli ? `${cli}로 요약하는 중` : "요약하는 중") + (data.summary_step ? ` (${data.summary_step.join("/")}단계)` : "")) : "";
     stepBar.innerHTML = `<div class="nx">${st === "transcribing" ? `<b>녹음 전체를 들으며 글로 만드는 중이에요.</b>${progressHtml(data)}`
-      : `<div class="progress indet"><i></i></div><div class="progress-text">${why}...</div>`}</div>`;
+      : `<div class="progress indet"><i></i></div><div class="progress-text">${why}...</div>`}</div>${cli ? `<button class="btn sum-stop">중지</button>` : ""}`;
+    if (cli) stepBar.querySelector(".sum-stop").addEventListener("click", e => { e.target.disabled = true; act(safeFetchJson(`/api/recordings/${data.id}/summary/stop`, { method: "POST" }, 0), "요약을 멈추는 중..."); });
   } else if (st === "recorded") {
     if (!opened && stepBar.querySelector(".make-text")) return;  // 고르던 값을 그대로 둔다
     const cur = (data.stt_langs || ["ko"]).join(",");
@@ -2040,10 +2042,15 @@ function drawStep(data, opened) {
   } else if (st === "error") {
     stepBar.innerHTML = `<div class="nx"><span class="error-text">처리하지 못했어요: ${escapeHtml(data.error || "알 수 없는 오류")}</span></div><button class="btn btn-primary retry-go">다시 시도</button>`;
     stepBar.querySelector(".retry-go").addEventListener("click", () => retryRecording(data.id));
+  } else if (st === "done" && data.summary_error && cli) {
+    // Claude·Codex가 실패하면 몰래 다른 곳으로 보내지 않는다. 이 맥의 모델로 할지 여기서 고른다
+    stepBar.innerHTML = `<div class="nx">${data.summary_fail.stopped ? `${cli} 요약을 멈췄어요.` : `${cli}로 요약하지 못했어요. 회의 글은 그대로 있어요.`} ${by}</div><button class="btn sum-again">다시 만들기</button><button class="btn btn-primary sum-local">${localName} 만들기</button>`;
+    stepBar.querySelector(".sum-again").addEventListener("click", () => askSummary(data, data.summary_fail.what));
+    stepBar.querySelector(".sum-local").addEventListener("click", () => askSummary(data, data.summary_fail.what, true));
   } else if (st === "done" && data.transcript && !hasSummary(data)) {
-    stepBar.innerHTML = `<div class="nx">화자 이름을 확인한 뒤 요약을 만드세요.</div><button class="btn btn-primary make-sum">요약 만들기</button>`;
+    stepBar.innerHTML = `<div class="nx">화자 이름을 확인한 뒤 요약을 만드세요. ${by}</div><button class="btn btn-primary make-sum">요약 만들기</button>`;
   } else if (st === "done" && data.summary_stale) {
-    stepBar.innerHTML = `<div class="nx">대화가 바뀌었어요. <span class="step-sub">지금 요약은 바뀌기 전 대화로 만든 거예요.</span></div><button class="btn btn-primary make-sum">요약 다시 만들기</button>`;
+    stepBar.innerHTML = `<div class="nx">대화가 바뀌었어요. <span class="step-sub">지금 요약은 바뀌기 전 대화로 만든 거예요.</span> ${by}</div><button class="btn btn-primary make-sum">요약 다시 만들기</button>`;
   } else stepBar.hidden = true;
   const mb = stepBar.querySelector(".make-sum");
   if (mb) mb.addEventListener("click", () => askSummary(data));
@@ -2338,7 +2345,7 @@ function noteMenu(anchor) {
     done && d.voices ? [{ label: "화자 수 다시 맞추기", run: () => { spkOpen = d.id; renderSpeakerPicker(d); } }] : [],
     [...((done || d.status === "error") && d.mode !== "translate" && !d.audio_deleted ? [{ label: "텍스트 다시 만들기", run: () => toggleReprocPanel(d) }] : []),
       ...(done && d.prev ? [{ label: "다시 만들기 전 텍스트로 되돌리기", run: () => restoreRecording(d.id) }] : []),
-      ...(text && s ? [{ label: "요약 다시 만들기", run: () => askSummary(d) }] : []),
+      ...(text && s ? [{ label: `요약 다시 만들기${engineNow ? ` (${engineNow.label})` : ""}`, run: () => askSummary(d) }] : []),
       ...(sum.length ? [{ label: "요약 되돌리기 ›", keep: true, run: () => openMenu(anchor, [{ label: "‹ 뒤로", keep: true, run: back }, { head: SUM_NAMES[sumTab.kind] }, ...sum]) }] : [])],
     [...(s && !wideScreen.matches ? [{ label: "요약 복사", run: () => copySummary(document.querySelector(".head-copy"), d, sumKind(d)) }] : []),
       ...(text ? [{ label: "파일로 내보내기 ›", keep: true, run: () => openMenu(anchor, [{ label: "‹ 뒤로", keep: true, run: back },
@@ -2415,7 +2422,7 @@ trashBtn.addEventListener("click", () => {
   trashBtn.querySelector(".trash-x").hidden = !trashOpen;
 });
 
-// ---------- 설정: 글자 크기 (이 브라우저에 기억한다. index.html 머리의 짧은 스크립트가 처음 그리기 전에 입힌다) ----------
+// ---------- 글자 크기 (설정 화면은 settings.js. 이 브라우저에 기억한다. index.html 머리의 짧은 스크립트가 처음 그리기 전에 입힌다) ----------
 const FONT = { min: 13, max: 18, base: 15 };
 const fontSize = () => parseFloat(document.documentElement.style.fontSize) || FONT.base;
 function setFontSize(n) {
@@ -2425,23 +2432,7 @@ function setFontSize(n) {
   document.querySelectorAll(".line-editor textarea, .big-title, .note-card .nf-note").forEach(autoGrow);
 }
 const setBtn = document.querySelector(".set-btn");
-setBtn.addEventListener("click", () => {
-  openPop(setBtn, `<b>설정</b><div class="set-row"><span>글자 크기</span><button class="btn fs-down" aria-label="글자 작게">−</button><output aria-live="polite"></output><button class="btn fs-up" aria-label="글자 크게">+</button></div>
-    <button class="btn fs-base">기본으로</button>`);
-  const draw = () => {
-    const n = fontSize();
-    popEl.querySelector("output").textContent = n + "px";
-    popEl.querySelector(".fs-down").disabled = n <= FONT.min;
-    popEl.querySelector(".fs-up").disabled = n >= FONT.max;
-    popEl.querySelector(".fs-base").disabled = n === FONT.base;
-    placePop(setBtn);
-  };
-  const set = n => { setFontSize(n); draw(); };
-  popEl.querySelector(".fs-down").addEventListener("click", () => set(fontSize() - 1));
-  popEl.querySelector(".fs-up").addEventListener("click", () => set(fontSize() + 1));
-  popEl.querySelector(".fs-base").addEventListener("click", () => set(FONT.base));
-  draw();
-});
+let engineNow = null;  // 요약을 무엇으로 만드나 {backend, label, company, remote} (settings.js가 채운다)
 listSelect.addEventListener("change", () => setListFilter(listSelect.value));
 document.querySelector(".list-more").addEventListener("click", e => {
   e.stopPropagation();
@@ -2483,6 +2474,7 @@ function drawHistory() {
   histListEl.innerHTML = rows(filtered()) || `<div class="empty-hint">${empty}</div>`;
   trashListEl.innerHTML = rows(allItems.filter(i => i.deleted_at)) || `<div class="empty-hint">휴지통이 비어 있어요.</div>`;
   drawLists();
+  drawCal();
 
   sidebarEl.querySelectorAll(".hist-item").forEach(el => {
     const i = allItems.find(x => x.id === el.dataset.id);
@@ -2546,7 +2538,7 @@ async function loadHistory() {
   drawHistory();
 }
 
-// 화면 전환: new(새 녹음) | notes(회의, 녹음 중 화면) | translate | glossary. 녹음 중에도 바꿀 수 있고, 바꿔도 녹음과 화면 갱신은 계속된다.
+// 화면 전환: new(새 녹음) | notes(회의, 녹음 중 화면) | translate | glossary | settings. 녹음 중에도 바꿀 수 있고, 바꿔도 녹음과 화면 갱신은 계속된다.
 function showTab(name) {
   if (name !== page && page === "notes") { stopSound(); stopPick(); }
   if (name !== page && !rec && (name === "new" || name === "translate")) setStatus("");  // 지난 알림이 글로 남지 않게
@@ -2557,7 +2549,8 @@ function showTab(name) {
   document.querySelectorAll(".page").forEach(p => p.hidden = p.dataset.panel !== name);
   sidebarEl.classList.toggle("on-new", name === "new");
   sidebarEl.classList.remove("open");
-  sidebarEl.querySelectorAll(".hist-item").forEach(e => e.classList.toggle("active", name === "notes" && e.dataset.id === viewedId));
+  setBtn.classList.toggle("active", name === "settings");
+  sidebarEl.querySelectorAll(".hist-item, .cal-item").forEach(e => e.classList.toggle("active", name === "notes" && e.dataset.id === viewedId));
   if (name === "notes") autoGrow(titleEl);  // 감춰진 동안에는 높이를 못 잰다
 }
 document.querySelectorAll(".tab").forEach(tab => tab.addEventListener("click", () => showTab(tab.dataset.tab)));

@@ -77,10 +77,72 @@
   .trash-list { max-height: 36vh; overflow-y: auto; padding: 4px; }
   .trash-list .hist-item:hover { background: #ead5d2; }
   .trash .meta, .trash .trash-note, .trash .hi-more, .trash .empty-hint { color: #5f5452; }
+  /* 달력: 녹음한 날은 점, 여럿이면 개수 */
+  .side-seg button { padding: 4px 9px; font-size: max(12px, 0.8125rem); }
+  .cal { flex: 1; overflow-y: auto; margin: 4px 0 12px; min-height: 60px; }
+  .cal-head { display: flex; align-items: center; }
+  .cal-head b { flex: 1; text-align: center; color: var(--head); white-space: nowrap; }
+  .cal-head .btn { padding: 6px 9px; }
+  .cal-week, .cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); text-align: center; }
+  .cal-week { color: var(--muted); font-size: 12px; padding: 4px 0; }
+  .cal-grid button { border: none; background: none; border-radius: var(--r); padding: 3px 0 2px; height: 42px; display: flex; flex-direction: column; align-items: center; font-size: max(12px, 0.875rem); line-height: 1.4; font-variant-numeric: tabular-nums; }
+  .cal-grid button:hover { background: var(--hover); }
+  .cal-grid button.today { font-weight: 700; color: var(--accent); }
+  .cal-grid button.sel, .cal-grid button.sel:hover { background: var(--accent); color: #fff; }
+  .cal-grid i { width: 6px; height: 6px; margin-top: 4px; border-radius: 99px; background: var(--accent); font-style: normal; }
+  .cal-grid i.n { width: auto; min-width: 16px; height: 15px; margin-top: 0; padding: 0 4px; color: #fff; font-size: 11px; line-height: 15px; font-weight: 600; }
+  .cal-grid .sel i { background: #fff; }
+  .cal-grid .sel i.n { color: var(--accent); }
+  .cal-sel { padding: 10px 10px 4px; margin-top: 6px; border-top: 1px solid var(--border); color: var(--muted); font-size: max(12px, 0.8125rem); font-weight: 600; }
+  .cal-list .empty-hint { padding: 4px 10px; }
+  .cal-item { display: flex; gap: 10px; width: 100%; text-align: left; border: none; background: none; border-radius: var(--r); padding: 8px 10px; }
+  .cal-item:hover { background: var(--hover); }
+  .cal-item.active { background: var(--accent-soft); }
+  .cal-hm { color: var(--muted); font-variant-numeric: tabular-nums; }
+
+  /* 설정 화면 */
+  .set-body { max-width: 980px; display: grid; gap: 14px; justify-items: stretch; }
+  .set-card { border: 1px solid var(--border); border-radius: var(--rl); padding: 16px 18px; }
+  .set-card h2 { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 4px; font-size: 1.0625rem; color: var(--head); }
+  .set-card h3 { margin: 16px 0 4px; font-size: max(13px, 0.875rem); color: var(--head); }
+  .set-card p { margin: 6px 0; }
+  .set-card ol { margin: 6px 0; padding-left: 20px; }
+  .set-card a { color: var(--accent); }
+  .set-card summary { cursor: pointer; color: var(--accent); }
+  .set-body code { background: var(--sidebar); border-radius: 6px; padding: 1px 6px; font-size: 0.92em; }
+  .set-state { font-size: max(12px, 0.8125rem); font-weight: 600; color: var(--muted); background: var(--sidebar); border-radius: 99px; padding: 2px 10px; }
+  .set-state.on { color: #14653a; background: #e3f5ea; }
+  .set-note { margin: 0; background: #fff4e5; border-radius: var(--r); padding: 10px 14px; }
+  .set-btns { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .set-btns .sub { flex: 1 1 200px; }
+  .set-form { display: flex; align-items: end; gap: 8px; margin: 8px 0; }
+  .set-form label { flex: 1; min-width: 0; color: var(--muted); font-size: max(12px, 0.8125rem); }
+  .set-form input { display: block; width: 100%; margin-top: 3px; border: 1px solid var(--border); border-radius: var(--r); padding: 7px 10px; font-size: 1rem; color: var(--text); background: var(--card); }
+  .ol-list { list-style: none; margin: 0; padding: 0; }
+  .ol-list li { display: flex; justify-content: space-between; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--border); }
+  .ol-box { background: var(--sidebar); border-radius: var(--r); padding: 12px 14px; margin-top: 8px; }
+  .md { width: 100%; border-collapse: collapse; }
+  .md th, .md td { text-align: left; vertical-align: top; padding: 10px 12px 10px 0; border-bottom: 1px solid var(--border); font-weight: 400; }
+  .md thead th { color: var(--muted); font-size: max(12px, 0.8125rem); white-space: nowrap; }
+  .md tbody th { font-weight: 600; color: var(--head); min-width: 6.5em; }
+  .md td { font-size: max(13px, 0.9375rem); }
+  .md td:nth-child(2) { color: var(--head); min-width: 9.5em; }
+  .md td:nth-child(3) { min-width: 5.5em; }
+  .md select { width: 100%; max-width: 230px; border: 1px solid var(--border); border-radius: var(--r); padding: 6px 8px; background: var(--card); }
+  @media (max-width: 860px) {
+    .md thead { display: none; }
+    .md, .md tbody { display: block; }
+    .md tr { display: block; border: 1px solid var(--border); border-radius: var(--rl); padding: 12px 14px; margin-bottom: 10px; }
+    .md tbody th, .md td { display: block; border: none; padding: 2px 0; min-width: 0; }
+    .md td::before { content: attr(data-h); display: block; margin-top: 6px; color: var(--muted); font-size: 12px; }
+    .md select { max-width: none; font-size: 16px; min-height: 44px; }
+    .set-form input { font-size: 16px; }
+    .cal-grid button { height: 46px; }
+    .cal-item, .cal-head .btn { min-height: 44px; }
+  }
   .set-row { display: flex; align-items: center; gap: 8px; margin: 10px 0 8px; }
-  .set-row span { flex: 1; }
   .set-row output { min-width: 3.2em; text-align: center; font-variant-numeric: tabular-nums; }
-  .set-row .btn { width: 40px; height: 40px; padding: 0; font-size: 1.2rem; line-height: 1; }
+  .set-row .fs-down, .set-row .fs-up { width: 40px; height: 40px; padding: 0; font-size: 1.2rem; line-height: 1; }
   .sidebar.on-new .upload-box { display: none; }
   .side-back { display: none; }
 
@@ -602,14 +664,16 @@
   <aside class="sidebar">
     <button class="btn btn-primary new-btn">● 새 녹음</button>
     <div class="list-head"><b>회의 목록</b><select class="list-select" aria-label="회의 묶음 고르기" hidden></select>
-      <button class="hi-more list-more" aria-label="묶음 관리" hidden>⋯</button></div>
+      <button class="hi-more list-more" aria-label="묶음 관리" hidden>⋯</button>
+      <div class="seg side-seg" role="group" aria-label="회의 보는 방법"><button data-v="list">목록</button><button data-v="cal">달력</button></div></div>
     <div class="hist-list"></div>
+    <div class="cal" hidden></div>
     <div class="list-rows" hidden></div>
     <div class="upload-box" hidden><div class="upload-name"></div><div class="progress"><i></i></div><div class="upload-text progress-text"></div><div class="resume-btns"><button class="btn upload-retry" hidden>이어 올리기</button><button class="btn upload-cancel">취소</button></div></div>
     <nav class="nav">
       <button class="btn btn-text tab" data-tab="translate">실시간 번역</button>
       <button class="btn btn-text tab" data-tab="glossary">용어집</button>
-      <button class="btn btn-text set-btn" aria-haspopup="dialog">설정</button>
+      <button class="btn btn-text set-btn">설정</button>
     </nav>
     <!-- 휴지통: 머리를 누르면 아래에서 위로 펼쳐진다 -->
     <section class="trash">
@@ -690,7 +754,7 @@
     <section class="page" data-panel="glossary" hidden>
       <header class="page-head"><button class="btn btn-text ham" aria-label="회의 목록 열기">☰</button><div class="h"><h1>용어집</h1><span class="sub gl-count"></span></div></header>
       <div class="page-body"><div class="gl-card">
-        <div class="gl-meta" style="margin-bottom:10px;">'요약 만들기'를 누를 때 이 컴퓨터의 AI(gemma4)가 받아쓴 글을 읽고 업무 용어를 골라 갱신해요. 받아쓴 글에 실제로 나온 용어만 넣어요.
+        <div class="gl-meta" style="margin-bottom:10px;">'요약 만들기'를 누를 때 이 컴퓨터의 AI(Ollama)가 받아쓴 글을 읽고 업무 용어를 골라 갱신해요. 받아쓴 글에 실제로 나온 용어만 넣어요.
           여기 있는 용어를 힌트로 줘서 다음 녹음부터 영어 약어·전문 용어를 더 정확히 받아써요.
           <span style="color:var(--accent)">■</span> 직접 추가 <span style="color:#047857">■</span> AI가 찾음 · 점선인 것은 길이 한도로 이번 힌트에서 빠진 용어</div>
         <div class="gl-chips"></div>
@@ -698,6 +762,13 @@
         <form class="gl-form"><input name="term" placeholder="용어 직접 추가 (예: VoLTE)" autocomplete="off"><button class="btn" type="submit">추가</button></form>
         <div class="gl-meta gl-history"></div>
       </div></div>
+    </section>
+
+    <!-- 설정 (settings.js) -->
+    <section class="page" data-panel="settings" hidden>
+      <header class="page-head"><button class="btn btn-text ham" aria-label="회의 목록 열기">☰</button><div class="h"><h1>설정</h1></div>
+        <div class="seg set-seg" role="group" aria-label="설정 묶음"><button data-s="view">화면</button><button data-s="ai">AI 연결</button><button data-s="models">모델</button></div></header>
+      <div class="page-body"><div class="set-body"></div></div>
     </section>
 
     <!-- 실시간 번역: 말하는 언어를 감지해 반대 언어로 번역한다 (결과는 data/translations/{id}.json) -->
@@ -735,10 +806,12 @@
 <button class="toast" hidden></button>
 
 <!-- v는 화면을 크게 바꿨을 때 올린다 (브라우저에 남은 옛 JS가 새 화면과 섞이지 않게) -->
-<script src="speakers.js?v=20261217b"></script>
-<script src="app.js?v=20261217b"></script>
-<script src="summary.js?v=20261217b"></script>
-<script src="sumedit.js?v=20261217b"></script>
-<script src="share.js?v=20261217b"></script>
+<script src="speakers.js?v=20261218a"></script>
+<script src="calendar.js?v=20261218a"></script>
+<script src="app.js?v=20261218a"></script>
+<script src="summary.js?v=20261218a"></script>
+<script src="sumedit.js?v=20261218a"></script>
+<script src="share.js?v=20261218a"></script>
+<script src="settings.js?v=20261218a"></script>
 </body>
 </html>

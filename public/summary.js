@@ -31,14 +31,14 @@ function summaryHtml(data, locked) {
   if (!locked && sumEdit && sumEdit.kind === kind) return `<div class="sum-ed-host"></div>`;
   if (!s) {
     const ask = kind === "detail" ? "아직 상세 요약이 없어요. 만들어도 지금 간략 요약은 바뀌지 않아요." : "아직 간략 요약이 없어요. 상세 요약에서 뽑아요.";
-    return tabs + `<div class="empty-hint">${ask}</div>${locked ? "" : `<div class="step-row"><button class="btn btn-primary sum-make" data-what="${kind}">${SUM_NAMES[kind]} 만들기</button></div>`}`;
+    return tabs + `<div class="empty-hint">${ask}</div>${locked ? "" : `<div class="step-row"><button class="btn btn-primary sum-make" data-what="${kind}">${SUM_NAMES[kind]} 만들기</button><span class="step-sub by-engine">${escapeHtml(engineText())}</span></div>`}`;
   }
   const info = s.info || {};
   const src = `<div class="summary-src">${[escapeHtml(info.label || ""), info.sec && `${Math.round(info.sec)}초`, s.edited && "직접 고침"].filter(Boolean).join(" · ")}</div>`;
   const p = s.published, sent = p ? `<div class="summary-src${p.unknown || p.changed ? " sum-warn" : ""}">${p.unknown ? "보내졌는지 확인이 필요해요" : "게시함"} · ${fmtWhen(p.at)} · ${escapeHtml(p.to)}${p.changed ? " · <b>게시한 뒤 바뀜</b>" : ""}</div>` : "";
   const behind = kind === "brief" && s.behind && !locked ? `<div class="sum-behind"><b>상세 요약이 바뀌었어요. 간략 요약도 다시 만들까요?</b>
     ${s.edited ? `<span class="step-sub">직접 고친 간략 요약은 새 요약으로 바뀌어요. 하나 보관하니 되돌릴 수 있어요.</span>` : ""}
-    <div class="step-row"><button class="btn btn-primary sum-make" data-what="brief">간략 다시 만들기</button><button class="btn sum-asis">그대로 두기</button></div></div>` : "";
+    <div class="step-row"><button class="btn btn-primary sum-make" data-what="brief">간략 다시 만들기</button><button class="btn sum-asis">그대로 두기</button><span class="step-sub by-engine">${escapeHtml(engineText())}</span></div></div>` : "";
   return tabs + sent + behind + docHtml(data, s.doc) + src;
 }
 
@@ -104,23 +104,24 @@ summaryEl.addEventListener("click", e => {
 });
 
 // ---------- 만들기·복사 ----------
-function askSummary(data, what = "both") {
+// local: 이번 한 번만 이 맥의 모델로 (Claude·Codex가 실패했을 때)
+function askSummary(data, what = "both", local = false) {
   const s = data.summaries || {};
   const gone = Object.keys(SUM_NAMES).filter(k => (what === "both" || what === k) && s[k] && s[k].edited).map(k => SUM_NAMES[k]);
   if (gone.length && !confirm(`직접 고친 ${gone.join("과 ")}은 새 요약으로 바뀌어요. 고친 요약은 하나 보관하니 되돌릴 수 있어요. 다시 만들까요?`)) return;
   if ((lineDirty() || summaryDirty()) && !confirm("저장하지 않은 글이 있어요. 저장하지 않고 요약을 만들까요?")) return;
   lineDraft = sumEdit = null;
-  remakeSummary(data.id, what);
+  remakeSummary(data.id, what, local);
 }
 
-async function remakeSummary(id, what) {
+async function remakeSummary(id, what, local) {
   await sentNotes();
   try {
-    await safeFetchJson(`/api/recordings/${id}/summary?what=${what}&tz=${new Date().getTimezoneOffset()}`, { method: "POST" }, 0);
+    await safeFetchJson(`/api/recordings/${id}/summary?what=${what}&tz=${new Date().getTimezoneOffset()}${local ? "&local=true" : engineNow ? `&by=${engineNow.backend}` : ""}`, { method: "POST" }, 0);
     setStatus("요약하는 중...");
     loadHistory();
     pollRecording(id);
-  } catch (e) { setStatus("요약 만들기 실패: " + e.message); }
+  } catch (e) { setStatus("요약 만들기 실패: " + e.message); loadEngine(); }
 }
 
 // 보고 있는 탭의 요약을 서식 없는 칸(캘린더 등)에 붙이기 좋은 글로. 글은 서버(sumdoc.to_plain)가 만들고 제목만 지금 것을 붙인다
