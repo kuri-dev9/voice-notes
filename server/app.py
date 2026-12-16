@@ -17,7 +17,7 @@ from pydantic import BaseModel
 
 from server import glossary as glossary_ai
 from server.glossary import Glossary
-from server import glossary_fix, summary, suspect
+from server import glossary_fix, speakers, summary, suspect
 from server import translate as tr
 from server.stream import StreamSession, pcm_to_wav
 
@@ -222,6 +222,12 @@ def summary_source(rec_id: str) -> str:
     return txt.read_text(encoding="utf-8") if txt.exists() else ""
 
 
+def summary_names(entry: dict, lines: list[dict]) -> dict[str, str]:
+    """요약 글에 적힌 "화자 N"을 지금 이름으로 바꿀 표. 요약을 만든 뒤 대화를 바꿨으면 그때의 시각(summary_spk)으로 찾는다"""
+    names, spans = entry.get("speaker_names") or {}, entry.get("summary_spk")
+    return {k: speaker_label(n, names) for k, n in speakers.number_map(spans, lines).items()} if spans else dict(names)
+
+
 def speaker_label(n: int, names: dict | None) -> str:
     return (names or {}).get(str(n)) or f"화자 {n}"
 
@@ -234,43 +240,6 @@ def format_transcript(result: dict, names: dict | None = None) -> str:
         return "\n".join(f"[{speaker_label(ln['speaker'], names)}] {ln['text']}" for ln in lines)
     return result.get("text", "").strip()
 
-
-def name_anchors(entry: dict, lines: list[dict]) -> dict:
-    """이름별 기준 구간 {이름: [[시작, 끝], ...]}. 이름을 붙이거나 줄 화자를 바꿀 때의 그 화자 줄 시각을 기억해 두고,
-    화자 번호가 바뀔 때마다 이 구간으로 다시 찾는다 (2명으로 합쳤다 다시 나눠도 이름이 돌아오게)."""
-    anchors = dict(entry.get("speaker_anchors") or {})
-    for n, name in (entry.get("speaker_names") or {}).items():
-        if name not in anchors:  # 기준 구간이 없는 이름(이전 방식)은 지금 줄로 만든다
-            anchors[name] = [[ln["start"], ln["end"]] for ln in lines if str(ln["speaker"]) == n]
-    return anchors
-
-
-def refresh_anchors(names: dict, anchors: dict, lines: list[dict]) -> dict:
-    """지금 화면에 붙어 있는 이름은 지금 줄 시각으로 기준 구간을 새로 잡는다 (붙지 못한 이름의 기준은 그대로 둔다)"""
-    out = dict(anchors)
-    for n, name in names.items():
-        out[name] = [[ln["start"], ln["end"]] for ln in lines if str(ln["speaker"]) == n]
-    return {k: v for k, v in out.items() if v}
-
-
-def remap_names(anchors: dict, new_lines: list[dict]) -> tuple[dict, list[str]]:
-    """화자 번호가 바뀌었을 때(화자 수 맞추기, 다시 처리) 이름을 기준 구간과 시간이 가장 많이 겹치는 새 화자에게 붙인다.
-    기준 구간의 절반 이상이 한 새 화자와 겹칠 때만 붙이고, 아니면 이번에는 붙이지 않는다
-    (엉뚱한 사람에게 이름이 붙는 것보다 낫다. 기준 구간은 남겨 둬서 다시 나누면 돌아온다). (새 이름표, 못 붙인 이름)"""
-    def spans(n):
-        return [(ln["start"], ln["end"]) for ln in new_lines if ln["speaker"] == n]
-    scores = []
-    for name, mine in anchors.items():
-        total = sum(b - a for a, b in mine) or 1e-9
-        for new in {ln["speaker"] for ln in new_lines}:
-            ov = sum(max(0.0, min(b, d) - max(a, c)) for a, b in mine for c, d in spans(new))
-            scores.append((ov / total, name, new))
-    out, used = {}, set()
-    for sc, name, new in sorted(scores, reverse=True):
-        if sc >= 0.5 and name not in used and str(new) not in out:
-            out[str(new)] = name
-            used.add(name)
-    return out, [n for n in anchors if n not in used]
 
 # meta.json은 요청 처리와 뒤에서 도는 처리(받아쓰기·요약)가 같이 읽고 쓴다. 읽고-고치고-쓰기를 이 잠금 안에서 한다
 _meta_lock = threading.RLock()
@@ -413,7 +382,7 @@ def refresh_glossary_from(rec_id: str, background_tasks: BackgroundTasks):
 @app.get("/api/recordings")
 def list_recordings():
     """휴지통에 넣은 것(deleted_at)까지 모두 준다. 화면이 목록·휴지통으로 나눠 보여 준다"""
-    return [{k: v for k, v in i.items() if k not in ("summary_orig", "summary_sig")} for i in read_meta()]
+    return [{k: v for k, v in i.items() if k not in ("summary_orig", "summary_sig", "summary_spk", "speaker_anchors", "prev")} | ({"prev": True} if i.get("prev") else {}) for i in read_meta()]
 
 
 # ---------- 녹음 이름·목록·휴지통 ----------
@@ -601,8 +570,14 @@ def get_recording(rec_id: str):
                                **({"orig": ln["before_edit"]["text"]} if ln.get("before_edit") else {}),
                                **({"lang": ln.get("lang"), "tr": ln.get("tr")} if "tr" in ln else {})}
                               for ln in res.get("lines") or []]
+            entry["lines_rev"] = speakers.rev(res.get("lines") or [])
+            if entry["summary"]:
+                entry["summary_names"] = summary_names(entry, res.get("lines") or [])
+            entry["pins"] = sum(bool(ln.get("edited")) for ln in res.get("lines") or [])
         except ValueError:
             pass
+    for k in ("speaker_anchors", "summary_spk"):  # 안에서만 쓰는 시각 묶음
+        entry.pop(k, None)
     if entry.get("status") == "transcribing":
         # 정밀 처리 진행 막대용 (워커가 받아쓴 초 / 받아쓸 초). 워커가 모르면 없음
         try:
@@ -631,20 +606,22 @@ def process_recording(rec_id: str, audio_path: Path, attempt: int = 1) -> None:
                              context=hint_context(entry),
                              num_speakers=entry.get("num_speakers") or 0, job=rec_id,
                              **({"languages": ",".join(langs)} if len(langs) > 1 else {}))
-        fix_terms(result)
         names = entry.get("speaker_names") or {}
         old_json = TRANSCRIPTS_DIR / f"{rec_id}.json"
-        if (names or entry.get("speaker_anchors")) and old_json.exists():
-            # 다시 처리: 화자 번호가 새로 매겨지므로 이름을 기준 구간과 시간이 겹치는 새 화자에게 붙인다
-            anchors = name_anchors(entry, json.loads(old_json.read_text(encoding="utf-8")).get("lines") or [])
-            names, dropped = remap_names(anchors, result.get("lines") or [])
-            entry.update(speaker_names=names or None, names_dropped=dropped or None, speaker_anchors=anchors or None)
+        entry.pop("pins_lost", None)
+        if old_json.exists() and result.get("lines"):
+            # 다시 처리: 화자 번호가 새로 매겨지므로 이름과 직접 정한 줄의 화자를 시각으로 찾아 다시 입힌다
+            before = json.loads(old_json.read_text(encoding="utf-8"))
+            entry.update({**keep_numbers(entry, before), **speakers.carry(entry, before, result)})
+            names = entry["speaker_names"] or {}
+        fix_terms(result)
         keep_summary_sig(rec_id)  # 다시 처리: 앞서 만든 요약은 그대로 두고, 대화가 바뀌었다고만 알린다
 
         (TRANSCRIPTS_DIR / f"{rec_id}.txt").write_text(format_transcript(result, names), encoding="utf-8")
         # 구간별 시간/단어/화자까지 담은 원본 결과. 나중에 다시 포맷하거나 검증할 때 쓴다.
         (TRANSCRIPTS_DIR / f"{rec_id}.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
 
+        clear_undo(rec_id, entry)  # 앞 결과의 되돌리기 기록은 줄이 맞지 않는다 (다시 처리 전으로 돌아가면 함께 돌아온다)
         # voices: 찾아낸 목소리 묶음 수. 녹음 후 화자 수를 고르는 선택지(1~voices)로 쓴다
         entry.update(duration=result.get("duration"), speakers=result.get("speakers"),
                      voices=len(result.get("voices") or []),
@@ -757,7 +734,7 @@ def write_summary(rec_id: str, transcript: str) -> None:
         if user_title:  # 사용자가 적은 제목은 모델이 바꾸지 않는다
             text = summary.with_title(text, user_title)
         text, title, brief = summary.split(text)
-        fields["summary_sig"] = sig
+        fields["summary_sig"], fields["summary_spk"] = sig, None
         (SUMMARIES_DIR / f"{rec_id}.txt").write_text(text, encoding="utf-8")
         fields.update(summary_info={**info, "label": summary.label(info), "at": utc_now("seconds")},
                       summary_title=title or None, brief=brief or None)
@@ -986,13 +963,14 @@ def transcribe_partial(
 # ---------- 다시 처리 / 되돌리기 ----------
 # 끝난 녹음을 지금 용어집·거르기·VAD 건너뛰기로 처음부터 다시 받아쓴다. 덮어쓰기 전 결과를 직전 1개 보관한다.
 RESULT_FIELDS = ("speakers", "voices", "timing", "processed_at", "glossary_update", "summary_info", "summary_error", "speaker_names", "speaker_anchors",
-                 "brief", "summary_title", "stt_langs", "tr_failed", "summary_orig", "summary_sig")
+                 "brief", "summary_title", "stt_langs", "tr_failed", "summary_orig", "summary_sig", "names_dropped", "pins_lost", "summary_spk", "undo")
 
 
 def _result_files(rec_id: str, suffix: str = "") -> list[tuple[Path, Path]]:
     """(지금 파일, 보관 파일)"""
     return [(TRANSCRIPTS_DIR / f"{rec_id}.json", TRANSCRIPTS_DIR / f"{rec_id}.prev.json"),
             (TRANSCRIPTS_DIR / f"{rec_id}.txt", TRANSCRIPTS_DIR / f"{rec_id}.prev.txt"),
+            (TRANSCRIPTS_DIR / f"{rec_id}.undo.json", TRANSCRIPTS_DIR / f"{rec_id}.prev.undo.json"),
             (SUMMARIES_DIR / f"{rec_id}.txt", SUMMARIES_DIR / f"{rec_id}.prev.txt")]
 
 
@@ -1049,7 +1027,7 @@ def restore_recording(rec_id: str):
             prev.replace(cur)
         else:
             cur.unlink(missing_ok=True)
-    entry = {**entry, **entry["prev"], "status": "done"}
+    entry = {**entry, **dict.fromkeys(RESULT_FIELDS), **entry["prev"], "status": "done"}
     entry.pop("prev")
     entry.pop("error", None)
     upsert_meta(entry, keep_sticky=False)  # 짧은 요약·제목도 보관해 둔 것으로 (이름·목록은 entry에 지금 값 그대로)
@@ -1084,41 +1062,35 @@ def retry_recording(rec_id: str, background_tasks: BackgroundTasks):
 
 
 @app.post("/api/recordings/{rec_id}/speakers")
-def set_speakers(rec_id: str, background_tasks: BackgroundTasks, num_speakers: int = Form(0)):
-    """녹음 후 화자 수를 바꾼다 (0이면 자동). 정밀 처리가 찾아 둔 목소리 묶음만 다시 묶으므로 다시 받아쓰지 않는다."""
-    entry = get_meta(rec_id)
-    if entry is None:
-        raise HTTPException(404, "not found")
-    if entry.get("status") != "done":
-        raise HTTPException(409, "처리가 끝난 뒤에 화자 수를 바꿀 수 있어요")
-    json_path = TRANSCRIPTS_DIR / f"{rec_id}.json"
-    result = json.loads(json_path.read_text(encoding="utf-8")) if json_path.exists() else {}
-    if not result.get("voices"):
-        raise HTTPException(409, "목소리 묶음 정보가 없는 예전 기록이에요. 다시 처리하면 화자 수를 바꿀 수 있어요")
-    try:
-        res = requests.post(f"{WORKER_URL}/regroup", timeout=(5, 60), json={
-            "voices": result["voices"], "words": result["words"], "num_speakers": max(0, num_speakers)})
-    except requests.ConnectionError as e:
-        raise HTTPException(503, "추론 워커에 연결할 수 없어요. ./vn.sh worker start 로 워커를 켜주세요.") from e
-    res.raise_for_status()
-    old, old_lines = dict(result), result.get("lines") or []
-    cache = {(ln.get("lang"), ln["text"]): ln["tr"] for ln in old_lines if ln.get("tr")}
-    result.update(res.json())  # lines를 words로 다시 만들었으므로 용어 고치기도 다시 한다 (줄마다 바꾼 화자도 초기화)
-    anchors = name_anchors(entry, old_lines)
-    names, dropped = remap_names(anchors, result["lines"])
-
-    fix_terms(result)
-    glossary_fix.carry_edits(old, result)  # 시각이 그대로인 줄은 직접 고친 글을 이어받는다
-    transcript = format_transcript(result, names)
-    left = translate_foreign(result, cache, local_only=True)  # 앞서 번역한 줄은 다시 쓰고, 새로 생긴 줄은 뒤에서 번역한다
-    keep_summary_sig(rec_id)
-    (TRANSCRIPTS_DIR / f"{rec_id}.txt").write_text(transcript, encoding="utf-8")
-    json_path.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
-    # 요약은 그대로 두고 화면이 "대화가 바뀌었어요"라고 알린다. 새로 생긴 외국어 줄만 번역한다
-    entry = {**entry, "speakers": result["speakers"], "num_speakers": num_speakers or None,
-             "speaker_names": names or None, "names_dropped": dropped or None, "speaker_anchors": anchors or None,
-             **({"status": "summarizing", "translating": True} if left else {})}
-    upsert_meta(entry)
+def set_speakers(rec_id: str, background_tasks: BackgroundTasks, num_speakers: int = Form(0), dry: bool = Form(False)):
+    """녹음 후 화자 수를 바꾼다 (0이면 자동). 정밀 처리가 찾아 둔 목소리 묶음만 다시 묶으므로 다시 받아쓰지 않는다.
+    직접 정한 줄의 화자와 이름은 시각으로 찾아 다시 입힌다. dry: 바꾸지 않고 무엇이 이어지고 사라지는지만 센다"""
+    with _edit_lock:
+        entry, result, json_path = _load_result(rec_id)
+        if not result.get("voices"):
+            raise HTTPException(409, "목소리 묶음 정보가 없는 예전 기록이에요. 다시 처리하면 화자 수를 바꿀 수 있어요")
+        try:
+            res = requests.post(f"{WORKER_URL}/regroup", timeout=(5, 60), json={
+                "voices": result["voices"], "words": result["words"], "num_speakers": max(0, num_speakers)})
+        except requests.ConnectionError as e:
+            raise HTTPException(503, "추론 워커에 연결할 수 없어요. ./vn.sh worker start 로 워커를 켜주세요.") from e
+        res.raise_for_status()
+        old, old_lines = dict(result), result.get("lines") or []
+        cache = {(ln.get("lang"), ln["text"]): ln["tr"] for ln in old_lines if ln.get("tr")}
+        result.update(res.json())  # lines를 words로 다시 만들었으므로 용어 고치기도 다시 한다
+        fields = speakers.carry(entry, old, result)
+        if dry:
+            now = {(ln["start"], ln["end"]) for ln in result["lines"]}
+            texts = [ln for ln in old_lines if ln.get("before_edit")]
+            return {"speakers": result["speakers"], "pins": sum(bool(ln.get("edited")) for ln in old_lines),
+                    "pins_lost": len(fields["pins_lost"] or []), "names_dropped": fields["names_dropped"] or [],
+                    "texts": len(texts), "texts_lost": sum((ln["start"], ln["end"]) not in now for ln in texts)}
+        fix_terms(result)
+        glossary_fix.carry_edits(old, result)  # 시각이 그대로인 줄은 직접 고친 글을 이어받는다
+        left = translate_foreign(result, cache, local_only=True)  # 앞서 번역한 줄은 다시 쓰고, 새로 생긴 줄은 뒤에서 번역한다
+        # 요약은 그대로 두고 화면이 "대화가 바뀌었어요"라고 알린다. 새로 생긴 외국어 줄만 번역한다
+        _save_result(rec_id, result, json_path, "화자 수 바꾸기", num_speakers=num_speakers or None, **fields,
+                     **({"status": "summarizing", "translating": True} if left else {}))
     if left:
         background_tasks.add_task(translate_new_lines, rec_id)
     return get_recording(rec_id)
@@ -1141,50 +1113,246 @@ def _load_result(rec_id: str) -> tuple[dict, dict, Path]:
     return entry, json.loads(json_path.read_text(encoding="utf-8")), json_path
 
 
-@app.post("/api/recordings/{rec_id}/speaker-name")
-def set_speaker_name(rec_id: str, speaker: int = Form(...), name: str = Form("")):
-    """화자 번호에 이름을 붙인다 (빈 이름이면 지움). 녹음별로 meta.speaker_names에 저장하고 전사 글에도 반영한다"""
-    entry, result, _ = _load_result(rec_id)
+def _speaker_name(name: str) -> str:
     name = " ".join(name.split())[:30]
-    if any(c in name for c in "[]\n"):
+    if any(c in name for c in "[]"):
         raise HTTPException(400, "이름에 [ ] 는 쓸 수 없어요")
-    lines = result.get("lines") or []
-    names = dict(entry.get("speaker_names") or {})
-    anchors = name_anchors(entry, lines)
-    if name and any(v == name and k != str(speaker) for k, v in names.items()):
-        raise HTTPException(409, f"'{name}'은(는) 이미 다른 화자 이름이에요. 같은 사람이면 줄의 화자를 바꿔 합쳐 주세요")
-    old = names.pop(str(speaker), None)
-    anchors.pop(old, None)  # 이름을 바꾸거나 지우면 예전 이름의 기준 구간도 버린다
-    if name:
-        names[str(speaker)] = name
-    anchors = refresh_anchors(names, anchors, lines)
-    keep_summary_sig(rec_id)
-    (TRANSCRIPTS_DIR / f"{rec_id}.txt").write_text(format_transcript(result, names), encoding="utf-8")
-    upsert_meta({**entry, "speaker_names": names or None, "speaker_anchors": anchors or None,
-                 "names_dropped": [n for n in anchors if n not in names.values()] or None})
+    return name
+
+
+def _speaker_fields(entry: dict, result: dict, names: dict, forget: str | None = None) -> dict:
+    """줄 화자나 이름을 바꾼 뒤 meta에 쓸 값. forget: 바꾸거나 지운 이름 (기준 구간도 버린다)"""
+    anchors = speakers.name_anchors(entry, result["lines"])
+    anchors.pop(forget, None)
+    live = {str(ln["speaker"]) for ln in result["lines"]}
+    names = {k: v for k, v in names.items() if k in live}
+    gone = set((entry.get("speaker_names") or {}).values()) - set(names.values())  # 줄이 하나도 안 남은 사람
+    anchors = speakers.refresh_anchors(names, {k: v for k, v in anchors.items() if k not in gone}, result["lines"])
+    return {"speaker_names": names or None, "speaker_anchors": anchors or None,
+            "names_dropped": [n for n in anchors if n not in names.values()] or None}
+
+
+@app.get("/api/recordings/{rec_id}/speakers")
+def speaker_overview(rec_id: str):
+    """화자 정리 칸: 화자마다 말한 시간과 대표 발언, 이름 추천(내용 칸의 참석자, 다른 녹음에 쓴 이름. 저절로 붙이지 않는다)"""
+    entry, result, _ = _load_result(rec_id)
+    names = entry.get("speaker_names") or {}
+    used = [n for m in read_meta() if not m.get("deleted_at") and m["id"] != rec_id for n in (m.get("speaker_names") or {}).values()]
+    tips = [*speakers.attendees(entry.get("note") or ""), *(entry.get("names_dropped") or []), *used]
+    return {"rev": speakers.rev(result.get("lines") or []), "speakers": speakers.overview(result, names), "suggest": list(dict.fromkeys(tips))[:20]}
+
+
+@app.post("/api/recordings/{rec_id}/speaker-name")
+def set_speaker_name(rec_id: str, speaker: int = Form(...), name: str = Form(""), merge: bool = Form(False)):
+    """화자 번호에 이름을 붙인다 (빈 이름이면 지움). 녹음별로 meta.speaker_names에 저장하고 전사 글에도 반영한다.
+    다른 화자가 이미 쓰는 이름이면 merge일 때만 그 화자로 합친다"""
+    name = _speaker_name(name)
+    with _edit_lock:
+        entry, result, json_path = _load_result(rec_id)
+        idx = [i for i, ln in enumerate(result.get("lines") or []) if ln["speaker"] == speaker]
+        if not idx:
+            raise HTTPException(404, "그런 화자가 없어요. 화면을 새로 고쳐 주세요")
+        names = dict(entry.get("speaker_names") or {})
+        old = names.pop(str(speaker), None)
+        same = next((int(k) for k, v in names.items() if v == name), None) if name else None
+        if same is not None:
+            if not merge:
+                raise HTTPException(409, f"'{name}'은(는) 이미 다른 화자 이름이에요. 같은 사람이면 합쳐 주세요")
+            speakers.assign(result, idx, same)
+        elif name:
+            names[str(speaker)] = name
+        _save_result(rec_id, result, json_path, f"'{name}'(으)로 합치기" if same is not None else "이름 바꾸기",
+                     **_speaker_fields(entry, result, names, old if old != name else None))
     return get_recording(rec_id)
+
+
+class LineSpeakers(BaseModel):
+    lines: list[int]
+    speaker: int          # 0이면 새 화자
+    name: str = ""        # 새 화자의 이름
+    rev: str = ""         # 화면이 보던 줄의 지문 (lines_rev)
+
+
+class LineAt(BaseModel):
+    at: int = 0           # 줄 글에서 나눌 자리 (글자 수)
+    rev: str = ""
+    speaker: int = -1     # 나눈 뒷줄의 화자 (0이면 새 화자, -1이면 그대로)
+    name: str = ""        # 새 화자의 이름
+    dry: bool = False     # 저장하지 않고 나뉠 시각만 (그 자리를 들어 보게)
+
+
+def _check_rev(result: dict, rev: str) -> None:
+    if rev and rev != speakers.rev(result["lines"]):
+        raise HTTPException(409, "그 사이 대화가 바뀌었어요. 화면을 새로 고친 뒤 다시 해 주세요")
+
+
+@app.post("/api/recordings/{rec_id}/lines/speaker")
+def set_lines_speaker(rec_id: str, body: LineSpeakers):
+    """고른 줄의 화자를 한 번에 바꾼다. 직접 정한 화자는 화자 수를 바꾸거나 다시 처리해도 시각으로 찾아 다시 입힌다"""
+    with _edit_lock:
+        entry, result, json_path = _load_result(rec_id)
+        _check_rev(result, body.rev)
+        idx = sorted(set(body.lines))
+        if not idx or idx[0] < 0 or idx[-1] >= len(result.get("lines") or []):
+            raise HTTPException(404, "그런 줄이 없어요")
+        names = _assign(entry, result, idx, body.speaker, body.name)
+        _save_result(rec_id, result, json_path, f"{len(idx)}줄 화자 바꾸기", **_speaker_fields(entry, result, names))
+    return get_recording(rec_id)
+
+
+def _assign(entry: dict, result: dict, idx: list[int], speaker: int, name: str) -> dict:
+    """줄의 화자를 바꾸고 (0이면 name으로 새 화자) 이름표를 돌려준다"""
+    names, name = dict(entry.get("speaker_names") or {}), _speaker_name(name)
+    if speaker > 0 and speaker not in {ln["speaker"] for ln in result["lines"]}:
+        raise HTTPException(404, "그런 화자가 없어요")
+    if speaker <= 0 and name and name in names.values():
+        raise HTTPException(409, f"'{name}'은(는) 이미 있는 화자예요. 목록에서 골라 주세요")
+    n = speakers.assign(result, idx, speaker)
+    if speaker <= 0 and name:
+        names[str(n)] = name
+    return names
 
 
 @app.post("/api/recordings/{rec_id}/lines/{idx}/speaker")
 def set_line_speaker(rec_id: str, idx: int, speaker: int = Form(...)):
-    """줄 하나의 화자를 바꾼다 (speaker 0이면 새 화자). 화자 수 맞추기나 다시 처리를 하면 줄별 변경은 초기화된다"""
-    entry, result, json_path = _load_result(rec_id)
-    lines = result.get("lines") or []
-    if not 0 <= idx < len(lines):
-        raise HTTPException(404, "그런 줄이 없어요")
-    nums = {ln["speaker"] for ln in lines}
-    if speaker <= 0:
-        speaker = max(nums) + 1
-    lines[idx]["speaker"] = speaker
-    lines[idx]["edited"] = True
-    result["speakers"] = len({ln["speaker"] for ln in lines})
-    names = {k: v for k, v in (entry.get("speaker_names") or {}).items() if int(k) in {ln["speaker"] for ln in lines}}
-    anchors = refresh_anchors(names, name_anchors(entry, lines), lines)  # 옮긴 줄이 이름의 기준 구간에도 반영된다
-    keep_summary_sig(rec_id)
-    json_path.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
-    (TRANSCRIPTS_DIR / f"{rec_id}.txt").write_text(format_transcript(result, names), encoding="utf-8")
-    upsert_meta({**entry, "speakers": result["speakers"], "speaker_names": names or None, "speaker_anchors": anchors or None})
+    """줄 하나의 화자를 바꾼다 (speaker 0이면 새 화자)"""
+    return set_lines_speaker(rec_id, LineSpeakers(lines=[idx], speaker=speaker))
+
+
+@app.post("/api/recordings/{rec_id}/lines/{idx}/split")
+def split_line(rec_id: str, idx: int, body: LineAt, background_tasks: BackgroundTasks):
+    """두 사람 말이 섞인 줄을 글의 한 자리에서 둘로 나눈다. approx: 고친 글이라 시각을 어림했다"""
+    with _edit_lock:
+        entry, result, json_path = _line_result(rec_id, idx)
+        _check_rev(result, body.rev)
+        try:
+            sure = speakers.split(result, idx, body.at)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        if body.dry:
+            return {"start": result["lines"][idx + 1]["start"], "approx": not sure}
+        if body.speaker >= 0:
+            entry = {**entry, "speaker_names": _assign(entry, result, [idx + 1], body.speaker, body.name)}
+        left = _save_lines(rec_id, entry, result, json_path, "줄 나누기")
+    if left:
+        background_tasks.add_task(translate_new_lines, rec_id)
+    return {**get_recording(rec_id), "approx": not sure}
+
+
+@app.post("/api/recordings/{rec_id}/lines/{idx}/merge")
+def merge_line(rec_id: str, idx: int, body: LineAt, background_tasks: BackgroundTasks):
+    """줄을 바로 아래 줄과 합친다 (화자는 윗줄 화자)"""
+    with _edit_lock:
+        entry, result, json_path = _line_result(rec_id, idx)
+        _check_rev(result, body.rev)
+        if idx + 1 >= len(result["lines"]):
+            raise HTTPException(404, "아래에 줄이 없어요")
+        try:
+            speakers.merge(result, idx)
+        except ValueError as e:
+            raise HTTPException(409, str(e)) from e
+        left = _save_lines(rec_id, entry, result, json_path, "줄 합치기")
+    if left:
+        background_tasks.add_task(translate_new_lines, rec_id)
     return get_recording(rec_id)
+
+
+def _save_lines(rec_id: str, entry: dict, result: dict, json_path: Path, label: str) -> int:
+    """나누거나 합친 줄을 저장한다. 번역을 다시 해야 할 외국어 줄 수를 돌려준다 (있으면 처리 중으로 바꿔 둔다)"""
+    left = translate_foreign(result, local_only=True)
+    _save_result(rec_id, result, json_path, label, **_speaker_fields(entry, result, entry.get("speaker_names") or {}),
+                 **({"status": "summarizing", "translating": True} if left else {}))
+    return left
+
+
+# ---------- 바로 전 상태로 ----------
+# 대화를 바꿀 때마다 바꾸기 전 줄과 화자 정보를 {id}.undo.json에 쌓는다 (최근 10개). 낱말·목소리 묶음은 바뀌지 않아 넣지 않는다
+UNDO_MAX = 10
+UNDO_RESULT = ("lines", "text", "speakers", "glossary_fix", "line_original")
+UNDO_META = ("speakers", "num_speakers", "speaker_names", "speaker_anchors", "names_dropped", "pins_lost")
+
+
+def _undo_path(rec_id: str) -> Path:
+    return TRANSCRIPTS_DIR / f"{rec_id}.undo.json"
+
+
+def clear_undo(rec_id: str, entry: dict) -> None:
+    _undo_path(rec_id).unlink(missing_ok=True)
+    entry.pop("undo", None)
+
+
+@app.post("/api/recordings/{rec_id}/undo")
+def undo_change(rec_id: str):
+    """대화에서 마지막으로 바꾼 것(화자, 이름, 줄 나누기·합치기, 글 고치기) 하나를 되돌린다. 용어집에 기억한 것은 그대로다"""
+    with _edit_lock:
+        _, result, json_path = _load_result(rec_id)
+        path = _undo_path(rec_id)
+        stack = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+        if not stack:
+            raise HTTPException(409, "되돌릴 것이 없어요")
+        last = stack.pop()
+        for k in UNDO_RESULT:
+            result.pop(k, None)
+        result.update(last["result"])
+        _write_result(rec_id, result, json_path, last["meta"].get("speaker_names") or {})
+        path.write_text(json.dumps(stack, ensure_ascii=False), encoding="utf-8")
+        patch_meta(rec_id, **{k: last["meta"].get(k) for k in UNDO_META}, undo=stack[-1]["label"] if stack else None,
+                   tr_failed=untranslated(rec_id) or None)
+    return {**get_recording(rec_id), "undone": last["label"]}
+
+
+# ---------- 소리 듣기 ----------
+AUDIO_MAX_SEC = 900
+
+
+def _only_this_mac(request: Request) -> None:
+    """회의 소리는 이 Mac의 브라우저에서만. 이 앱에는 로그인이 없어서, 임시 주소(터널)나 같은 공유기의 다른 기기에는 들려주지 않는다.
+    컨테이너 안에서는 모든 요청의 IP가 같으므로 주소(Host)와 터널이 붙이는 헤더로 가린다"""
+    host = re.sub(r":\d+$", "", request.headers.get("host", "")).lower()
+    relayed = any(k.startswith(("cf-", "x-forwarded", "x-real-ip", "forwarded")) for k in request.headers.keys())
+    if host not in ("localhost", "127.0.0.1", "[::1]") or relayed or request.headers.get("sec-fetch-site") in ("cross-site", "same-site"):
+        raise HTTPException(403, "소리는 이 노트북에서 localhost 주소로 열었을 때만 들을 수 있어요")
+
+
+@app.get("/api/recordings/{rec_id}/audio")
+def get_audio(rec_id: str, request: Request, start: float = 0, end: float = 0):
+    """녹음의 start~end초만 작은 wav로 준다. 파일은 그 구간만 읽는다. 브라우저가 조각(Range)으로 달라고 하면 조각만 준다"""
+    import struct
+    import wave
+    from fastapi.responses import Response
+    _only_this_mac(request)
+    if SESSIONS:
+        raise HTTPException(409, "녹음 중에는 소리를 틀 수 없어요 (마이크로 다시 들어가요)")
+    if not re.fullmatch(r"[0-9A-Za-z_]+", rec_id):
+        raise HTTPException(404, "not found")
+    _must_meta(rec_id)
+    path = find_audio_path(rec_id)
+    if path is None or path.suffix != ".wav":
+        raise HTTPException(404, "들을 수 있는 소리 파일이 없어요")
+    try:
+        with wave.open(str(path), "rb") as w:
+            rate, size, ch, total = w.getframerate(), w.getsampwidth(), w.getnchannels(), w.getnframes()
+            first = max(0, min(total, int(start * rate)))
+            last = max(first, min(total, int((end if end > start else start + 10) * rate), first + AUDIO_MAX_SEC * rate))
+            step, data = size * ch, (last - first) * size * ch
+            head = struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + data, b"WAVE", b"fmt ", 16, 1, ch, rate, rate * step, step, size * 8, b"data", data)
+            a, b, part = 0, len(head) + data - 1, False
+            m = re.fullmatch(r"bytes=(\d*)-(\d*)", request.headers.get("range", ""))
+            if m and (m[1] or m[2]):
+                part, full = True, b + 1
+                a, b = (int(m[1]), min(b, int(m[2])) if m[2] else b) if m[1] else (max(0, full - int(m[2])), b)
+                if a > b:
+                    return Response(status_code=416, headers={"Content-Range": f"bytes */{full}"})
+            body = head[a:b + 1]
+            x, y = max(0, a - len(head)), b + 1 - len(head)  # 소리 부분에서 줄 자리
+            if y > x:
+                w.setpos(first + x // step)
+                body += w.readframes(-(-y // step) - x // step)[x % step:][:y - x]
+    except wave.Error as e:
+        raise HTTPException(409, "소리 파일을 읽지 못했어요") from e
+    return Response(body, status_code=206 if part else 200, media_type="audio/wav", headers={
+        "Accept-Ranges": "bytes", "Cache-Control": "no-store",
+        **({"Content-Range": f"bytes {a}-{b}/{len(head) + data}"} if part else {})})
 
 
 @app.post("/api/recordings/{rec_id}/termfix")
@@ -1193,15 +1361,11 @@ def fix_term(rec_id: str, line: int = Form(...), src: str = Form(...), dst: str 
     apply: 제안대로 바꾸기, ignore: 제안을 지우고 앞으로 제안하지 않음. 요약은 그대로다 ("요약 다시 만들기"로 반영)"""
     if action not in ("revert", "apply", "ignore"):
         raise HTTPException(400, "bad action")
-    entry, result, json_path = _load_result(rec_id)
-    if not 0 <= line < len(result.get("lines") or []):
-        raise HTTPException(404, "그런 줄이 없어요")
-    if not glossary_fix.relabel(result, line, src, dst, action):
-        raise HTTPException(409, "이미 바뀌었거나 없는 바꾸기예요. 화면을 새로 고쳐 주세요")
-    keep_summary_sig(rec_id)
-    json_path.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
-    names = entry.get("speaker_names") or {}
-    (TRANSCRIPTS_DIR / f"{rec_id}.txt").write_text(format_transcript(result, names), encoding="utf-8")
+    with _edit_lock:
+        _, result, json_path = _line_result(rec_id, line)
+        if not glossary_fix.relabel(result, line, src, dst, action):
+            raise HTTPException(409, "이미 바뀌었거나 없는 바꾸기예요. 화면을 새로 고쳐 주세요")
+        _save_result(rec_id, result, json_path, "용어 바꾸기")
     if action in ("revert", "ignore"):
         try:
             GLOSSARY.set_keep(dst, src, True)
@@ -1230,11 +1394,31 @@ class SummaryEdit(BaseModel):
     brief: str = ""
 
 
-def _save_result(rec_id: str, entry: dict, result: dict, json_path: Path) -> None:
+def _write_result(rec_id: str, result: dict, json_path: Path, names: dict) -> None:
     """고친 결과를 .json과 .txt에 함께 쓴다"""
     keep_summary_sig(rec_id)
-    json_path.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
-    (TRANSCRIPTS_DIR / f"{rec_id}.txt").write_text(format_transcript(result, entry.get("speaker_names") or {}), encoding="utf-8")
+    tmp = json_path.with_suffix(".json.tmp")  # 쓰는 도중 멈춰도 결과가 깨지지 않게
+    tmp.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.replace(json_path)
+    (TRANSCRIPTS_DIR / f"{rec_id}.txt").write_text(format_transcript(result, names), encoding="utf-8")
+
+
+def _save_result(rec_id: str, result: dict, json_path: Path, label: str, **meta) -> None:
+    """바꾼 대화와 meta 값을 저장한다. 바꾸기 전 상태는 되돌리기 기록에 쌓는다. label: 되돌리기에 보일 이름"""
+    before, entry, path = json.loads(json_path.read_text(encoding="utf-8")), _must_meta(rec_id), _undo_path(rec_id)
+    stack = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+    stack.append({"label": label, "result": {k: before[k] for k in UNDO_RESULT if k in before},
+                  "meta": {k: entry.get(k) for k in UNDO_META}})
+    path.write_text(json.dumps(stack[-UNDO_MAX:], ensure_ascii=False), encoding="utf-8")
+    _write_result(rec_id, result, json_path, (meta if "speaker_names" in meta else entry).get("speaker_names") or {})
+    patch_meta(rec_id, **keep_numbers(entry, before), speakers=result.get("speakers"), undo=label, **meta)
+
+
+def keep_numbers(entry: dict, before: dict) -> dict:
+    """요약이 있는데 대화를 처음 바꾸면 그때의 화자 번호를 남긴다 (요약 글의 "화자 N"을 나중에도 찾게)"""
+    if entry.get("summary_spk") or not (SUMMARIES_DIR / f"{entry['id']}.txt").exists():
+        return {}
+    return {"summary_spk": speakers.number_spans(before.get("lines") or [])}
 
 
 def _line_result(rec_id: str, idx: int) -> tuple[dict, dict, Path]:
@@ -1256,11 +1440,11 @@ def term_check(rec_id: str):
 def term_check_apply(rec_id: str, body: TermPicks):
     """미리 보기에서 고른 것만 바꾼다. 요약은 그대로다"""
     with _edit_lock:
-        entry, result, json_path = _load_result(rec_id)
+        _, result, json_path = _load_result(rec_id)
         n = glossary_fix.apply_picks(result, set(body.picks), GLOSSARY.load()["terms"])
         if not n:
             raise HTTPException(409, "바꿀 곳이 없어요. 글이나 용어집이 그 사이 바뀌었으면 다시 찾아 주세요")
-        _save_result(rec_id, entry, result, json_path)
+        _save_result(rec_id, result, json_path, f"용어 {n}곳 바꾸기")
     return {**get_recording(rec_id), "changed": n}
 
 
@@ -1274,11 +1458,11 @@ def edit_line_text(rec_id: str, idx: int, body: LineEdit):
     if len(text) > 20000 or len(tr_text or "") > 20000:
         raise HTTPException(400, "글이 너무 길어요")
     with _edit_lock:
-        entry, result, json_path = _line_result(rec_id, idx)
+        _, result, json_path = _line_result(rec_id, idx)
         if result["lines"][idx]["text"] != body.before:
             raise HTTPException(409, "그 사이 이 줄이 바뀌었어요. 고친 글을 복사해 두고 새로 고친 뒤 다시 고쳐 주세요")
         glossary_fix.edit_line(result, idx, text, tr_text)
-        _save_result(rec_id, entry, result, json_path)
+        _save_result(rec_id, result, json_path, "글 고치기")
     learned = []
     for form, term in body.learn[:10]:
         if form in body.before and term in text:
@@ -1293,10 +1477,10 @@ def edit_line_text(rec_id: str, idx: int, body: LineEdit):
 def unedit_line_text(rec_id: str, idx: int):
     """직접 고친 줄을 처음 글로 되돌린다 (용어집에 기억한 것은 그대로)"""
     with _edit_lock:
-        entry, result, json_path = _line_result(rec_id, idx)
+        _, result, json_path = _line_result(rec_id, idx)
         if not glossary_fix.unedit_line(result, idx):
             raise HTTPException(409, "직접 고친 줄이 아니에요")
-        _save_result(rec_id, entry, result, json_path)
+        _save_result(rec_id, result, json_path, "처음 글로 되돌리기")
     return get_recording(rec_id)
 
 
@@ -1331,7 +1515,7 @@ def get_suspects(rec_id: str):
     """잘못 받아썼을 수 있는 곳 (심한 것부터). top: 처음에 보여 줄 수"""
     entry, result, _ = _load_result(rec_id)
     items = suspect.find(result, GLOSSARY.load()["terms"], speech_spans(rec_id, result))
-    return {"items": items, "top": max(10, round((entry.get("duration") or 0) / 120))}
+    return {"items": items, "rev": speakers.rev(result.get("lines") or []), "top": max(10, round((entry.get("duration") or 0) / 120))}
 
 
 @app.post("/api/recordings/{rec_id}/suspects/ok")
@@ -1410,6 +1594,7 @@ def export_recording(rec_id: str, fmt: str = "md", tz: int = 0):
         summ = "\n".join("#" + l if l.startswith("#") else l for l in summ.splitlines())  # 요약의 ## → ###
         if data.get("brief") and data.get("summary"):
             summ = f"{data['brief']}\n\n{summ}"
+        summ = re.sub(r"화자 ?(\d+)", lambda m: (data.get("summary_names") or {}).get(m[1]) or m[0], summ)
         title = (f"# {data['title']} ({when})" if data.get("title") else f"# 녹음 {when}") + \
             (f" · {data['filename']}" if data.get("filename") else "")
         convo_md = "\n\n".join(f"**{who}** `{ts.strip()[1:-1]}`  \n{text}" if who else text for ts, who, text in convo)

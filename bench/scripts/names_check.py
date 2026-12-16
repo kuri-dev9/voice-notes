@@ -57,12 +57,15 @@ with sync_playwright() as p:
 
     # 줄 하나 화자 바꾸기 → 새 화자
     before = d["lines"][1]["speaker"]
+    pg.once("dialog", lambda dlg: dlg.accept(""))  # 새 화자의 이름은 비워 둔다
+    pg.locator(".line-spk[data-i='1']").focus()    # 화자 목록은 누를 때 채워진다
     pg.locator(".line-spk[data-i='1']").select_option("0")
     pg.wait_for_timeout(1000)
     d = pg.request.get(f"{B}/api/recordings/{rid}").json()
     res["줄 바꾸기"] = {"전": before, "후": d["lines"][1]["speaker"], "edited": d["lines"][1].get("edited"), "화자 수": d["speakers"],
                      "화면 표시": pg.locator(".transcript-line[data-i='1'] .line-time").inner_text()}
     # 다시 원래 화자로
+    pg.locator(".line-spk[data-i='1']").focus()
     pg.locator(".line-spk[data-i='1']").select_option(str(before))
     pg.wait_for_timeout(1000)
     d = pg.request.get(f"{B}/api/recordings/{rid}").json()
@@ -70,7 +73,7 @@ with sync_playwright() as p:
 
     # 내보내기 (화면의 링크로 내려받기)
     pg.locator(".rv-btn[data-view='summary']").click()
-    for fmt, sel in (("md", "a[href$='fmt=md']"), ("txt", "a[href$='fmt=txt']")):
+    for fmt, sel in (("md", "a[href*='fmt=md']"), ("txt", "a[href*='fmt=txt']")):
         with pg.expect_download() as dl:
             pg.locator(sel).click()
         f = out / f"export.{fmt}"

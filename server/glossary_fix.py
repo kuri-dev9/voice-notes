@@ -299,7 +299,7 @@ def unedit_line(result: dict, line: int) -> bool:
     ln["text"] = b["text"]
     if b.get("tr") is not None:
         ln["tr"] = b["tr"]
-    log = [f for f in result.get("glossary_fix") or [] if f.get("line") != line] + b["fix"]
+    log = [f for f in result.get("glossary_fix") or [] if f.get("line") != line] + [{**f, "line": line} for f in b["fix"]]  # 그 사이 줄이 나뉘거나 합쳐져 번호가 밀렸을 수 있다
     result["glossary_fix"] = sorted(log, key=lambda f: -1 if f.get("line") is None else f["line"])
     orig = result.get("line_original") or {}
     orig.pop(str(line), None)

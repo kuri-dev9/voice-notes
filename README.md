@@ -64,11 +64,18 @@ PC와 폰 브라우저 양쪽에서 쓸 수 있도록 반응형으로 만들어�
 - **저전력 모드(녹음만)**: 녹음 방식에서 "저전력"을 고르면 녹음하는 동안 받아쓰기·화자 판별을 전혀 하지 않고 오디오만
   서버에 저장합니다. 화면에는 녹음 중 표시, 경과 시간, 음량 막대, 서버에 저장된 위치만 보이고, 글은 멈춘 뒤 "텍스트로 만들기"로 만듭니다.
   밖에서 오래 녹음할 때 씁니다(끊겨도 실시간 모드처럼 이어 보냄). 폰은 화면을 켜 둬야 합니다.
-- **화자 이름·줄 화자 바꾸기·내보내기**: 끝난 녹음의 "대화 내용"에서 이름(화자 1)을 누르면 이름을 붙이고(녹음별 저장,
-  그 화자 줄 모두에 적용), 동그라미를 누르면 그 줄만 다른 화자나 새 화자로 바꿉니다. 이름은 붙일 때의 그 화자 줄 시각을
-  기준 구간으로 기억해서, 화자 수 맞추기나 다시 처리로 번호가 바뀌면 기준 구간과 절반 이상 겹치는 새 화자에게 다시 붙입니다
-  (못 붙이면 비워 두고 알려 주며, 화자 수를 바꾸면 다시 붙을 수 있음). 줄별 변경은 화자 수 맞추기·다시 처리 때 초기화됩니다.
-  이름은 전사 글(`[김팀장] …`)에 들어가서 "요약 다시 만들기" 때 요약에도 쓰입니다.
+- **화자 정리**: 텍스트로 만들면 "대화 내용" 위에 "화자를 확인해 주세요" 칸이 나옵니다. 화자마다 말한 시간과 대표 발언
+  (길고 또렷하고 다른 사람 말과 떨어진 곳) 2~3개를 들어 보고 이름을 적습니다. 이름은 대화·내보내기·요약 복사에 모두 반영되고,
+  내용 칸의 "참석자: …"와 다른 녹음에 쓴 이름을 추천만 합니다(저절로 붙이지 않음). 같은 이름을 적으면 합칠지 묻습니다.
+  - 동그라미를 누르면 그 줄의 화자를, "줄 골라 화자 바꾸기"로 여러 줄이나 "여기부터 여기까지"를 한 번에 바꿉니다(새 화자도 가능).
+    줄의 ⋯에서 두 사람 말이 섞인 줄을 낱말 자리에서 둘로 나누거나 아랫줄과 합칩니다. 고친 글이라 낱말과 맞지 않으면 시각을 어림합니다.
+  - 바꾼 것은 "되돌리기"로 바로 전 상태부터 최근 10번까지 되돌립니다(`{id}.undo.json`. 글·용어 고치기, 화자 수 바꾸기 포함).
+  - 직접 정한 줄의 화자와 이름이 늘 우선입니다. 화자 수를 바꾸거나 다시 처리해도 시각을 맞춰 새 줄에 다시 입히고(낱말 자리에서
+    줄을 나눔), 못 붙인 곳은 몇 곳인지 알려 줍니다. 화자 수를 바꿀 때는 이어지지 않는 것이 있으면 먼저 묻습니다.
+  - 요약 글의 "화자 N"은 요약을 만들 때의 번호라, 그 뒤 번호가 바뀌어도 시각으로 찾아 지금 이름으로 보여 줍니다.
+- **소리 듣기**: 대표 발언과 줄마다 ▶로 그 구간만 받아 듣습니다(전체 파일을 읽지 않음). 이 앱에는 로그인이 없어서 **이 노트북에서
+  `localhost`로 열었을 때만** 들리고, 터널이나 다른 기기에서는 서버가 거절합니다. 녹음 중에도 막습니다(마이크로 다시 들어감).
+- **내보내기**: 붙인 이름은 전사 글(`[김팀장] …`)에 들어가서 "요약 다시 만들기" 때 요약에도 쓰입니다.
   "내보내기 .md"(제목·요약·대화와 시각)와 ".txt"(대화만)는 첨부 파일로 내려받아 휴대폰에서도 저장됩니다.
 - **목록 편집**: 지난 기록의 ⋯ 메뉴(폰도 같음)로 이름 바꾸기(내보내기 제목·파일 이름에도 씀), 목록으로 옮기기, 휴지통으로
   보내기를 합니다. 사용자 목록(회의·강의 등)은 만들고 이름 바꾸고 지울 수 있고(지우면 안의 녹음은 "목록 없음"), 녹음 하나는
@@ -302,6 +309,7 @@ voice-notes/
 ├── .env.example
 ├── server/                    # [Docker] 웹 서버
 │   ├── app.py                 # FastAPI 백엔드 (업로드/저장/재시도/요약/화자 수 변경 API, 추론은 워커 호출)
+│   ├── speakers.py            # 화자 정리 (대표 발언, 줄 나누기·합치기, 직접 정한 화자 이어 붙이기)
 │   ├── stream.py              # 실시간 세션 (받아쓰기 방식, 확정, 실시간 화자)
 │   ├── glossary.py            # 용어집 (힌트 문자열, AI 갱신)
 │   ├── glossary_fix.py        # 한글로 적힌 영어 용어 고치기 (GLOSSARY_FIX)
@@ -316,6 +324,7 @@ voice-notes/
 ├── bench/scripts/             # 정확도/속도/자원 측정 스크립트
 ├── public/
 │   ├── index.html             # 프론트엔드 (반응형, 탭: 녹음·요약 / 실시간 번역)
+│   ├── speakers.js            # 화자 정리 칸, 줄 고르기·나누기, 소리 듣기 (app.js보다 먼저 읽음)
 │   └── app.js
 ├── data/                       # 런타임 생성, git 추적 안 함
 │   ├── recordings/ transcripts/ summaries/ meta.json, glossary.json
@@ -333,8 +342,14 @@ voice-notes/
 | `GET /api/recordings/{id}` | 녹음 상세 (전사/요약 포함) |
 | `POST /api/glossary/terms/{term}/misheard` | 이 용어로 바꿀 잘못 받아쓴 표기 추가 (form: text) |
 | `DELETE /api/glossary/terms/{term}/misheard/{text}` | 저장된 표기 지우기 |
-| `POST /api/recordings/{id}/speaker-name` | 화자 이름 붙이기 (form: speaker, name — 비우면 지움) |
+| `GET /api/recordings/{id}/speakers` | 화자마다 말한 시간·대표 발언, 이름 추천 |
+| `POST /api/recordings/{id}/speaker-name` | 화자 이름 붙이기 (form: speaker, name — 비우면 지움. 이미 있는 이름이면 `merge=true`일 때만 합침) |
+| `POST /api/recordings/{id}/lines/speaker` | 여러 줄의 화자 바꾸기 (json: lines, speaker — 0이면 새 화자, name, rev) |
 | `POST /api/recordings/{id}/lines/{i}/speaker` | 줄 하나의 화자 바꾸기 (form: speaker, 0이면 새 화자) |
+| `POST /api/recordings/{id}/lines/{i}/split` | 줄 나누기 (json: at — 글자 자리, speaker·name — 뒷줄 화자, rev, `dry`면 나뉠 시각만) |
+| `POST /api/recordings/{id}/lines/{i}/merge` | 아랫줄과 합치기 (json: rev) |
+| `POST /api/recordings/{id}/undo` | 대화에서 마지막으로 바꾼 것 하나 되돌리기 (최근 10개) |
+| `GET /api/recordings/{id}/audio?start=&end=` | 그 구간의 소리만 wav로 (Range 지원, localhost에서만, 녹음 중에는 거절) |
 | `GET /api/recordings/{id}/export?fmt=md\|txt` | 내보내기 (md: 제목·요약·대화 / txt: 대화만) |
 | `POST /api/recordings/{id}/transcribe` | 텍스트로 만들기 (`recorded`일 때만). 선택: `langs`, `num_speakers` |
 | `PUT /api/recordings/{id}/note` | 제목과 내용 (json: `title`, `note`. 보낸 것만 바꿈, 처리 중에도 됨) |
@@ -349,7 +364,7 @@ voice-notes/
 | `PUT·DELETE /api/recordings/{id}/lines/{줄}/text` | 줄 글 직접 고치기 / 처음 글로 되돌리기 |
 | `PUT·DELETE /api/recordings/{id}/summary` | 요약 직접 고치기 / 만든 요약으로 되돌리기 |
 | `POST /api/recordings/{id}/restore` | 다시 처리하기 전 결과로 되돌리기 |
-| `POST /api/recordings/{id}/speakers` | 녹음 후 화자 수 바꾸기 (`num_speakers`, 0이면 자동). 다시 받아쓰지 않음 |
+| `POST /api/recordings/{id}/speakers` | 녹음 후 화자 수 바꾸기 (`num_speakers`, 0이면 자동). 다시 받아쓰지 않음. `dry=true`면 바꾸지 않고 이어지지 않는 것만 셈 |
 | `GET /api/recordings/{id}/translation` | 실시간 번역 녹음의 번역 결과 (번역 녹음이 아니면 404) |
 | `GET /api/glossary`, `POST /api/glossary/terms`, `DELETE /api/glossary/terms/{term}` | 용어집 보기·추가·삭제 |
 | `POST /api/recordings/{id}/glossary` | 이 녹음으로 용어집 AI 갱신 다시 돌리기 (API 키 필요) |
