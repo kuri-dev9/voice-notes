@@ -434,7 +434,9 @@ async function checkWorker() {
   clearTimeout(workerTimer);
   try {
     const was = workerOff;
-    workerOff = !(await (await fetch("/health")).json()).worker.ok;
+    const h = await (await fetch("/health", { cache: "no-store" })).json();
+    loginLost(!h.worker);  // 로그인이 풀리면 되는지만 답한다
+    if (h.worker) workerOff = !h.worker.ok;
     if (was && !workerOff) refreshNotesEngine();
   } catch (e) { /* 서버에 닿지 않으면 앞서 안 것을 그대로 */ }
   drawWorkerOff();
@@ -922,6 +924,7 @@ function connect(params, first) {
     ws.onclose = ev => {
       clearTimeout(timer);
       clog("ws_close", { code: ev.code, opened, vis: document.visibilityState });
+      if (!opened) checkWorker();  // 로그인이 풀려서인지 본다
       if (!opened) { reject(Object.assign(new Error(gone ? "이어서 녹음할 세션이 없음" : "연결 실패"), { sessionGone: gone })); return; }
       if (!rec || rec.ws !== ws) return;
       rec.ws = null;
@@ -1411,10 +1414,29 @@ function statusLabel(data) {
 }
 
 // 무료 터널 특성상 응답이 간헐적으로 HTML 에러 페이지로 올 때가 있어서, 실패하면 몇 번 더 시도해본다.
+// 외부 주소로 연 기기에서 로그인이 풀렸을 때. 녹음하거나 고치던 것이 사라지지 않게 화면은 그대로 두고 새 탭에서 로그인하게 한다.
+// 녹음 중 끊겼으면 소리는 이 화면에 쌓이고, 다시 로그인하면 5초 안에 저절로 이어 붙는다 (scheduleReconnect)
+const loginBar = document.querySelector(".login-bar");
+let loginOut = false;
+function loginLost(on) {
+  if (on === loginOut) return;
+  loginOut = on;
+  loginBar.hidden = !on;
+  if (on) loginTimer();
+}
+async function loginTimer() {  // 새 탭에서 로그인하고 돌아오면 저절로 사라지게
+  while (loginOut) { await new Promise(r => setTimeout(r, 3000)); await checkWorker(); }
+}
+loginBar.querySelector("button").addEventListener("click", () => {
+  if (rec || upload || lineDirty() || summaryDirty()) window.open("/login?back=1", "_blank");
+  else location.reload();
+});
+
 async function safeFetchJson(url, options, retries = 2) {
   for (let i = 0; i <= retries; i++) {
     try {
       const res = await fetch(url, options);
+      if (res.status === 401) loginLost(true);
       const contentType = res.headers.get("content-type") || "";
       if (!contentType.includes("application/json")) throw new Error("일시적 연결 문제");
       const data = await res.json();

@@ -5,6 +5,7 @@ const setPage = document.querySelector('[data-panel="settings"]');
 const setBody = setPage.querySelector(".set-body");
 const SET = "/api/settings";
 let localName = "이 맥의 모델로";  // Claude·Codex가 실패했을 때 대신 쓸 Ollama가 있는 곳
+let phoneTimer = null;
 let setTab = "view", setData = null, pullTimer = null;
 const jsonReq = (method, body) => ({ method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
 const gb = n => n == null ? "확인 못 함" : `${(n / 1e9).toFixed(n < 1e10 ? 1 : 0)}GB`;
@@ -23,6 +24,7 @@ async function loadEngine() {
   try { takeSettings(await safeFetchJson(SET, undefined, 1)); } catch { /* 다음에 다시 */ }
 }
 loadEngine();
+setPage.querySelector(".set-seg [data-s=phone]").hidden = !canListen;
 document.addEventListener("visibilitychange", () => { if (!document.hidden) loadEngine(); });
 
 // ---------- 틀 ----------
@@ -33,7 +35,9 @@ function openSettings(tab = setTab) {
   if (page !== "settings") showTab("settings");
   setPage.querySelectorAll(".set-seg button").forEach(b => { b.classList.toggle("active", b.dataset.s === tab); b.setAttribute("aria-pressed", String(b.dataset.s === tab)); });
   clearTimeout(pullTimer);
+  clearTimeout(phoneTimer);
   if (tab === "view") return drawView();
+  if (tab === "phone") return drawPhone();
   if (!canListen) { setBody.innerHTML = `<div class="set-card"><p>AI 연결과 모델은 이 노트북에서 localhost 주소로 열었을 때만 보고 바꿀 수 있어요.</p>${engineNow ? `<p class="sub">지금 요약에 쓰는 모델: ${escapeHtml(engineText())}</p>` : ""}</div>`; return; }
   setBody.innerHTML = `<div class="empty-hint">확인하는 중...</div>`;
   (tab === "ai" ? drawAi() : drawModels()).catch(e => { if (setTab === tab) setBody.innerHTML = `<p class="error-text">설정을 읽지 못했어요: ${escapeHtml(e.message)}</p>`; });
@@ -56,7 +60,13 @@ async function setDo(btn, req, done, after = () => openSettings()) {
 // ---------- 화면 ----------
 function drawView() {
   setBody.innerHTML = `<div class="set-card"><h2>글자 크기</h2><div class="set-row"><button class="btn fs-down" aria-label="글자 작게">−</button><output aria-live="polite"></output><button class="btn fs-up" aria-label="글자 크게">+</button>
-    <button class="btn btn-text fs-base">기본으로</button></div><p class="sub">이 브라우저에만 기억해요. 실시간 번역의 큰 글씨는 바뀌지 않아요.</p></div>`;
+    <button class="btn btn-text fs-base">기본으로</button></div><p class="sub">이 브라우저에만 기억해요. 실시간 번역의 큰 글씨는 바뀌지 않아요.</p></div>${canListen ? "" : `<div class="set-card"><h2>로그인</h2><p class="sub">이 기기에서 30일 동안 기억해요. 빌린 기기라면 다 쓰고 로그아웃해 주세요.</p><button class="btn log-out">로그아웃</button></div>`}`;
+  if (!canListen) $s(".log-out").addEventListener("click", async e => {
+    if (rec || upload) { setStatus("녹음하거나 올리는 중에는 로그아웃할 수 없어요"); return; }
+    if ((lineDirty() || summaryDirty()) && !confirm("저장하지 않은 글이 있어요. 로그아웃할까요?")) return;
+    lineDraft = sumEdit = null;
+    try { await safeFetchJson("/logout", { method: "POST" }, 0); location.href = "/login"; } catch (x) { setStatus("로그아웃하지 못했어요: " + x.message); }
+  });
   const draw = () => {
     const n = fontSize();
     $s("output").textContent = n + "px";
@@ -66,6 +76,39 @@ function drawView() {
   };
   [[".fs-down", () => fontSize() - 1], [".fs-up", () => fontSize() + 1], [".fs-base", () => FONT.base]].forEach(([q, n]) => $s(q).addEventListener("click", () => { setFontSize(n()); draw(); }));
   draw();
+}
+
+// ---------- 휴대폰에서 열기 (이 노트북에서만) ----------
+function drawPhone() {
+  if (!canListen) { openSettings("view"); return; }
+  setBody.innerHTML = `<div class="set-card"><h2>1. 비밀번호 <span class="ph-pw"></span></h2><p class="sub">외부 주소로 열 때 넣어요. 이 노트북에서는 묻지 않아요. 아는 사람은 모든 회의를 보고 고치고 지울 수 있어요.</p>
+      <form class="set-form ph-form"><label>새 비밀번호 (8자 이상) <input type="password" name="pw" autocomplete="new-password" minlength="8" maxlength="200" required></label><label>한 번 더 <input type="password" name="pw2" autocomplete="new-password" maxlength="200" required></label><button class="btn btn-primary">정하기</button></form></div>
+    <div class="set-card ph-net"><div class="empty-hint">확인하는 중...</div></div>`;
+  const form = $s(".ph-form");
+  form.addEventListener("submit", e => {
+    e.preventDefault();
+    if (form.pw.value !== form.pw2.value) { setStatus("두 비밀번호가 달라요"); return; }
+    if (form.dataset.has && !confirm("비밀번호를 바꿀까요? 로그인해 둔 다른 기기는 모두 로그아웃돼요.")) return;
+    setDo(form.querySelector("button"), () => safeFetchJson("/api/remote/password", jsonReq("PUT", { password: form.pw.value }), 0), "비밀번호를 정했어요.", drawPhone);
+  });
+  phoneNow();
+}
+async function phoneNow() {
+  clearTimeout(phoneTimer);
+  let d;
+  try { d = await safeFetchJson("/api/remote", undefined, 0); } catch (e) { if ($s(".ph-net")) $s(".ph-net").innerHTML = `<p class="error-text">${escapeHtml(e.message)}</p>`; return; }
+  if (setTab !== "phone" || page !== "settings" || !$s(".ph-net")) return;
+  const t = d.tunnel;
+  $s(".ph-pw").innerHTML = state(d.password, d.password ? `정했어요${d.devices ? ` · 로그인한 기기 ${d.devices}대` : ""}` : "아직 없음");
+  $s(".ph-form").dataset.has = d.password ? "1" : "";
+  $s(".ph-form button").textContent = d.password ? "바꾸기" : "정하기";
+  $s(".ph-net").innerHTML = `<h2>2. 외부 주소 ${state(t.state === "on", { on: "켜짐", wait: "응답 없음", off: "꺼짐" }[t.state])}</h2>
+    ${t.url ? `<div class="ph-url"><div class="ph-qr" role="img" aria-label="외부 주소 QR 코드">${t.qr}</div><div><p><a href="${attr(t.url)}" target="_blank" rel="noreferrer">${escapeHtml(t.url)}</a></p><button class="btn ph-copy">복사</button>
+      <p class="sub">${t.state === "on" ? "휴대폰 카메라로 QR을 찍고 비밀번호를 넣으면 열려요. 같은 와이파이든 밖이든 같은 주소예요." : "방금 켰으면 몇 분 걸릴 수 있어요. 계속 이러면 아래 명령을 다시 실행해 주세요."}</p></div></div>` : ""}
+    <p>${d.password ? `${t.url ? "다시 켜기" : "켜기"}: 터미널의 voice-notes 폴더에서 <code>./vn.sh start</code> <span class="sub">(받아쓰기 프로그램도 함께 켜요)</span>${t.url ? `<br>외부 주소만 끄기: <code>./vn.sh tunnel stop</code>` : ""}` : "비밀번호를 먼저 정해 주세요. 그 전에는 외부 주소를 켤 수 없어요."}</p>
+    <p class="sub">외부 주소는 새로 켤 때마다 바뀌어요. 소리 듣기, 음성 삭제, 설정, 게시는 이 노트북에서만 돼요.</p>`;
+  if (t.url) $s(".ph-copy").addEventListener("click", async () => setStatus(await copyText(t.url) ? "주소를 복사했어요" : "복사하지 못했어요"));
+  phoneTimer = setTimeout(phoneNow, t.state === "on" ? 60000 : 10000);
 }
 
 // ---------- AI 연결 ----------
