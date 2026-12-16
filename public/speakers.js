@@ -9,6 +9,42 @@ const player = new Audio();
 let playing = null;  // {key, stop(글자 되돌리기)}
 const PLAY = "▶", STOP = "■";
 
+// 들을 때만 소리 키우기 (원본 파일과 받아쓰기는 그대로). 낮은 웅웅거림을 자르고 → 키우고 → 리미터로 큰 소리를 누른다.
+// Web Audio를 못 쓰면 원래 소리로 재생한다. 한 번 이은 <audio>는 떼어 낼 수 없어서, [보통]은 바로 지나가게 잇는다
+const LOUD = { normal: 0, loud: 12, max: 18 };  // dB
+const loudNow = () => { try { const v = localStorage.getItem("vn.loud"); return v in LOUD ? v : "loud"; } catch { return "loud"; } };
+let loudCtx = null;
+const loudNodes = new Map();  // <audio> → {src, first, gain, last}
+function loudChain(ctx) {
+  const cut = new BiquadFilterNode(ctx, { type: "highpass", frequency: 80 }), gain = new GainNode(ctx);
+  const limit = new DynamicsCompressorNode(ctx, { threshold: -8, knee: 0, ratio: 20, attack: 0.002, release: 0.2 });
+  const trim = new GainNode(ctx, { gain: 10 ** (-4.56 / 20) });  // 브라우저가 리미터 뒤에 저절로 더 키우는 만큼(8·0.95·0.6dB) 뺀다
+  const top = new WaveShaperNode(ctx, { curve: new Float32Array([-0.89, 0, 0.89]) });  // 리미터가 따라가기 전의 순간 소리도 -1dB를 넘지 않게
+  const fit = new GainNode(ctx, { gain: 1 / 0.89 });
+  cut.connect(gain).connect(limit).connect(trim).connect(fit).connect(top);
+  return { first: cut, gain, last: top };
+}
+function setLoud(el) {
+  const n = loudNodes.get(el), v = loudNow();
+  if (!n) return;
+  n.src.disconnect();
+  n.gain.gain.value = 10 ** (LOUD[v] / 20);
+  n.src.connect(v === "normal" ? loudCtx.destination : n.first);
+}
+// 재생하기 직전에 부른다 (브라우저는 누른 뒤에만 소리 장치를 열어 준다)
+async function readyLoud(el) {
+  if (!loudNodes.has(el) && loudNow() === "normal") return;
+  try {
+    loudCtx = loudCtx || new AudioContext();
+    if (loudCtx.state !== "running") await Promise.race([loudCtx.resume(), new Promise(r => setTimeout(r, 1000))]);
+    if (loudNodes.has(el) || loudCtx.state !== "running") return;  // 장치가 안 열리면 잇지 않고 원래 방식으로
+    const chain = loudChain(loudCtx);
+    chain.last.connect(loudCtx.destination);
+    loudNodes.set(el, { src: loudCtx.createMediaElementSource(el), ...chain });
+    setLoud(el);
+  } catch (e) { console.warn("소리를 키우지 못해 원래 소리로 재생해요", e); }
+}
+
 function playBtn(start, end, label = "") {
   return hasSound() ? `<button class="play-btn" data-a="${start}" data-b="${end}" title="이 부분 들어 보기" aria-label="${fmtClock(start)}부터 들어 보기">${PLAY}${label ? ` <span>${label}</span>` : ""}</button>` : "";
 }
@@ -43,7 +79,7 @@ async function playClip(id, a, b) {
   playing = key;
   drawPlaying();
   player.src = url;
-  try { await player.play(); }
+  try { await readyLoud(player); if (playing !== key) return; await player.play(); }
   catch (e) {
     if (playing !== key || e.name === "AbortError") return;  // 다른 곳을 눌렀다
     stopClip();
@@ -122,7 +158,7 @@ async function tapePlay(at = tapeSt.at) {
   }
   tape.defaultPlaybackRate = tape.playbackRate = t.rate;
   drawTape();
-  try { await tape.play(); }
+  try { await readyLoud(tape); if (tapeSt !== t || !t.on) return; await tape.play(); }
   catch (e) {
     if (e.name === "AbortError" || tapeSt !== t) return;  // 다른 자리를 눌렀다
     const url = t.url;
@@ -146,6 +182,15 @@ plGo.addEventListener("click", () => (tapeSt.on ? tapePause() : tapePlay()));
 playerEl.querySelector(".pl-back").addEventListener("click", () => tapeSeek(tapeSt.at - 5));
 playerEl.querySelector(".pl-fwd").addEventListener("click", () => tapeSeek(tapeSt.at + 5));
 plRate.addEventListener("click", () => { tapeSt.rate = { 1: 1.5, 1.5: 2, 2: 1 }[tapeSt.rate]; tape.defaultPlaybackRate = tape.playbackRate = tapeSt.rate; drawTape(); });
+const plLoud = playerEl.querySelector(".pl-loud");
+plLoud.value = loudNow();
+plLoud.addEventListener("change", async () => {
+  try { localStorage.setItem("vn.loud", plLoud.value); } catch { /* 이번만 */ }
+  if (tapeSt && tapeSt.on) await readyLoud(tape);
+  if (playing) await readyLoud(player);
+  setLoud(tape);
+  setLoud(player);
+});
 plBar.addEventListener("input", () => { tapeSt.drag = true; drawTape(); });
 plBar.addEventListener("change", () => { tapeSt.drag = false; tapeSeek(Number(plBar.value)); });
 

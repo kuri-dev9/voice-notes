@@ -252,6 +252,8 @@
   .player { display: flex; align-items: center; gap: 8px; padding: 10px 24px; border-top: 1px solid var(--border); background: var(--bg); }
   .player input { flex: 1; min-width: 0; accent-color: var(--accent); }
   .player .pl-go { min-width: 39px; }
+  .player .pl-vol { white-space: nowrap; color: var(--muted); font-size: max(12px, 0.8125rem); }
+  .player .pl-loud { border: 1px solid var(--border); border-radius: var(--r); background: var(--card); color: var(--text); padding: 4px 6px; }
   .player .pl-time { font-size: max(12px, 0.8125rem); color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
   body.recording .view-only { display: none !important; }
   body.recording .live-bar { display: flex; }
@@ -767,7 +769,7 @@
       </div>
       <div class="player view-only" hidden>
         <button class="btn btn-text pl-back">-5초</button><button class="btn btn-primary pl-go" aria-label="재생">▶</button><button class="btn btn-text pl-fwd">+5초</button>
-        <span class="pl-time">0:00</span><input type="range" class="pl-bar" min="0" max="1" step="1" value="0" aria-label="재생 위치"><button class="btn btn-text pl-rate" title="재생 빠르기">1배속</button></div>
+        <span class="pl-time">0:00</span><input type="range" class="pl-bar" min="0" max="1" step="1" value="0" aria-label="재생 위치"><button class="btn btn-text pl-rate" title="재생 빠르기">1배속</button><label class="pl-vol" title="들을 때만 키워요. 원본 파일은 그대로예요">소리 <select class="pl-loud"><option value="normal">보통</option><option value="loud">크게</option><option value="max">아주 크게</option></select></label></div>
     </section>
 
     <!-- 용어집 -->
