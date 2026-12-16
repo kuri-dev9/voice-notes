@@ -965,6 +965,20 @@ def embed(audio: UploadFile = File(...), priority: str = Form("live")):
     return {"embedding": [round(float(x), 5) for x in vec]}
 
 
+@app.post("/embed_windows")
+def embed_windows(audio: UploadFile = File(...), win: float = Form(1.5), hop: float = Form(0.75)):
+    """긴 발화를 짧은 창으로 훑은 화자 임베딩. 발화 안에서 목소리가 바뀌는 곳을 찾는다 (server/spk_split.py)"""
+    if not ready:
+        raise HTTPException(503, "모델 로딩 중")
+    samples = load_audio(audio.file.read(), Path(audio.filename or "").suffix)
+    wins = [(t, t + win) for t in np.arange(0.0, len(samples) / dz.SR - win + 0.01, max(hop, 0.1))]
+    if not wins:
+        return {"windows": [], "embeddings": []}
+    embs = dz._embed(samples, wins) if dz.MODEL == "campp" else gpu.submit(dz._embed, samples, wins, priority="live").result()
+    return {"windows": [[round(float(a), 3), round(float(b), 3)] for a, b in wins],
+            "embeddings": [[round(float(x), 5) for x in e] for e in embs]}
+
+
 # ---------- Apple 실시간 받아쓰기 (실시간 번역 녹음) ----------
 # Neural Engine에서 돌아 GPU 큐를 거치지 않는다. 세션마다 언어별 도우미 프로세스를 띄운다 (worker/apple_live.py)
 @app.get("/live/locales")

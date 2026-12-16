@@ -21,7 +21,7 @@ from pathlib import Path
 import httpx
 import numpy as np
 
-from server import glossary_fix
+from server import glossary_fix, spk_split
 from server import translate as tr
 
 SR = 16000
@@ -155,7 +155,11 @@ FILL_MIN_SPEECH = 1.0
 FILL_TEXT = "…"
 # 번역 녹음: 같은 화자가 쉼 없이 말해도 이보다 길어지면 줄을 나눈다 (한 줄이 2분 넘게 길어져 번역이 원문과 멀어졌다)
 TR_LINE_SEC = 20.0
-SPK_FINISH_WAIT = 4.0  # 번역 녹음을 멈출 때 남은 화자 붙이기를 기다리는 최대 시간(초)
+# 번역 녹음: 이보다 긴 발화는 목소리가 바뀌는 곳에서 나눈다 (spk_split). 글과 번역의 짝이 맞아야 하므로 정식 번역(gemma)을 시작하기
+# 전에만 나누고, 정식 번역은 이것을 SPLIT_WAIT초까지만 기다린다 (글과 초벌은 이미 나가 있다)
+SPLIT_MIN_SEC = 5.0
+SPLIT_WAIT = 3.0
+SPK_FINISH_WAIT = 2.0  # 번역 녹음을 멈출 때 남은 화자 붙이기를 기다리는 최대 시간(초)
 
 
 def norm_word(w: str) -> str:
@@ -305,7 +309,7 @@ class StreamSession:
         self.refine_jobs: dict[str, asyncio.Task] = {}  # 워커에 맡긴 다시 받아쓰기 (이름 → 일). 종료하면 멈추게 한다
         self.closing = False  # 종료를 눌렀다: 새로 다시 받아쓰거나 정식 번역을 맡기지 않는다
         self.draft_sec = FAST_DRAFT_SEC if self.fast_tr else DRAFT_SEC
-        self.deferred: list[int] = []  # 밀려서 미룬 발화 (초벌을 보여 두고 나중에 정식 번역)
+        self.deferred: list[dict] = []  # 밀려서 미룬 발화 (초벌을 보여 두고 나중에 정식 번역)
         # 가볍게(번역 속도 우선, 한·일(+영어)만, 녹음 중에도 켜고 끔): Whisper 다시 받아쓰기·빈 구간 채우기·늘어진 단어 떼기와
         # 말하는 중 초벌을 끄고 Apple 글만으로 번역한다. gemma가 GPU를 혼자 쓴다. 밀림 방지가 미룬 줄의 초벌만 만든다
         self.light = False
@@ -696,7 +700,7 @@ class StreamSession:
             if self.spk_task is None:
                 self.spk_queue = asyncio.Queue()
                 self.spk_task = asyncio.create_task(self._speaker_loop())
-            self.spk_queue.put_nowait(len(self.utts) - 1)
+            self.spk_queue.put_nowait(u)
             return
         self._add_line(speaker, utt)
         await self._recluster()
@@ -704,17 +708,68 @@ class StreamSession:
     async def _speaker_loop(self) -> None:
         """번역 녹음: 끝난 발화에 화자를 붙인다. 화자 중심은 들어온 순서에 따라 달라지므로 하나씩, 발화 순서대로 한다.
         다시 묶기도 여기서만 해서 둘이 엇갈리지 않는다"""
-        while (i := await self.spk_queue.get()) is not None:
-            u = self.utts[i]
-            if u["end"] - u["start"] >= MIN_EMBED_SEC or not self.speakers.centroids:
+        while (u := await self.spk_queue.get()) is not None:
+            for v in await self._split_utterance(u):
+                if v["end"] - v["start"] < MIN_EMBED_SEC and self.speakers.centroids:
+                    continue
                 try:
-                    u["emb"] = await self._embed(self.read_range(u["start"], u["end"]))
+                    v["emb"] = await self._embed(self.read_range(v["start"], v["end"]))
                 except Exception as e:
                     print(f"[voice-notes] {self.id} 화자 판별 실패 (앞 발화의 화자로 둔다): {e}")
                     self.stats["errors"] += 1
                     continue
-                self._set_speaker(i, self.speakers.assign(u["emb"]))
+                self._set_speaker(self._pos(v), self.speakers.assign(v["emb"]))
             await self._recluster()
+
+    def _pos(self, u: dict) -> int:
+        """발화의 지금 자리 (앞 발화를 나누면 뒤로 밀린다)"""
+        return next(i for i in range(len(self.utts) - 1, -1, -1) if self.utts[i] is u)
+
+    def _may_split(self, u: dict) -> bool:
+        """나눠도 글과 번역의 짝이 안 어긋나는 발화인가. 정식 번역을 시작했으면 다시 번역해야 하고, Whisper로 다시 받아쓰는
+        발화는 바뀐 글에 단어 시각이 없어 나눌 자리를 모른다"""
+        return (u["end"] - u["start"] >= SPLIT_MIN_SEC and self.num_speakers != 1 and not self.closing
+                and u["tr"] is None and "busy" not in u and "refine" not in u and u["text"] != FILL_TEXT)
+
+    async def _split_utterance(self, u: dict) -> list[dict]:
+        """긴 발화를 목소리가 바뀌는 단어 사이에서 나눈다. 나눈 조각들(안 나누면 그대로)을 돌려준다"""
+        words, gate = u.pop("words", None), u.get("gate")
+        try:
+            if not words or not self._may_split(u):
+                return [u]
+            r = await self.http.post(f"{self.worker_url}/embed_windows", timeout=SPLIT_WAIT,
+                                     files={"audio": ("utt.wav", wav_bytes(self.read_range(u["start"], u["end"])), "audio/wav")})
+            r.raise_for_status()
+            got = r.json()
+            wins = [(a + u["start"], b + u["start"]) for a, b in got["windows"]]
+            edge = [0, *(spk_split.find_cuts(words, wins, got["embeddings"]) if wins else []), len(words)]
+            parts = [words[a:b] for a, b in zip(edge, edge[1:])]
+            texts = ["".join(w["word"] for w in x).strip() for x in parts]
+            if len(parts) < 2 or not all(map(norm_word, texts)):
+                return [u]
+            # 초벌도 조각마다 새로 받아, 글과 함께 한 번에 바꾼다
+            drafts = await asyncio.gather(*(self._mt(t, u["lang"]) for t in texts)) if "draft_task" in u else [None] * len(parts)
+            if not self._may_split(u):  # 그사이 정식 번역을 시작했거나 종료를 눌렀다
+                return [u]
+            if "draft_task" in u:
+                u.pop("draft_task").cancel()
+            u.pop("draft", None)
+            out = [u, *({k: v for k, v in u.items() if k != "gate"} for _ in parts[1:])]
+            for v, x, text, draft in zip(out, parts, texts, drafts):
+                v.update(start=round(x[0]["start"], 3), end=round(x[-1]["end"], 3), text=text, **({"draft": draft} if draft else {}))
+            at = self._pos(u) + 1
+            self.utts[at:at] = out[1:]
+            u["rest"] = out[1:]  # 번역 차례에는 u만 들어 있다: 이어서 번역한다
+            self.stats["speaker_splits"] = self.stats.get("speaker_splits", 0) + len(out) - 1
+            self._rebuild_lines()
+            self.tr_dirty = True
+            return out
+        except Exception as e:
+            print(f"[voice-notes] {self.id} 긴 발화의 목소리를 견주지 못함 (나누지 않는다): {type(e).__name__}: {e}")
+            return [u]
+        finally:
+            if gate is not None:
+                gate.set()
 
     def _set_speaker(self, i: int, speaker: int) -> None:
         if speaker == self.utts[i]["speaker"]:
@@ -773,31 +828,35 @@ class StreamSession:
         if self.engine == "apple" and self.refine and not self.light and u["end"] - u["start"] >= REFINE_MIN_SEC \
                 and not (self.fast_tr and self._apple_sure(u)):
             # 말이 끝나자마자 시작해서, 번역(gemma)보다 먼저 GPU를 쓰게 한다. 번역은 이 결과를 기다렸다가 한다
-            u["stt_task"] = asyncio.create_task(self._refine(u))
+            u["refine"], u["stt_task"] = True, asyncio.create_task(self._refine(u))
         self.draft = {"src": "", "tr": ""}
         if self.tr_queue is None:
             self.tr_queue = asyncio.Queue()
             self.tr_task = asyncio.create_task(self._translate_loop())
-        self.tr_queue.put_nowait(len(self.utts) - 1)
+        if self._may_split(u):
+            u["words"], u["gate"] = words, asyncio.Event()
+        self.tr_queue.put_nowait(u)
 
     async def _translate_loop(self) -> None:
         # 한 번에 하나씩, 확정된 순서대로 번역한다. 받아쓰기(틱)와는 따로 돌아서 번역이 늦어도 받아쓰기는 밀리지 않는다
+        rest: list[dict] = []  # 목소리가 바뀌어 나눈 발화의 나머지 조각
         while True:
-            if self.deferred and self.tr_queue.empty() and self._tr_fast():
+            if rest:
+                u = rest.pop(0)
+            elif self.deferred and self.tr_queue.empty() and self._tr_fast():
                 # 미룬 발화: 녹음 중에는 번역이 다시 빨라졌고 기다리는 새 발화가 없을 때만, 최근 것부터
-                i = self.deferred.pop()
+                u = self.deferred.pop()
                 self.tr_stats["backlog_done"] = self.tr_stats.get("backlog_done", 0) + 1
             elif self.deferred:
                 try:  # 미룬 발화가 있으면 가끔 깨어나 다시 볼 수 있게
-                    i = await asyncio.wait_for(self.tr_queue.get(), 1.0)
+                    u = await asyncio.wait_for(self.tr_queue.get(), 1.0)
                 except asyncio.TimeoutError:
                     continue
             else:
-                i = await self.tr_queue.get()
-            u = self.utts[i]
-            if self._behind(i):
+                u = await self.tr_queue.get()
+            if self._behind(u):
                 # 밀렸다: 이 발화는 초벌을 보여 둔 채 미루고 다음(더 최근) 발화로
-                self.deferred.append(i)
+                self.deferred.append(u)
                 self.tr_stats["deferred"] = self.tr_stats.get("deferred", 0) + 1
                 if not u.get("draft") and not self.draft_off and u["text"] != FILL_TEXT and norm_word(u["text"]):
                     self._draft_utterance(u)
@@ -807,11 +866,17 @@ class StreamSession:
                     await u.pop("stt_task")
                 except Exception as e:  # 다시 받아쓰기가 어떻게 실패하든 Apple 글로 번역은 한다
                     print(f"[voice-notes] {self.id} 발화 다시 받아쓰기 오류: {e}")
-            if self._drop_noise(i):
+            if self._drop_noise(self._pos(u)):
                 self._rebuild_lines()
                 self.tr_dirty = True
                 continue
-            await self._do_translate(i)
+            if "gate" in u:
+                try:
+                    await asyncio.wait_for(u.pop("gate").wait(), SPLIT_WAIT)
+                except asyncio.TimeoutError:
+                    pass
+                rest[:0] = u.pop("rest", [])
+            await self._do_translate(self._pos(u))
 
     def set_light(self, on) -> bool:
         light = bool(on) and self.fast_tr
@@ -823,9 +888,9 @@ class StreamSession:
                 self.tr_dirty = True
         return self.light
 
-    def _behind(self, i: int) -> bool:
+    def _behind(self, u: dict) -> bool:
         """밀림 방지: 정식 번역이 말 끝보다 BACKLOG_SEC 넘게 밀렸고 뒤에 기다리는 발화가 있다 (한·일(+영어)만)"""
-        return self.fast_tr and not self.tr_queue.empty() and self.now - self.utts[i]["end"] > BACKLOG_SEC
+        return self.fast_tr and not self.tr_queue.empty() and self.now - u["end"] > BACKLOG_SEC
 
     def _tr_fast(self) -> bool:
         """최근 정식 번역 셋이 모두 BACKLOG_OK_SEC 안에 끝났다 (미룬 발화를 녹음 중에 채워도 새 발화가 덜 밀린다)"""
@@ -845,6 +910,7 @@ class StreamSession:
 
     async def _do_translate(self, i: int) -> None:
         u = self.utts[i]
+        u["busy"] = True  # 이제부터는 나누지 않는다 (글과 번역의 짝)
         src = u["lang"]
         dst = tr.other_lang(src, self.langs)
         ctx = [{"speaker": c["speaker"], "text": c["text"], "tr": c.get("tr")}
