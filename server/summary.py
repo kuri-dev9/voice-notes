@@ -1,6 +1,7 @@
 """녹음 요약. 기본은 이 Mac의 Ollama(gemma4:12b)로 한다. 무엇으로 만들지는 server/settings.py의 Engine이 정한다:
-설정 화면에서 고른 것(이 Mac의 모델 | Claude | Codex)이 먼저고, 없으면 .env의 SUMMARY_BACKEND(auto | ollama | anthropic | off).
-Claude·Codex는 사용자가 연결하고 골랐을 때만, 워커가 이 Mac의 명령으로 부른다 (worker/cli_llm.py). 실패해도 다른 곳으로 바꿔 보내지 않는다.
+설정 화면에서 정한 순위(이 Mac의 모델 | Claude | Codex)가 먼저고, 없으면 .env의 SUMMARY_BACKEND(auto | ollama | anthropic | off).
+Claude·Codex는 사용자가 연결하고 순위에 넣었을 때만, 워커가 이 Mac의 명령으로 부른다 (worker/cli_llm.py). 여기서 SummaryError를 내면
+부르는 쪽(server/app.py write_summary)이 다음 순위로 넘어간다. 순위에 없는 곳으로는 보내지 않는다.
 Ollama는 Whisper와 같은 GPU를 쓰므로, 부르는 쪽(server/app.py)이 실시간 녹음이 끝날 때까지 미룬다.
 시험: bench/scripts/summary_check.py
 """
@@ -98,7 +99,7 @@ TITLE_MAX = 60
 
 
 class SummaryError(RuntimeError):
-    pass
+    """이 AI로는 만들지 못했다 (연결·로그인·한도·시간 초과·모델 없음·빈 답): 순위에 다음 것이 있으면 넘어간다"""
 
 
 def _section(text: str, name: str) -> tuple[str, str]:
@@ -183,12 +184,15 @@ def _ollama(prompt: str, eng: Engine) -> tuple[str, dict]:
 
 
 def _anthropic(prompt: str, eng: Engine) -> str:
-    from anthropic import AsyncAnthropic
+    from anthropic import AnthropicError, AsyncAnthropic
 
     async def ask():
         async with AsyncAnthropic(api_key=os.environ["ANTHROPIC_API_KEY"]) as c:
             return await c.messages.create(model=eng.model, max_tokens=4000, messages=[{"role": "user", "content": prompt}])
-    message = settings.stoppable(ask, eng.stop)
+    try:
+        message = settings.stoppable(ask, eng.stop)
+    except AnthropicError as e:
+        raise SummaryError(f"Claude API가 답하지 못했어요: {str(e)[:200]}") from e
     return "".join(block.text for block in message.content if block.type == "text")
 
 
@@ -371,9 +375,18 @@ def _ask(prompt: str, eng: Engine) -> str:
 
 
 def _stamp(started: float, eng: Engine, **info) -> dict:
-    info = {"backend": eng.backend, "model": eng.used or eng.model, **info,
+    info = {"backend": eng.backend, "model": eng.used or eng.model, "asked": eng.model, **info,
             "sec": round(time.perf_counter() - started, 1)}
     return {**info, "label": label(info)}
+
+
+def same_maker(info: dict | None, engs: list[Engine]) -> list[Engine]:
+    """상세를 만든 AI 하나만. 간략만 따로 만들 때 상세와 다른 AI가 섞이지 않게 한다 (기록이 없는 예전 요약이면 순위 그대로)"""
+    if not (info or {}).get("backend"):
+        return engs
+    same = [e for e in engs if e.backend == info["backend"]]
+    exact = [e for e in same if e.model == info.get("asked", info.get("model"))]
+    return (exact or (same if info["backend"] != "ollama" else []))[:1]
 
 
 def make_detail(transcript: str, title: str = "", note: str = "", day: date | None = None, terms: list[str] | None = None, progress=None,

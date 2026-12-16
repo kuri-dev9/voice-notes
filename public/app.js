@@ -2113,13 +2113,15 @@ function drawStep(data, opened) {
   }
   if (stepBar.hidden) return;
   const cli = { claude: "Claude", codex: "Codex" }[st === "summarizing" ? (data.summary_run || {}).backend : (data.summary_fail || {}).by], by = `<span class="step-sub by-engine">${escapeHtml(engineText())}</span>`;
+  const run = data.summary_run || {}, fail = data.summary_fail || {}, tries = (st === "summarizing" ? run.tries : fail.tries) || [];
   if (PENDING.has(st)) {
+    const failed = tries.map(t => `${t.name}: ${t.why}`).join(" / ");
     const why = st === "finishing" ? "녹음을 마무리하는 중" : st === "converting" ? "올린 파일에서 소리를 뽑는 중" : st === "queued" ? "차례를 기다리는 중 (실시간 받아쓰기 중인 녹음이 있으면 끝난 뒤 시작해요)"
       : st === "summarizing" ? (data.summary_wait ? "실시간 녹음이 끝나면 시작해요 (같은 GPU를 써서 기다려요)"
-        : data.translating ? "외국어로 말한 줄을 한국어로 번역하는 중" : (cli ? `${cli}로 요약하는 중` : "요약하는 중") + (data.summary_step ? ` (${data.summary_step.join("/")}단계)` : "")) : "";
+        : data.translating ? "외국어로 말한 줄을 한국어로 번역하는 중" : (tries.length ? `${escapeHtml(tries.map(t => t.name).join(", "))}가 안 돼서 ${escapeHtml(run.name)}로 만들고 있어요` : cli ? `${cli}로 요약하는 중` : "요약하는 중") + (data.summary_step ? ` (${data.summary_step.join("/")}단계)` : "")) : "";
     const stopping = data.stopping || stopNow === data.id;
     stepBar.innerHTML = `<div class="nx">${stopping ? `<div class="progress indet"><i></i></div><div class="progress-text">멈추는 중...</div>` : st === "transcribing" ? `<b>녹음 전체를 들으며 글로 만드는 중이에요.</b>${progressHtml(data)}`
-      : `<div class="progress indet"><i></i></div><div class="progress-text">${why}...</div>`}</div>${st === "converting" || st === "finishing" ? "" : `<button class="btn job-stop"${stopping ? " disabled" : ""}>${stopping ? "멈추는 중..." : "중지"}</button>`}`;
+      : `<div class="progress indet"><i></i></div><div class="progress-text">${why}...</div>${st === "summarizing" && failed ? `<span class="step-sub">${escapeHtml(failed)}</span>` : ""}`}</div>${st === "converting" || st === "finishing" ? "" : `<button class="btn job-stop"${stopping ? " disabled" : ""}>${stopping ? "멈추는 중..." : "중지"}</button>`}`;
     const sb = stepBar.querySelector(".job-stop");
     if (sb) sb.addEventListener("click", () => stopJob(data));
   } else if (st === "recorded") {
@@ -2141,11 +2143,12 @@ function drawStep(data, opened) {
   } else if (st === "error") {
     stepBar.innerHTML = `<div class="nx"><span class="error-text">처리하지 못했어요: ${escapeHtml(data.error || "알 수 없는 오류")}</span></div><button class="btn btn-primary retry-go">다시 시도</button>`;
     stepBar.querySelector(".retry-go").addEventListener("click", () => retryRecording(data.id));
-  } else if (st === "done" && data.summary_error && cli && !data.summary_fail.stopped) {
-    // Claude·Codex가 실패하면 몰래 다른 곳으로 보내지 않는다. 이 맥의 모델로 할지 여기서 고른다
-    stepBar.innerHTML = `<div class="nx">${cli}로 요약하지 못했어요. 회의 글은 그대로 있어요. ${by}</div><button class="btn sum-again">다시 만들기</button><button class="btn btn-primary sum-local">${localName} 만들기</button>`;
-    stepBar.querySelector(".sum-again").addEventListener("click", () => askSummary(data, data.summary_fail.what));
-    stepBar.querySelector(".sum-local").addEventListener("click", () => askSummary(data, data.summary_fail.what, true));
+  } else if (st === "done" && data.summary_error && (cli || tries.length > 1) && !fail.stopped) {
+    // 순위의 것이 모두 안 됐다. 순위에 없는 곳으로는 몰래 보내지 않는다. 순위에 Ollama가 없었으면 이 맥의 모델로 할지 여기서 고른다
+    const local = canLocal && fail.what !== "brief" && !tries.some(t => t.backend === "ollama");
+    stepBar.innerHTML = `<div class="nx">${escapeHtml(tries.length ? tries.map(t => t.name).join(", ") : cli)}로 요약하지 못했어요. 회의 글${hasSummary(data) ? "과 앞서 만든 요약" : ""}은 그대로 있어요. ${by}</div><button class="btn${local ? "" : " btn-primary"} sum-again">다시 만들기</button>${local ? `<button class="btn btn-primary sum-local">이 맥의 모델로 만들기</button>` : ""}`;
+    stepBar.querySelector(".sum-again").addEventListener("click", () => askSummary(data, fail.what));
+    if (local) stepBar.querySelector(".sum-local").addEventListener("click", () => askSummary(data, fail.what, true));
   } else if (st === "done" && data.transcript && !hasSummary(data)) {
     stepBar.innerHTML = `<div class="nx">화자 이름을 확인한 뒤 요약을 만드세요. ${by}</div><button class="btn btn-primary make-sum">요약 만들기</button>`;
   } else if (st === "done" && data.summary_stale) {
@@ -2459,7 +2462,7 @@ function noteMenu(anchor) {
     done && d.voices ? [{ label: "화자 수 다시 맞추기", run: () => { spkOpen = d.id; renderSpeakerPicker(d); } }] : [],
     [...((done || d.status === "error") && d.mode !== "translate" && !d.audio_deleted ? [{ label: "텍스트 다시 만들기", run: () => toggleReprocPanel(d) }] : []),
       ...(done && d.prev ? [{ label: "다시 만들기 전 텍스트로 되돌리기", run: () => restoreRecording(d.id) }] : []),
-      ...(text && s ? [{ label: `요약 다시 만들기${engineNow ? ` (${engineNow.label})` : ""}`, run: () => askSummary(d) }] : []),
+      ...(text && s ? [{ label: `요약 다시 만들기${engineNow ? ` (${orderText(engineNow.order || [engineNow])})` : ""}`, run: () => askSummary(d) }] : []),
       ...(sum.length ? [{ label: "요약 되돌리기 ›", keep: true, run: () => openMenu(anchor, [{ label: "‹ 뒤로", keep: true, run: back }, { head: SUM_NAMES[sumTab.kind] }, ...sum]) }] : [])],
     [...(text ? [{ label: "파일로 내보내기 ›", keep: true, run: () => openMenu(anchor, [{ label: "‹ 뒤로", keep: true, run: back },
         { label: "마크다운 (.md)", run: () => file("md") }, { label: "글 (.txt)", run: () => file("txt") }]) }] : []),
@@ -2545,7 +2548,7 @@ function setFontSize(n) {
   document.querySelectorAll(".line-editor textarea, .big-title, .note-card .nf-note").forEach(autoGrow);
 }
 const setBtn = document.querySelector(".set-btn");
-let engineNow = null;  // 요약을 무엇으로 만드나 {backend, label, company, remote} (settings.js가 채운다)
+let engineNow = null;  // 요약을 무엇으로 만드나 {backend, name, label, company, remote, order: 순위 전체} (settings.js가 채운다)
 listSelect.addEventListener("change", () => setListFilter(listSelect.value));
 document.querySelector(".list-more").addEventListener("click", e => {
   e.stopPropagation();

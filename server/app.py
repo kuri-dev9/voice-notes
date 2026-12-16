@@ -62,7 +62,8 @@ class Job:
     """녹음 하나에 지금 하고 있는 일(글 만들기 또는 요약). 일할 때마다 새로 만든다"""
     stop: threading.Event = field(default_factory=threading.Event)
     id: str = field(default_factory=lambda: uuid.uuid4().hex)  # 워커에 알려 주는 이름 (진행, 중지)
-    eng: settings.Engine | None = None                         # 요약이면 쓰는 모델
+    engs: list[settings.Engine] = field(default_factory=list)  # 요약이면 쓸 모델들 (순위대로)
+    eng: settings.Engine | None = None                         # 그중 지금 쓰는 것
     waking: bool = False                                       # 받아쓰기 프로그램이 켜지기를 기다리는 중
     saving: bool = False                                       # 결과를 저장하기 시작했다: 이때부터는 멈추지 않는다
 
@@ -81,8 +82,12 @@ JOBS: dict[str, Job] = {}
 _job_lock = threading.Lock()
 
 
-def start_job(rec_id: str, eng: settings.Engine | None = None) -> Job:
-    job = JOBS[rec_id] = Job(eng=eng, **({"stop": eng.stop} if eng else {}))
+def summary_job(engs: list[settings.Engine]) -> Job:
+    return Job(engs=engs, eng=engs[0], stop=engs[0].stop)  # [중지]는 순위의 모두가 같이 쓴다
+
+
+def start_job(rec_id: str, engs: list[settings.Engine] | None = None) -> Job:
+    job = JOBS[rec_id] = summary_job(engs) if engs else Job()
     return job
 
 
@@ -871,15 +876,12 @@ def new_slot(old: dict | None, doc: dict) -> dict:
 
 def write_summary(rec_id: str, transcript: str, what: str = "both", tz: int = -540, job: Job | None = None) -> None:
     """요약을 만들어 저장한다. what: both(상세를 만들고 거기서 간략을 뽑는다) | detail(상세만) | brief(지금 상세에서 간략만).
-    job.eng: 쓸 모델 (시작할 때 정한 값). 다 만든 뒤에 한 번에 저장하므로 도중에 멈추면 앞서 만든 요약이 그대로 남는다. Claude·Codex가 실패하면 다른 곳으로 바꿔 보내지 않고 summary_fail만 남겨 화면이 묻는다.
+    job.engs: 쓸 모델의 순위 (시작할 때 정한 값). 앞의 것으로 만들지 못했을 때만(SummaryError) 다음 것으로 처음부터 다시 만든다:
+    상세와 간략에 서로 다른 AI가 섞이지 않게. [중지]를 누르면 넘어가지 않는다.
+    다 만든 뒤에 한 번에 저장하므로 도중에 멈추거나 모두 실패하면 앞서 만든 요약이 그대로 남는다.
     실패하면 meta에 이유(summary_error)를 남기고 예외를 내지 않는다 (요약이 안 돼도 받아쓴 글은 정상이어야 한다)"""
-    job = job or Job(eng=settings.summary_engine() or settings.local_engine())
-    eng = job.eng
-    if eng.backend == "ollama":
-        wait_live_done(rec_id, job.stop)
-    entry = _must_meta(rec_id)
-    title, sig, spk = entry.get("title") or "", summary_sig(rec_id), speakers.number_spans(_lines_of(rec_id))
-    patch_meta(rec_id, summary_wait=None)
+    job = job or summary_job(settings.engines() or [settings.local_engine()])
+    sig, spk = summary_sig(rec_id), speakers.number_spans(_lines_of(rec_id))
 
     def step(k, n):
         patch_meta(rec_id, summary_step=[k + 1, n if what == "both" else n - 1])
@@ -890,15 +892,23 @@ def write_summary(rec_id: str, transcript: str, what: str = "both", tz: int = -5
             for kind, doc in docs.items():
                 slots[kind] = new_slot(slots[kind], doc)
             write_summaries(rec_id, slots, summary_info=doc["info"])
-    left, made = what, {}  # 실패했을 때 남은 일, 다 만든 요약
-    try:
+
+    def make(eng: settings.Engine, made: dict) -> None:
+        if eng.company and eng.backend not in {x["backend"] for x in settings.summary_order()}:  # 만드는 동안 연결을 끊거나 순위에서 뺐다
+            raise summary.SummaryError("그 사이 순위에서 빠져 보내지 않았어요")
+        if eng.backend == "ollama":
+            wait_live_done(rec_id, job.stop)
+        job.check()
+        patch_meta(rec_id, summary_wait=None)
+        entry = _must_meta(rec_id)
+        title = entry.get("title") or ""
+        after = {"after": [t["name"] for t in tries]} if tries else {}
         if what != "brief":
             day = (parse_utc(entry["created_at"]) - timedelta(minutes=tz)).date()
             detail = summary.make_detail(transcript, title, entry.get("note") or "", day, [t["term"] for t in GLOSSARY.load()["terms"]], step, eng)
             detail.update(sig=sig, spk=spk)
-            detail["info"]["at"] = utc_now("seconds")
+            detail["info"].update(at=utc_now("seconds"), **after)
             made["detail"] = detail
-            left = "brief" if what == "both" else what
         else:
             detail = read_summaries(rec_id)["detail"]["doc"]
         if what != "detail":
@@ -906,23 +916,40 @@ def write_summary(rec_id: str, transcript: str, what: str = "both", tz: int = -5
                 patch_meta(rec_id, summary_step=[detail["info"]["chunks"] + 1] * 2)
             doc, short = summary.make_brief(detail, title, eng)
             doc.update(short=short, sig=detail.get("sig"), spk=detail.get("spk"))
-            doc["info"]["at"] = utc_now("seconds")
+            doc["info"].update(at=utc_now("seconds"), **after)
             made["brief"] = doc
+
+    tries: list[dict] = []  # 만들지 못한 것 {backend, name, why}
+    half = None             # 상세까지는 만든 첫 결과
+    try:
+        for eng in job.engs:
+            job.eng, made = eng, {}
+            if tries:
+                patch_meta(rec_id, summary_step=None, summary_run={**eng.public(), "tries": tries})
+            try:
+                make(eng, made)
+            except summary.SummaryError as e:
+                job.check()
+                print(f"[voice-notes] {rec_id} 요약 실패 ({eng.label}): {e}")
+                tries.append({"backend": eng.backend, "name": eng.name, "why": str(e)[:200]})
+                half = half or made.get("detail")
+                continue
+            job.begin_save()
+            save(**made)
+            patch_meta(rec_id, summary_error=None, summary_fail=None)
+            return
         job.begin_save()
-        save(**made)
-        patch_meta(rec_id, summary_error=None, summary_fail=None)
+        left = what
+        if half and not any(read_summaries(rec_id).values()):  # 앞서 만든 요약이 없으면 상세라도 남기고, 간략만 다시 만들게 한다
+            save(detail=half)
+            left = "brief"
+        why = tries[0]["why"] if len(tries) == 1 else " / ".join(f"{i + 1}순위 {t['name']}: {t['why']}" for i, t in enumerate(tries))
+        patch_meta(rec_id, summary_error=why[:700], summary_fail={"by": tries[0]["backend"], "what": left, "tries": tries})
     except settings.Stopped:
         patch_meta(rec_id, summary_error=None, summary_fail=None)
-    except Exception as e:  # 연결 실패·시간 초과·빈 응답
-        if not job.saving:
-            try:
-                job.begin_save()
-            except settings.Stopped:
-                return
-            if made:  # 상세는 다 만들었고 간략만 실패했다: 상세는 쓰고 간략만 다시 만들게 한다
-                save(**made)
+    except Exception as e:  # 프로그램 오류나 저장 실패: 다른 AI로 보낸다고 나아지지 않는다
         print(f"[voice-notes] {rec_id} 요약 실패: {type(e).__name__}: {e}")
-        patch_meta(rec_id, summary_error=str(e)[:300], summary_fail={"by": eng.backend, "what": left})
+        patch_meta(rec_id, summary_error=str(e)[:300], summary_fail={"by": job.eng.backend, "what": what})
 
 
 def resummarize(rec_id: str, what: str = "both", tz: int = -540, job: Job | None = None) -> None:
@@ -933,9 +960,8 @@ def resummarize(rec_id: str, what: str = "both", tz: int = -540, job: Job | None
 
 
 def _resummarize(rec_id: str, what: str, tz: int, job: Job | None) -> None:
-    job = job or start_job(rec_id, settings.summary_engine() or settings.local_engine())
-    eng = job.eng
-    local = eng if eng.backend == "ollama" else settings.local_engine()  # 용어집은 늘 이 Mac의 모델로
+    job = job or start_job(rec_id, settings.engines() or [settings.local_engine()])
+    local = next((e for e in job.engs if e.backend == "ollama"), None) or settings.local_engine()  # 용어집은 늘 Ollama로
     try:
         if what != "brief" and untranslated(rec_id) and (get_meta(rec_id) or {}).get("mode") != "translate":
             fill_translation(rec_id, job)
@@ -943,7 +969,7 @@ def _resummarize(rec_id: str, what: str, tz: int, job: Job | None) -> None:
     finally:
         end_job(rec_id, job)
         patch_meta(rec_id, status="done", summary_wait=None, summary_step=None, summary_run=None)
-    if eng.stop.is_set():
+    if job.stop.is_set():
         return
     entry = get_meta(rec_id) or {}
     # 다음 녹음부터 더 정확히 받아쓰도록 이 글로 용어집을 갱신한다 (실패해도 녹음에는 영향 없음). 요약만 다시 만들 때는
@@ -955,14 +981,16 @@ def _resummarize(rec_id: str, what: str, tz: int, job: Job | None) -> None:
 
 @app.post("/api/recordings/{rec_id}/summary")
 def remake_summary(rec_id: str, background_tasks: BackgroundTasks, what: str = "both", tz: int = -540, by: str = "", local: bool = False):
-    """요약 만들기·다시 만들기 (받아쓴 내용은 그대로). by: 화면이 보여 준 방식(설정이 그 사이 바뀌었으면 보내지 않고 다시 묻는다).
-    local=1: 이번 한 번만 이 Mac의 모델로 (Claude·Codex가 실패했을 때). what: both(상세와 간략) | detail(상세만) | brief(지금 상세에서 간략만)
+    """요약 만들기·다시 만들기 (받아쓴 내용은 그대로). by: 화면이 보여 준 순위 "claude,ollama"(설정이 그 사이 바뀌었으면 보내지 않고 다시 묻는다).
+    local=1: 이번 한 번만 이 Mac의 모델로 (순위의 Claude·Codex가 모두 실패했을 때). what: both(상세와 간략) | detail(상세만) | brief(지금 상세에서 간략만)
     tz: 브라우저 Date.getTimezoneOffset(). 대화의 "내년", "19일까지"를 녹음한 날에 맞춰 읽는 데 쓴다"""
-    eng = settings.local_engine() if local else settings.summary_engine()
-    if eng is None:
+    engs = [settings.local_engine()] if local else settings.engines()
+    if not engs:
         raise HTTPException(409, "요약이 꺼져 있어요 (SUMMARY_BACKEND=off)")
-    if by and not local and by != eng.backend:
-        raise HTTPException(409, f"요약 모델이 {eng.label}(으)로 바뀌었어요. 확인하고 다시 눌러 주세요")
+    if local and not settings.is_this_mac(engs[0].url) and not any(e.backend == "ollama" for e in settings.engines()):
+        raise HTTPException(409, "다른 컴퓨터의 Ollama는 'AI 연결'의 순위에 넣어야 쓸 수 있어요")
+    if by and not local and by != ",".join(e.backend for e in engs):
+        raise HTTPException(409, f"요약에 쓸 AI의 순위가 {' → '.join(e.name for e in engs)}(으)로 바뀌었어요. 확인하고 다시 눌러 주세요")
     if what not in ("both", "detail", "brief"):
         raise HTTPException(400, "what은 both, detail, brief 중 하나예요")
     with _meta_lock:  # 두 번 눌러도 한 번만
@@ -972,8 +1000,13 @@ def remake_summary(rec_id: str, background_tasks: BackgroundTasks, what: str = "
             raise HTTPException(409, "받아쓴 내용이 없어 요약할 수 없어요")
         if what == "brief" and not read_summaries(rec_id)["detail"]:
             raise HTTPException(409, "상세 요약이 있어야 간략 요약을 뽑을 수 있어요")
-        patch_meta(rec_id, status="summarizing", summary_error=None, summary_fail=None, summary_run=eng.public())
-        job = start_job(rec_id, eng)
+        if what == "brief":
+            info = read_summaries(rec_id)["detail"]["doc"].get("info") or {}
+            engs = summary.same_maker(info, engs)
+            if not engs:
+                raise HTTPException(409, f"상세를 만든 AI({info.get('model') or info['backend']})가 지금 순위에 없어요. 간략만 만들면 서로 다른 AI가 섞이니, ⋯ 메뉴의 '요약 다시 만들기'로 둘 다 만들어 주세요")
+        patch_meta(rec_id, status="summarizing", summary_error=None, summary_fail=None, summary_run=engs[0].public())
+        job = start_job(rec_id, engs)
     background_tasks.add_task(resummarize, rec_id, what, max(-840, min(840, tz)), job)
     return {"id": rec_id, "status": "summarizing"}
 

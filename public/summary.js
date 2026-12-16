@@ -34,7 +34,7 @@ function summaryHtml(data, locked) {
     return tabs + `<div class="empty-hint">${ask}</div>${locked ? "" : `<div class="step-row"><button class="btn btn-primary sum-make" data-what="${kind}">${SUM_NAMES[kind]} 만들기</button><span class="step-sub by-engine">${escapeHtml(engineText())}</span></div>`}`;
   }
   const info = s.info || {};
-  const src = `<div class="summary-src">${[escapeHtml(info.label || ""), info.sec && `${Math.round(info.sec)}초`, s.edited && "직접 고침"].filter(Boolean).join(" · ")}</div>`;
+  const src = `<div class="summary-src">${[escapeHtml(info.label || ""), info.sec && `${Math.round(info.sec)}초`, info.after && info.after.length && `${escapeHtml(info.after.join(", "))}가 안 돼서 대신 만들었어요`, s.edited && "직접 고침"].filter(Boolean).join(" · ")}</div>`;
   const p = s.published, sent = p ? `<div class="summary-src${p.unknown || p.changed ? " sum-warn" : ""}">${p.unknown ? "보내졌는지 확인이 필요해요" : "게시함"} · ${fmtWhen(p.at)} · ${escapeHtml(p.to)}${p.changed ? " · <b>게시한 뒤 바뀜</b>" : ""}</div>` : "";
   const behind = kind === "brief" && s.behind && !locked ? `<div class="sum-behind"><b>상세 요약이 바뀌었어요. 간략 요약도 다시 만들까요?</b>
     ${s.edited ? `<span class="step-sub">직접 고친 간략 요약은 새 요약으로 바뀌어요. 하나 보관하니 되돌릴 수 있어요.</span>` : ""}
@@ -116,7 +116,7 @@ function askSummary(data, what = "both", local = false) {
 async function remakeSummary(id, what, local) {
   await sentNotes();
   try {
-    await safeFetchJson(`/api/recordings/${id}/summary?what=${what}&tz=${new Date().getTimezoneOffset()}${local ? "&local=true" : engineNow ? `&by=${engineNow.backend}` : ""}`, { method: "POST" }, 0);
+    await safeFetchJson(`/api/recordings/${id}/summary?what=${what}&tz=${new Date().getTimezoneOffset()}${local ? "&local=true" : engineNow ? `&by=${(engineNow.order || [engineNow]).map(e => e.backend).join(",")}` : ""}`, { method: "POST" }, 0);
     setStatus("요약하는 중...");
     loadHistory();
     pollRecording(id);

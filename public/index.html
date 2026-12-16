@@ -147,6 +147,15 @@
   .md td { font-size: max(13px, 0.9375rem); }
   .md td:nth-child(2) { color: var(--head); min-width: 9.5em; }
   .md td:nth-child(3) { min-width: 5.5em; }
+  .pk-list { list-style: none; margin: 6px 0; padding: 0 !important; }
+  .pk-list li { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border); }
+  .pk-n { flex: 0 0 auto; color: var(--accent); }
+  .pk-what { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px 10px; flex-wrap: wrap; overflow-wrap: anywhere; }
+  .pk-what .sub { flex-basis: 100%; }
+  .pk-btns { display: flex; gap: 6px; }
+  .pk-up, .pk-down { min-width: 40px; }
+  .pick select { border: 1px solid var(--border); border-radius: var(--r); padding: 7px 10px; background: var(--card); color: var(--text); font-size: 1rem; max-width: 100%; }
+  .pick .set-form select { display: block; width: 100%; margin-top: 3px; }
   .md select { width: 100%; max-width: 230px; border: 1px solid var(--border); border-radius: var(--r); padding: 6px 8px; background: var(--card); }
   @media (max-width: 860px) {
     .md thead { display: none; }
@@ -155,7 +164,11 @@
     .md tbody th, .md td { display: block; border: none; padding: 2px 0; min-width: 0; }
     .md td::before { content: attr(data-h); display: block; margin-top: 6px; color: var(--muted); font-size: 12px; }
     .md select { max-width: none; font-size: 16px; min-height: 44px; }
-    .set-form input { font-size: 16px; }
+    .set-form input, .pick select { font-size: 16px; }
+    .pick select, .pick .btn { min-height: 44px; }
+    .pk-list li { flex-wrap: wrap; }
+    .pk-btns { flex-basis: 100%; justify-content: flex-end; }
+    .pk-up, .pk-down { min-width: 48px; }
     .cal-grid button { height: 46px; }
     .cal-item, .cal-head .btn { min-height: 44px; }
   }
@@ -828,12 +841,12 @@
 <button class="toast" hidden></button>
 
 <!-- v는 화면을 크게 바꿨을 때 올린다 (브라우저에 남은 옛 JS가 새 화면과 섞이지 않게) -->
-<script src="speakers.js?v=20261223c"></script>
-<script src="calendar.js?v=20261223c"></script>
-<script src="app.js?v=20261223c"></script>
-<script src="summary.js?v=20261223c"></script>
-<script src="sumedit.js?v=20261223c"></script>
-<script src="share.js?v=20261223c"></script>
-<script src="settings.js?v=20261223c"></script>
+<script src="speakers.js?v=20261224a"></script>
+<script src="calendar.js?v=20261224a"></script>
+<script src="app.js?v=20261224a"></script>
+<script src="summary.js?v=20261224a"></script>
+<script src="sumedit.js?v=20261224a"></script>
+<script src="share.js?v=20261224a"></script>
+<script src="settings.js?v=20261224a"></script>
 </body>
 </html>

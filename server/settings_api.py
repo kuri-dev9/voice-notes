@@ -22,12 +22,16 @@ PULL: dict = {}   # 받는 중인 모델 하나 {name, status, done, total, stat
 _pull_lock = threading.Lock()
 
 
+class Pick(BaseModel):
+    backend: str
+    model: str = ""
+
+
 class Change(BaseModel):
-    summary_backend: str | None = None
-    summary_model: str | None = None
+    summary_order: list[Pick] | None = None  # 요약에 쓸 AI의 순위 (통째로 바꾼다)
+    agree: list[str] = []     # "회의 글이 전송돼요"에 답한 것 (순위에 새로 넣거나 1순위로 올린 방식)
+    summary_backend: str | None = None       # 순위가 생기기 전 화면이 보낸다
     translate_model: str | None = None
-    claude_model: str | None = None
-    codex_model: str | None = None
     ollama_url: str | None = None
     worker_auto: bool | None = None  # 받아쓰기 프로그램을 쓸 때만 켜기
     ok: bool = False          # 주소를 이 맥 밖으로 바꿀 때 알림에 답했는지
@@ -124,15 +128,40 @@ def make_router(only_this_mac, data_dir, stt_status, why_busy) -> APIRouter:
     @api.get("")
     def view(request: Request):
         """지금 쓰는 값. 다른 기기에서는 요약을 무엇으로 만드는지만 알려 준다"""
-        eng, local = settings.summary_engine(), is_local(request)
-        out = {"local": local, "summary": eng.public() if eng else None, "local_mac": settings.is_this_mac(settings.ollama_url())}
+        order, local = [e.public() for e in settings.engines()], is_local(request)
+        out = {"local": local, "summary": order[0] if order else None, "order": order, "local_mac": settings.is_this_mac(settings.ollama_url())}
         if local:
             d = settings.load()
             out |= {"saved": bool(d), "ollama_url": settings.shown_url(), "connected": sorted(k for k, v in (d.get("connected") or {}).items() if v),
-                    "consent": sorted(d.get("consent") or {}), "summary_model": settings.local_engine().model, "translate_model": settings.translate_model(),
-                    "claude_model": d.get("claude_model") or "", "codex_model": d.get("codex_model") or "",
+                    "consent": sorted(d.get("consent") or {}), "translate_model": settings.translate_model(), "order_max": settings.ORDER_MAX,
                     "company": {k: v["company"] for k, v in settings.CLI.items()}}
         return out
+
+    def check_order(order: list[dict], agree: list[str]) -> list[dict]:
+        """새 순위가 쓸 수 있는 것인지 보고, 회의 글이 새로 나가게 되는 곳마다 알림에 답했는지 확인한다"""
+        now, linked = settings.summary_order(), settings.load().get("connected") or {}
+        if not 1 <= len(order) <= settings.ORDER_MAX:
+            raise HTTPException(400, f"요약에 쓸 AI는 하나에서 {settings.ORDER_MAX}개까지 고를 수 있어요")
+        if any(x in order[:i] for i, x in enumerate(order)):
+            raise HTTPException(400, "이미 순위에 있는 AI예요")
+        fresh = [x for x in order if x not in now]  # 그대로 둔 것은 다시 묻지 않는다 (Ollama가 꺼져 있어도 순서는 바꿀 수 있게)
+        have = {m["name"] for m in tags(settings.ollama_url())} if any(x["backend"] == "ollama" for x in fresh) else set()
+        for x in fresh:
+            b, m = x["backend"], x["model"]
+            if b == "ollama" and m not in have:
+                raise HTTPException(400, "Ollama에 깔려 있지 않은 모델이에요")
+            if b in settings.CLI and not linked.get(b):
+                raise HTTPException(409, "먼저 아래에서 연결해 주세요")
+            if b in settings.CLI and m and m not in (cli_status(False) or cli_status(True))[b]["models"]:
+                raise HTTPException(400, "모르는 모델이에요")
+            if b not in ("ollama", *settings.CLI):
+                raise HTTPException(400, "요약에 쓸 수 없는 방식이에요")
+        away = lambda b: b != "ollama" or not settings.is_this_mac(settings.ollama_url())
+        had, first = {x["backend"] for x in now}, now[0]["backend"] if now else None
+        for i, b in enumerate(x["backend"] for x in order):
+            if away(b) and (b not in had or (i == 0 and b != first)) and b not in agree:
+                raise HTTPException(409, "회의 글이 전송된다는 것을 먼저 확인해 주세요")
+        return order
 
     @api.put("")
     def change(body: Change, request: Request):
@@ -146,26 +175,14 @@ def make_router(only_this_mac, data_dir, stt_status, why_busy) -> APIRouter:
             if not settings.is_this_mac(url) and not body.ok:
                 raise HTTPException(409, "이 맥 밖의 주소예요. 회의 글이 그 컴퓨터로 전송된다는 것을 확인해 주세요")
             new["ollama_url"] = url
-        if body.summary_model or body.translate_model:
-            have = {m["name"] for m in tags(settings.ollama_url())}
-            for k in ("summary_model", "translate_model"):
-                v = getattr(body, k)
-                if v and v not in have:
-                    raise HTTPException(400, "Ollama에 깔려 있지 않은 모델이에요")
-                if v:
-                    new[k] = v
-        for k in settings.CLI:
-            v = getattr(body, k + "_model")
-            if v is not None:
-                if v and v not in (cli_status(False) or cli_status(True))[k]["models"]:
-                    raise HTTPException(400, "모르는 모델이에요")
-                new[k + "_model"] = v or None
+        if body.translate_model:
+            if body.translate_model not in {m["name"] for m in tags(settings.ollama_url())}:
+                raise HTTPException(400, "Ollama에 깔려 있지 않은 모델이에요")
+            new["translate_model"] = body.translate_model
         if body.summary_backend is not None:
-            if body.summary_backend not in ("ollama", *settings.CLI):
-                raise HTTPException(400, "요약에 쓸 수 없는 방식이에요")
-            if body.summary_backend in settings.CLI and not (d.get("connected") or {}).get(body.summary_backend):
-                raise HTTPException(409, "먼저 'AI 연결'에서 연결해 주세요")
-            new["summary_backend"] = body.summary_backend
+            raise HTTPException(409, "화면이 예전 버전이에요. 새로고침한 뒤 'AI 연결'에서 골라 주세요")
+        if body.summary_order is not None:
+            settings.save_order(check_order([{"backend": x.backend, "model": x.model} for x in body.summary_order], body.agree))
         if body.worker_auto is not None:
             new["worker_auto"] = None if body.worker_auto else False  # 기본은 켜짐
         if new:
@@ -236,18 +253,25 @@ def make_router(only_this_mac, data_dir, stt_status, why_busy) -> APIRouter:
         st = cli_status(True)[name]
         if not st["installed"] or not st["logged_in"]:
             raise HTTPException(409, f"{st['name']}가 깔려 있지 않아요" if not st["installed"] else f"터미널에서 {st['login_cmd']} 로 먼저 로그인해 주세요")
+        before = settings.summary_order()
         settings.update(connected={**(d.get("connected") or {}), name: True},
                         consent={**consent, name: consent.get(name) or datetime.now(timezone.utc).isoformat(timespec="seconds")})
+        if before and settings.summary_order() != before:  # 연결만으로는 순위에 들어가지 않는다 (예전에 고른 값이 남아 있어도)
+            settings.save_order(before)
         return view(request)
 
     @api.delete("/ai/{name}")
     def disconnect(name: str, request: Request):
-        """이 앱에서 쓰지 않는다. 프로그램의 로그인은 건드리지 않고, 요약에 쓰고 있었으면 이 맥의 모델로 돌린다"""
+        """이 앱에서 쓰지 않는다. 프로그램의 로그인은 건드리지 않고, 요약 순위에서도 뺀다 (남는 것이 없으면 Ollama로)"""
         guard(request)
         must_cli(name)
         d = settings.load()
-        settings.update(connected={k: v for k, v in (d.get("connected") or {}).items() if k != name},
-                        **({"summary_backend": "ollama"} if d.get("summary_backend") == name else {}))
+        linked = {k: v for k, v in (d.get("connected") or {}).items() if k != name}
+        now = settings.summary_order()
+        if any(x["backend"] == name for x in now):
+            settings.save_order([x for x in now if x["backend"] != name] or [{"backend": "ollama", "model": settings.local_engine().model}], connected=linked)
+        else:  # 순위에 없었다. 예전 설정에 남은 것이 다시 연결할 때 저절로 살아나지 않게 지운다
+            settings.update(connected=linked, **({"summary_backend": "ollama"} if d.get("summary_backend") == name else {}))
         return view(request)
 
     @api.post("/ai/{name}/check")
@@ -256,7 +280,7 @@ def make_router(only_this_mac, data_dir, stt_status, why_busy) -> APIRouter:
         guard(request)
         must_cli(name)
         got = worker("POST", "/cli/run", 100, json={"provider": name, "prompt": HELLO, "system": "한국어로 한 문장만 짧게 답해.", "timeout": 90,
-                     "model": settings.load().get(name + "_model") or "", "job": "check-" + name + datetime.now().strftime("%H%M%S%f")})
+                     "model": next((x["model"] for x in settings.summary_order() if x["backend"] == name), ""), "job": "check-" + name + datetime.now().strftime("%H%M%S%f")})
         return {"ok": True, "model": got["model"], "sec": got["sec"]}
 
     # ---------- Ollama ----------
@@ -352,11 +376,11 @@ def make_router(only_this_mac, data_dir, stt_status, why_busy) -> APIRouter:
         """일마다 지금 쓰는 모델. 글은 화면(settings.js)이 쓰고 여기서는 코드가 실제로 고른 값만 준다"""
         guard(request)
         health = power.info("health", "/health", 2)  # 꺼져 있으면 지난번 값 (모델 이름만 쓴다)
-        eng = settings.summary_engine()
+        order = [e.public() for e in settings.engines()]
         return {"live": stt_status(["ko"], notes=True),
                 "whisper": (health or {}).get("model"), "speaker": (health or {}).get("diarization"),
                 "draft": (health or {}).get("draft_mt") or {"name": "apple", "note": None},
-                "translate": tr.BACKEND, "translate_model": settings.translate_model(), "summary": eng.public() if eng else None,
-                "glossary_model": settings.local_engine().model if eng else None}
+                "translate": tr.BACKEND, "translate_model": settings.translate_model(), "summary": order,
+                "glossary_model": settings.local_engine().model if order else None}
 
     return api
