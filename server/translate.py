@@ -14,10 +14,9 @@ import time
 
 import httpx
 
-from server import fix_guard
+from server import fix_guard, settings
 
 BACKEND = os.environ.get("TRANSLATE_BACKEND", "ollama").lower()
-OLLAMA_MODEL = os.environ.get("TRANSLATE_OLLAMA_MODEL", os.environ.get("OLLAMA_MODEL", "gemma4:12b"))
 # 번역 녹음 중에는 모델을 내리지 않게 넉넉히. 녹음이 끝나면 이만큼 뒤에 메모리(약 8GB)를 비운다
 OLLAMA_KEEP_ALIVE = os.environ.get("TRANSLATE_KEEP_ALIVE", "5m")
 # 워커 GPU 큐를 거칠지. 거치면 번역 하나(2~3초)가 도는 동안 실시간 받아쓰기가 기다려야 해서(큐는 돌고 있는 작업을 끊지
@@ -64,7 +63,7 @@ class OllamaBackend:
 
     def __init__(self, worker_url: str):
         self.worker_url = worker_url.rstrip("/")
-        self.model = OLLAMA_MODEL
+        self.model, self.url = settings.translate_model(), settings.worker_ollama_url()  # 이 녹음이 끝날 때까지 이 값으로
         self.http = httpx.AsyncClient(timeout=httpx.Timeout(120, connect=5))
 
     def _messages(self, text: str, src: str, dst: str, context: list[dict], terms: list[str]) -> list[dict]:
@@ -97,7 +96,7 @@ class OllamaBackend:
             payload["format"] = "json"
         t0 = time.perf_counter()
         try:
-            r = await self.http.post(f"{self.worker_url}/llm", json={"payload": payload, "priority": "batch", "queue": GPU_QUEUE})
+            r = await self.http.post(f"{self.worker_url}/llm", json={"payload": payload, "priority": "batch", "queue": GPU_QUEUE, "url": self.url})
         except httpx.HTTPError as e:
             raise TranslateError(f"워커에 연결할 수 없어요: {e}") from e
         if r.status_code != 200:
@@ -121,7 +120,7 @@ class OllamaBackend:
         try:
             await self.http.post(f"{self.worker_url}/llm", json={"payload": {
                 "model": self.model, "messages": [{"role": "user", "content": "hi"}], "think": False,
-                "keep_alive": OLLAMA_KEEP_ALIVE, "options": {"num_predict": 1}}, "priority": "batch", "queue": GPU_QUEUE})
+                "keep_alive": OLLAMA_KEEP_ALIVE, "options": {"num_predict": 1}}, "priority": "batch", "queue": GPU_QUEUE, "url": self.url})
         except httpx.HTTPError:
             pass
 

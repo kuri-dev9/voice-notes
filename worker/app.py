@@ -28,7 +28,7 @@ import soundfile as sf
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel
 
-from worker import apple_live
+from worker import apple_live, cli_llm
 from worker import diarize as dz
 from worker import hallucination
 from worker import mt
@@ -37,6 +37,7 @@ MODEL = os.environ.get("WORKER_WHISPER_MODEL", "mlx-community/whisper-large-v3-t
 MODELS_DIR = Path(__file__).resolve().parent.parent / "data" / "worker" / "models"
 
 app = FastAPI(title="voice-notes-worker")
+app.include_router(cli_llm.router)  # 이 맥의 claude·codex 명령 (요약)
 
 
 class GpuQueue:
@@ -105,6 +106,7 @@ def startup() -> None:
 @app.on_event("shutdown")
 def shutdown() -> None:
     apple_live.close_all()
+    cli_llm.stop_all()
 
 
 def load_audio(data: bytes, suffix: str) -> np.ndarray:
@@ -649,14 +651,19 @@ OLLAMA_URL = os.environ.get("WORKER_OLLAMA_URL", "http://127.0.0.1:11434").rstri
 class LlmRequest(BaseModel):
     payload: dict            # Ollama /api/chat 요청 본문 그대로
     priority: str = "batch"
+    url: str | None = None   # 설정 화면에서 Ollama 주소를 바꿨을 때만. 없으면 OLLAMA_URL
     queue: bool = True       # False면 GPU 큐를 거치지 않고 바로 부른다 (Whisper와 GPU를 동시에 나눠 씀)
 
 
 @app.post("/llm")
 def llm(req: LlmRequest):
+    base = (req.url or OLLAMA_URL).rstrip("/")
+    if not re.fullmatch(r"https?://[\w.\-\[\]:]+", base):
+        raise HTTPException(400, "Ollama 주소가 올바르지 않아요")
+
     def call():
         t0 = time.perf_counter()
-        r = requests.post(f"{OLLAMA_URL}/api/chat", json={**req.payload, "stream": False}, timeout=(5, 120))
+        r = requests.post(f"{base}/api/chat", json={**req.payload, "stream": False}, timeout=(5, 120))
         return r.status_code, r.text, time.perf_counter() - t0
 
     queued = time.perf_counter()

@@ -17,7 +17,7 @@ from pydantic import BaseModel
 
 from server import glossary as glossary_ai
 from server.glossary import Glossary
-from server import glossary_fix, publish, speakers, sumdoc, summary, suspect
+from server import glossary_fix, publish, settings, settings_api, speakers, sumdoc, summary, suspect
 from server import translate as tr
 from server.stream import StreamSession, pcm_to_wav
 
@@ -95,8 +95,8 @@ def mark_interrupted():
             # 받아쓰기는 끝났고 요약만 중단됨: 결과는 그대로 두고 요약만 다시 만들 수 있게 한다
             item["status"] = "done"
             item["summary_error"] = "서버 재시작으로 요약이 중단됐어요. 요약 만들기를 다시 눌러 주세요."
-            item.pop("summary_wait", None)
-            item.pop("summary_step", None)
+            for k in ("summary_wait", "summary_step", "summary_run"):
+                item.pop(k, None)
             changed = True
         elif item.get("status") in ("transcribing", "queued", "converting"):
             item["status"] = "error"
@@ -401,7 +401,7 @@ def get_glossary():
         # 예전에 Claude 키가 없어 건너뛴 기록은 지금 설정과 상관없어 보이지 않는다 (파일에는 남아 있다)
         "history": [h for h in data["history"] if "ANTHROPIC_API_KEY" not in (h.get("note") or "")][-10:][::-1],
         "ai_enabled": glossary_ai.enabled(),
-        "ai_model": summary.OLLAMA_MODEL,
+        "ai_model": settings.local_engine().model,
     }
 
 
@@ -706,7 +706,7 @@ def process_recording(rec_id: str, audio_path: Path, attempt: int = 1) -> None:
                      voices=len(result.get("voices") or []),
                      timing={**result.get("timing", {}), "total": round(time.perf_counter() - started, 3)},
                      processed_at=utc_now(), status="summarizing" if len(langs) > 1 else "done")
-        for k in ("glossary_update", "summary_error", "tr_failed"):  # 앞서 처리한 결과의 기록
+        for k in ("glossary_update", "summary_error", "summary_fail", "tr_failed"):  # 앞서 처리한 결과의 기록
             entry.pop(k, None)
         if len(langs) > 1:
             entry["translating"] = True
@@ -783,10 +783,10 @@ def wait_live_done(rec_id: str | None = None) -> None:
         waited += 5
 
 
-def update_glossary(rec_id: str, transcript: str) -> None:
+def update_glossary(rec_id: str, transcript: str, eng: settings.Engine | None = None) -> None:
     try:
         wait_live_done()
-        result = glossary_ai.ai_update(GLOSSARY, rec_id, transcript)
+        result = glossary_ai.ai_update(GLOSSARY, rec_id, transcript, eng)
         patch_meta(rec_id, glossary_update={k: result.get(k) for k in ("status", "added", "confirmed")})
     except Exception as e:
         print(f"[voice-notes] {rec_id} 용어집 갱신 실패: {e}")
@@ -799,10 +799,16 @@ def new_slot(old: dict | None, doc: dict) -> dict:
     return {"doc": doc, **({"kept": kept} if kept else {})}
 
 
-def write_summary(rec_id: str, transcript: str, what: str = "both", tz: int = -540) -> None:
+# 돌고 있는 요약 {rec_id: Engine}. [중지]가 여기서 찾는다
+SUMMING: dict[str, settings.Engine] = {}
+
+
+def write_summary(rec_id: str, transcript: str, what: str = "both", tz: int = -540, eng: settings.Engine | None = None) -> None:
     """요약을 만들어 저장한다. what: both(상세를 만들고 거기서 간략을 뽑는다) | detail(상세만) | brief(지금 상세에서 간략만).
+    eng: 쓸 모델 (시작할 때 정한 값. 없으면 지금 설정). Claude·Codex가 실패하면 다른 곳으로 바꿔 보내지 않고 summary_fail만 남겨 화면이 묻는다.
     실패하면 meta에 이유(summary_error)를 남기고 예외를 내지 않는다 (요약이 안 돼도 받아쓴 글은 정상이어야 한다)"""
-    if summary.backend() == "ollama":
+    eng = eng or settings.summary_engine() or settings.local_engine()
+    if eng.backend == "ollama":
         wait_live_done(rec_id)
     entry = _must_meta(rec_id)
     title, sig, spk = entry.get("title") or "", summary_sig(rec_id), speakers.number_spans(_lines_of(rec_id))
@@ -816,50 +822,64 @@ def write_summary(rec_id: str, transcript: str, what: str = "both", tz: int = -5
             slots = read_summaries(rec_id)
             slots[kind] = new_slot(slots[kind], doc)
             write_summaries(rec_id, slots, summary_info=doc["info"])
+    left = what  # 실패했을 때 남은 일
     try:
         if what != "brief":
             day = (parse_utc(entry["created_at"]) - timedelta(minutes=tz)).date()
-            detail = summary.make_detail(transcript, title, entry.get("note") or "", day, [t["term"] for t in GLOSSARY.load()["terms"]], step)
+            detail = summary.make_detail(transcript, title, entry.get("note") or "", day, [t["term"] for t in GLOSSARY.load()["terms"]], step, eng)
             detail.update(sig=sig, spk=spk)
             detail["info"]["at"] = utc_now("seconds")
             save("detail", detail)
+            left = "brief" if what == "both" else what
         else:
             detail = read_summaries(rec_id)["detail"]["doc"]
         if what != "detail":
             if what == "both":
                 patch_meta(rec_id, summary_step=[detail["info"]["chunks"] + 1] * 2)
-            doc, short = summary.make_brief(detail, title)
+            doc, short = summary.make_brief(detail, title, eng)
             doc.update(short=short, sig=detail.get("sig"), spk=detail.get("spk"))
             doc["info"]["at"] = utc_now("seconds")
             save("brief", doc)
-        patch_meta(rec_id, summary_error=None)
+        patch_meta(rec_id, summary_error=None, summary_fail=None)
+    except settings.Stopped:
+        patch_meta(rec_id, summary_error="요약을 멈췄어요.", summary_fail={"by": eng.backend, "what": left, "stopped": True})
     except Exception as e:  # 연결 실패·시간 초과·빈 응답
         print(f"[voice-notes] {rec_id} 요약 실패: {type(e).__name__}: {e}")
-        patch_meta(rec_id, summary_error=str(e)[:300])
+        patch_meta(rec_id, summary_error=str(e)[:300], summary_fail={"by": eng.backend, "what": left})
 
 
-def resummarize(rec_id: str, what: str = "both", tz: int = -540) -> None:
+def resummarize(rec_id: str, what: str = "both", tz: int = -540, eng: settings.Engine | None = None) -> None:
     """"요약 만들기": 빠진 번역을 채우고 요약한 뒤, 이 글로 아직 안 했으면 용어집도 갱신한다"""
+    eng = eng or settings.summary_engine() or settings.local_engine()
+    local = eng if eng.backend == "ollama" else settings.local_engine()  # 용어집은 늘 이 Mac의 모델로
+    SUMMING[rec_id] = eng
     try:
         if what != "brief" and untranslated(rec_id) and (get_meta(rec_id) or {}).get("mode") != "translate":
             fill_translation(rec_id)
-        write_summary(rec_id, summary_source(rec_id), what, tz)
+        write_summary(rec_id, summary_source(rec_id), what, tz, eng)
     finally:
-        patch_meta(rec_id, status="done", summary_wait=None, summary_step=None)
+        SUMMING.pop(rec_id, None)
+        patch_meta(rec_id, status="done", summary_wait=None, summary_step=None, summary_run=None)
+    if eng.stop.is_set():
+        return
     entry = get_meta(rec_id) or {}
     # 다음 녹음부터 더 정확히 받아쓰도록 이 글로 용어집을 갱신한다 (실패해도 녹음에는 영향 없음). 요약만 다시 만들 때는
     # 같은 용어를 또 세지 않게 건너뛴다. 번역 녹음은 전과 같이 하지 않는다
     if entry.get("mode") != "translate" and (entry.get("glossary_update") or {}).get("status") in (None, "error"):
         txt = TRANSCRIPTS_DIR / f"{rec_id}.txt"
-        update_glossary(rec_id, txt.read_text(encoding="utf-8") if txt.exists() else "")
+        update_glossary(rec_id, txt.read_text(encoding="utf-8") if txt.exists() else "", local)
 
 
 @app.post("/api/recordings/{rec_id}/summary")
-def remake_summary(rec_id: str, background_tasks: BackgroundTasks, what: str = "both", tz: int = -540):
-    """요약 만들기·다시 만들기 (받아쓴 내용은 그대로). what: both(상세와 간략) | detail(상세만) | brief(지금 상세에서 간략만)
+def remake_summary(rec_id: str, background_tasks: BackgroundTasks, what: str = "both", tz: int = -540, by: str = "", local: bool = False):
+    """요약 만들기·다시 만들기 (받아쓴 내용은 그대로). by: 화면이 보여 준 방식(설정이 그 사이 바뀌었으면 보내지 않고 다시 묻는다).
+    local=1: 이번 한 번만 이 Mac의 모델로 (Claude·Codex가 실패했을 때). what: both(상세와 간략) | detail(상세만) | brief(지금 상세에서 간략만)
     tz: 브라우저 Date.getTimezoneOffset(). 대화의 "내년", "19일까지"를 녹음한 날에 맞춰 읽는 데 쓴다"""
-    if summary.backend() is None:
+    eng = settings.local_engine() if local else settings.summary_engine()
+    if eng is None:
         raise HTTPException(409, "요약이 꺼져 있어요 (SUMMARY_BACKEND=off)")
+    if by and not local and by != eng.backend:
+        raise HTTPException(409, f"요약 모델이 {eng.label}(으)로 바뀌었어요. 확인하고 다시 눌러 주세요")
     if what not in ("both", "detail", "brief"):
         raise HTTPException(400, "what은 both, detail, brief 중 하나예요")
     with _meta_lock:  # 두 번 눌러도 한 번만
@@ -869,9 +889,20 @@ def remake_summary(rec_id: str, background_tasks: BackgroundTasks, what: str = "
             raise HTTPException(409, "받아쓴 내용이 없어 요약할 수 없어요")
         if what == "brief" and not read_summaries(rec_id)["detail"]:
             raise HTTPException(409, "상세 요약이 있어야 간략 요약을 뽑을 수 있어요")
-        patch_meta(rec_id, status="summarizing", summary_error=None)
-    background_tasks.add_task(resummarize, rec_id, what, max(-840, min(840, tz)))
+        patch_meta(rec_id, status="summarizing", summary_error=None, summary_fail=None, summary_run=eng.public())
+    SUMMING[rec_id] = eng
+    background_tasks.add_task(resummarize, rec_id, what, max(-840, min(840, tz)), eng)
     return {"id": rec_id, "status": "summarizing"}
+
+
+@app.post("/api/recordings/{rec_id}/summary/stop")
+def stop_summary(rec_id: str):
+    """돌고 있는 요약 멈추기. 앞서 만든 요약은 그대로 남는다"""
+    eng = SUMMING.get(rec_id)
+    if eng is None:
+        raise HTTPException(409, "만드는 중인 요약이 없어요")
+    summary.stop(eng)
+    return {"ok": True}
 
 
 def process_failed(rec_id: str, audio_path: Path, attempt: int, entry: dict, e: Exception) -> None:
@@ -2176,4 +2207,5 @@ async def client_log(request: Request):
     return {"ok": True}
 
 
+app.include_router(settings_api.make_router(_only_this_mac, WORKER_URL, DATA_DIR, stt_status))
 app.mount("/", StaticFiles(directory="/app/public", html=True), name="public")

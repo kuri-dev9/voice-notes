@@ -18,7 +18,7 @@ from pathlib import Path
 
 import requests
 
-from server import fix_guard, glossary_fix, summary
+from server import fix_guard, glossary_fix, settings, summary
 
 PROMPT_MAX_CHARS = int(os.environ.get("GLOSSARY_MAX_CHARS", "300"))
 HALF_LIFE_DAYS = 30.0      # 이만큼 안 나오면 점수가 절반
@@ -242,24 +242,24 @@ def enabled() -> bool:
     return summary.backend() is not None
 
 
-def suggest(transcript: str, current: list[str]) -> list[dict]:
-    """전사본에서 용어를 골라 달라고 Ollama에 묻는다 (용어집은 바꾸지 않는다). 긴 전사본은 조각마다 묻고 합친다.
+def suggest(transcript: str, current: list[str], eng: settings.Engine | None = None) -> list[dict]:
+    """요약을 무엇으로 만들든 용어는 늘 Ollama가 고른다. 전사본에서 용어를 골라 달라고 Ollama에 묻는다 (용어집은 바꾸지 않는다). 긴 전사본은 조각마다 묻고 합친다.
     실패하면 RuntimeError"""
-    text = transcript.strip()
+    text, eng = transcript.strip(), eng or settings.local_engine()
     parts = [text[i:i + summary.CHUNK_CHARS] for i in range(0, len(text), summary.CHUNK_CHARS)] or [""]
     out: list[dict] = []
     for part in parts:
         prompt = (f"<current_glossary>\n{', '.join(current) or '(비어 있음)'}\n</current_glossary>\n\n"
                   f"<transcript>\n{part}\n</transcript>\n\n위 전사본에서 STT 힌트로 쓸 용어를 골라 주세요.")
         try:
-            r = requests.post(f"{summary.OLLAMA_URL}/api/chat", json={
-                "model": summary.OLLAMA_MODEL, "stream": False, "think": False, "format": SCHEMA,
+            r = requests.post(f"{eng.url}/api/chat", json={
+                "model": eng.model, "stream": False, "think": False, "format": SCHEMA,
                 "keep_alive": summary.OLLAMA_KEEP_ALIVE,
                 "options": {"temperature": 0.1, "num_ctx": summary.num_ctx(prompt, out_tokens=1500)},
                 "messages": [{"role": "system", "content": SYSTEM_PROMPT.format(max_terms=MAX_AI_TERMS)},
                              {"role": "user", "content": prompt}]}, timeout=(5, 600))
         except requests.RequestException as e:
-            raise RuntimeError(f"Ollama({summary.OLLAMA_URL})에 연결할 수 없어요: {e}") from e
+            raise RuntimeError(f"Ollama({eng.url})에 연결할 수 없어요: {e}") from e
         if not r.ok:
             raise RuntimeError(f"Ollama 오류 {r.status_code}: {r.text[:200]}")
         try:
@@ -308,7 +308,7 @@ def keep_seen(suggested: list[dict], transcript: str) -> list[dict]:
     return out
 
 
-def ai_update(glossary: Glossary, rec_id: str, transcript: str) -> dict:
+def ai_update(glossary: Glossary, rec_id: str, transcript: str, eng: settings.Engine | None = None) -> dict:
     """전사본으로 용어를 골라 용어집에 합친다. 요약이 꺼진 설정이면 건너뛴다"""
     if not enabled():
         glossary.record_skip(rec_id, "요약이 꺼져 있어(SUMMARY_BACKEND=off) AI 갱신을 건너뜀")
@@ -318,7 +318,7 @@ def ai_update(glossary: Glossary, rec_id: str, transcript: str) -> dict:
         return {"status": "skipped"}
     current = [t["term"] for t in glossary.load()["terms"]]
     try:
-        suggested = suggest(transcript, current)
+        suggested = suggest(transcript, current, eng)
     except RuntimeError as e:
         glossary.record_error(rec_id, str(e)[:300])
         return {"status": "error"}
