@@ -139,8 +139,11 @@ PC와 폰 브라우저 양쪽에서 쓸 수 있도록 반응형으로 만들어�
   - 같은 GPU를 써서 실시간 녹음 중이면 끝날 때까지 미룹니다. Ollama가 꺼져 있으면 이유를 보여 주고 받아쓴 글은 그대로 남습니다.
     `SUMMARY_BACKEND=auto`로 두고 `ANTHROPIC_API_KEY`를 넣으면 Claude API로 요약합니다.
   - 무엇으로 만드는지는 버튼 옆에 보입니다. 시작할 때 고른 모델로 끝까지 하고, 설정이 그 사이 바뀌었으면 보내지 않고 다시 묻습니다.
-- **설정** (왼쪽 아래): 화면(글자 크기) · AI 연결 · 모델. 고른 값은 `data/settings.json`에 저장하고 `.env`보다 먼저 씁니다. 다시 시작하지 않아도
+- **설정** (왼쪽 아래, 누르면 바로 아래에 항목이 펼쳐짐): 기본(서버 상태와 켜고 끄기, 글자 크기) · 휴대폰 · AI 연결 · 모델. 고른 값은 `data/settings.json`에 저장하고 `.env`보다 먼저 씁니다. 다시 시작하지 않아도
   다음 작업부터 적용되고, [처음 설정으로]는 이 파일을 지웁니다. 글자 크기 말고는 이 노트북의 localhost에서만 보고 바꿀 수 있습니다(`server/settings.py`, `server/settings_api.py`, `public/settings.js`).
+  - **켜고 끄기**: [설정] → [기본]에서 받아쓰기 프로그램(워커)과 외부 주소(터널)를 켜고 끕니다. 컨테이너는 Mac의 프로그램을 켤 수 없어서 `manager.py`가 Mac에서 따로 돌며
+    `vn.sh worker|tunnel start|stop` 네 가지만 대신 실행합니다. `127.0.0.1:8094`(`MANAGER_PORT`)에만 열고 `data/manager.key`(권한 600)를 아는 웹 서버만 부를 수 있습니다.
+    `vn.sh start`·`restart`·`rebuild`가 함께 켜고 `stop`이 끕니다. Mac을 다시 켰으면 `./vn.sh start`를 한 번 실행해야 합니다. 녹음하거나 텍스트·요약을 만드는 중에는 끌 수 없습니다.
   - **Claude·Codex**: 이 Mac에 깔린 `claude`·`codex` 명령을 워커가 실행합니다(`worker/cli_llm.py`). 각 프로그램에 이미 된 로그인을 쓰고, 키·로그인 정보·설정 파일은
     읽지 않습니다. 로그인은 터미널에서 `claude auth login` / `codex login`. 연결할 때 "회의 글, 제목, 메모, 용어가 전송된다"고 한 번 묻고, '모델'에서 요약에 골라야 씁니다.
     요약에만 쓰고 소리는 보내지 않습니다. 실패하면 다른 곳으로 바꿔 보내지 않고, 이 Mac의 모델로 만들지 묻습니다. [중지]와 시간 제한(한 번 답하는 데 5분)이 있습니다.
@@ -236,7 +239,7 @@ cp .env.example .env
 ### 휴대폰에서 열기
 
 1. 이 노트북에서 [설정] → [휴대폰]을 열고 비밀번호(8자 이상)를 정합니다. 정하기 전에는 `vn.sh`가 터널을 켜지 않습니다.
-2. `./vn.sh start` — 워커, 컨테이너, 터널을 한 번에 켭니다.
+2. [설정] → [휴대폰]이나 [기본]에서 외부 주소를 켭니다. 터미널에서는 `./vn.sh start`가 워커, 컨테이너, 터널을 한 번에 켭니다.
 3. 같은 화면에 나온 QR을 휴대폰으로 찍고 비밀번호를 넣습니다. 한 번 넣으면 30일 동안 기억합니다.
 
 - 포트는 `127.0.0.1`에만 열려 있어 같은 와이파이의 다른 기기가 노트북 IP로 열 수 없습니다. 와이파이 안이든 밖이든 외부 주소(`https://….trycloudflare.com`)로만 엽니다.
@@ -317,6 +320,7 @@ cp .env.example .env
                        터널만 관리. start는 죽어 있으면 새로 띄우고 감시를 켬, restart는 새 주소를 받음
 ./vn.sh url            현재 터널 HTTPS 주소만 출력
 ./vn.sh worker start|stop|restart|logs
+./vn.sh manager start|stop|restart   설정 화면의 켜기·끄기를 맡는 관리 프로그램 (start·restart·rebuild가 함께 켬)
                        워커만 관리 (worker/ 코드 변경 시 restart)
 ```
 
@@ -356,6 +360,7 @@ cp .env.example .env
 
 ```
 voice-notes/
+├── manager.py                # 설정 화면의 켜기·끄기를 맡는 관리 프로그램 (macOS에서 실행)
 ├── vn.sh                     # 운영 스크립트 (워커 + docker compose + cloudflared)
 ├── docker-compose.yml
 ├── Dockerfile
@@ -414,6 +419,7 @@ voice-notes/
 | `POST /api/recordings/{id}/summary?what=both\|detail\|brief` | 요약 만들기·다시 만들기 (상세와 간략 / 상세만 / 지금 상세에서 간략만). `local=true`면 이번만 Ollama로 |
 | `POST /api/recordings/{id}/stop` | 텍스트 만들기(차례 기다림·화자 나누기·번역 포함)나 요약 멈추기. 정말 멈출 때까지 `GET`의 `stopping`이 참 |
 | `GET·PUT /api/settings`, `POST /api/settings/reset` | 설정 보기·바꾸기·처음으로 (아래까지 모두 localhost에서만, `GET /api/settings`만 다른 기기에 요약 모델 이름을 알려 줌) |
+| `GET /api/settings/server`, `POST …/server/{worker\|tunnel}/{start\|stop}` | 서버 상태 / 켜고 끄기 |
 | `GET /api/settings/ai`, `POST·DELETE /api/settings/ai/{claude\|codex}`, `POST …/check` | 설치·로그인 여부 / 연결·끊기 / "안녕"으로 확인 |
 | `GET /api/settings/ollama`, `GET …/size?name=`, `GET·POST·DELETE …/pull` | 깔린 모델 / 받을 크기와 남은 용량 / 받기 상태·받기·취소 |
 | `GET /api/settings/models` | 하는 일별로 지금 쓰는 모델 |

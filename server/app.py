@@ -105,7 +105,7 @@ def call_worker(audio_path: Path, priority: str = "batch", **fields) -> dict:
                 timeout=(5, 3600),
             )
     except requests.ConnectionError as e:
-        raise WorkerUnavailable("추론 워커에 연결할 수 없어요. ./vn.sh worker start 로 워커를 켜주세요.") from e
+        raise WorkerUnavailable("받아쓰기 프로그램이 꺼져 있어요. [설정] → [기본]에서 켜 주세요.") from e
     if res.status_code == 409 and "stopped" in res.text:
         raise settings.Stopped
     if res.status_code == 503:
@@ -1164,7 +1164,7 @@ def convert_upload(rec_id: str, orig: Path) -> None:
             "src": str(orig.relative_to(DATA_DIR)), "dst": str(wav.relative_to(DATA_DIR))})
     except requests.ConnectionError:
         res = None
-        why = "추론 워커에 연결할 수 없어요. ./vn.sh worker start 로 워커를 켜주세요."
+        why = "받아쓰기 프로그램이 꺼져 있어요. [설정] → [기본]에서 켜 주세요."
     if res is not None and not res.ok:
         try:
             why = res.json().get("detail") or res.text[:300]
@@ -1305,7 +1305,7 @@ def set_speakers(rec_id: str, background_tasks: BackgroundTasks, num_speakers: i
             res = requests.post(f"{WORKER_URL}/regroup", timeout=(5, 60), json={
                 "voices": result["voices"], "words": result["words"], "num_speakers": max(0, num_speakers)})
         except requests.ConnectionError as e:
-            raise HTTPException(503, "추론 워커에 연결할 수 없어요. ./vn.sh worker start 로 워커를 켜주세요.") from e
+            raise HTTPException(503, "받아쓰기 프로그램이 꺼져 있어요. [설정] → [기본]에서 켜 주세요.") from e
         res.raise_for_status()
         old, old_lines = dict(result), result.get("lines") or []
         cache = {(ln.get("lang"), ln["text"]): ln["tr"] for ln in old_lines if ln.get("tr")}
@@ -2239,7 +2239,7 @@ async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_
         # 페이지가 다시 불러와져 브라우저에 남은 오디오가 없다: 끊긴 동안은 녹음되지 않은 구간으로 남긴다
         lost = time.time() - sess.disc_at if sess.ws is None and getattr(sess, "disc_at", None) else 0.0
         sess.gaps.append({"at": round(sess.now, 1), "lost": round(lost)})
-    sess.ws = ws
+    sess.ws, sess.remote = ws, not auth.is_local(ws.scope)  # remote: 휴대폰 등 외부 주소로 녹음 중 (그동안 외부 주소를 끄지 않는다)
     await ws.send_json({"type": "session", "id": sess.id, "received": sess.total})
     if resume:
         await ws.send_json({**sess.update_message(), "from": 0, "lines": sess.lines})
@@ -2314,5 +2314,19 @@ async def client_log(request: Request):
 
 
 app.include_router(auth.make_router(_only_this_mac))
-app.include_router(settings_api.make_router(_only_this_mac, WORKER_URL, DATA_DIR, stt_status))
+
+
+def why_busy(name: str) -> str | None:
+    """받아쓰기 프로그램(worker)이나 외부 주소(tunnel)를 지금 끄면 안 되는 까닭"""
+    if name == "tunnel":
+        return "휴대폰에서 녹음하는 중이라 끌 수 없어요" if any(getattr(s, "remote", False) for s in SESSIONS.values()) else None
+    if SESSIONS:
+        return "녹음하는 중이라 끌 수 없어요"
+    now = {i.get("status") for i in read_meta()}
+    if now & {"queued", "transcribing", "converting"}:
+        return "텍스트를 만드는 중이라 끌 수 없어요"
+    return "요약하거나 번역하는 중이라 끌 수 없어요" if "summarizing" in now else None
+
+
+app.include_router(settings_api.make_router(_only_this_mac, WORKER_URL, DATA_DIR, stt_status, why_busy))
 app.mount("/", StaticFiles(directory="/app/public", html=True), name="public")

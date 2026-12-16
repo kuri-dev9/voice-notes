@@ -10,11 +10,12 @@ import requests
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from server import settings
+from server import auth, settings
 from server import translate as tr
 
 LOCAL = "설정은 이 노트북에서 localhost 주소로 열었을 때만 바꿀 수 있어요"
-WORKER_OFF = "추론 워커가 꺼져 있어요. 터미널에서 ./vn.sh worker start 로 켜 주세요"
+WORKER_OFF = "받아쓰기 프로그램이 꺼져 있어요. [설정] → [기본]에서 켜 주세요"
+MANAGER_URL = os.environ.get("MANAGER_URL", "http://host.docker.internal:8094").rstrip("/")
 WORKER_HEAD = {"X-Voice-Notes": "1"}
 REGISTRY = os.environ.get("OLLAMA_REGISTRY", "https://registry.ollama.ai").rstrip("/")
 NAME = re.compile(r"(?:([a-z0-9][\w.-]{0,60})/)?([a-z0-9][\w.-]{0,80})(?::([\w.-]{1,80}))?", re.I)
@@ -47,7 +48,7 @@ def worker_error(r: requests.Response) -> str:
     except (ValueError, AttributeError):
         d = None
     if r.status_code == 404:
-        return "추론 워커가 예전 버전이에요. 터미널에서 ./vn.sh worker restart 로 다시 켜 주세요"
+        return "받아쓰기 프로그램이 예전 버전이에요. [설정] → [기본]에서 껐다가 다시 켜 주세요"
     return d["message"] if isinstance(d, dict) else str(d or f"워커 오류 {r.status_code}")
 
 
@@ -84,7 +85,8 @@ def model_size(name: str) -> tuple[str, int]:
     return f"{m[1] + '/' if m[1] else ''}{base}:{tag}", size
 
 
-def make_router(only_this_mac, worker_url: str, data_dir, stt_status) -> APIRouter:
+def make_router(only_this_mac, worker_url: str, data_dir, stt_status, why_busy) -> APIRouter:
+    """why_busy(name): worker·tunnel을 지금 끄면 안 되는 까닭 (꺼도 되면 None)"""
     api = APIRouter(prefix="/api/settings")
 
     def guard(request: Request) -> None:
@@ -156,6 +158,45 @@ def make_router(only_this_mac, worker_url: str, data_dir, stt_status) -> APIRout
         if new:
             settings.update(**new)
         return view(request)
+
+    # ---------- 서버 상태, 켜고 끄기 (맥의 manager.py가 한다) ----------
+    def manager(method: str, path: str) -> dict:
+        try:
+            r = requests.request(method, MANAGER_URL + path, timeout=(2, 6), headers={"X-VN-Key": (data_dir / "manager.key").read_text().strip()})
+            d = r.json()
+        except (OSError, ValueError):  # requests의 오류도 OSError다
+            raise HTTPException(503, "관리 프로그램이 꺼져 있어요. 터미널의 voice-notes 폴더에서 ./vn.sh manager start 로 켜 주세요")
+        if not r.ok:
+            raise HTTPException(r.status_code if r.status_code == 409 else 502, str(d.get("error") or "켜고 끄지 못했어요"))
+        return d
+
+    @api.get("/server")
+    def server_state(request: Request):
+        guard(request)
+        try:
+            got = {"manager": True, **manager("GET", "/status")}
+        except HTTPException:
+            try:
+                on = bool(requests.get(f"{worker_url}/health", timeout=2).json().get("ok"))
+            except (requests.RequestException, ValueError):
+                on = False
+            got = {"manager": False, "worker": {"state": "on" if on else "off"}, "tunnel": {"state": "on" if auth.tunnel_url() else "off"}}
+        try:
+            ollama = {"ok": True, "models": len(tags(settings.ollama_url(), 2))}
+        except HTTPException:
+            ollama = {"ok": False}
+        return {**got, "ollama": ollama, "password": auth.has_password(), "busy": {k: why_busy(k) for k in ("worker", "tunnel")}}
+
+    @api.post("/server/{name}/{act}")
+    def server_switch(name: str, act: str, request: Request):
+        guard(request)
+        if name not in ("worker", "tunnel") or act not in ("start", "stop"):
+            raise HTTPException(404, "없는 명령이에요")
+        if act == "stop" and (why := why_busy(name)):
+            raise HTTPException(409, why)
+        if name == "tunnel" and act == "start" and not auth.has_password():
+            raise HTTPException(409, "비밀번호를 먼저 정해 주세요. 그 전에는 외부 주소를 켤 수 없어요")
+        return manager("POST", f"/{name}/{act}")
 
     @api.post("/reset")
     def reset(request: Request):

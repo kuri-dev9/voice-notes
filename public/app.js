@@ -423,9 +423,33 @@ drawSetNow();
 // 녹음 중에 Apple이 실패해 Whisper로 바뀌면 update 메시지로 바뀐 엔진과 까닭이 온다. 저전력(녹음만)이면 숨긴다
 // 받아쓰기 프로그램(추론 워커)이 꺼져 있으면 새 녹음 화면과 [텍스트로 만들기] 자리에 알린다 (.worker-off 칸을 모두 채운다)
 let workerOff = false, workerTimer = null;
-const workerOffHtml = (what = "녹음은 저장돼요.") => `<b>받아쓰기 프로그램이 꺼져 있어요.</b> ${what}<br>켜려면 터미널의 voice-notes 폴더에서 <code>./vn.sh worker start</code>`;
+let server = null;  // 이 노트북에서만: 받아쓰기 프로그램·외부 주소의 상태 (GET /api/settings/server). 관리 프로그램이 꺼졌으면 manager가 거짓
+const srvState = name => (server && server.manager && server[name] ? server[name].state : "");
+function workerOffHtml(what = "녹음은 저장돼요.") {
+  const on = srvState("worker") === "starting";
+  return `<div class="off-row"><span><b>${on ? "받아쓰기 프로그램을 켜는 중이에요." : "받아쓰기 프로그램이 꺼져 있어요."}</b> ${on ? "1분쯤 걸릴 수 있어요." : what}${
+    !canListen ? "<br>노트북의 [설정] → [기본]에서 켤 수 있어요." : !server || server.manager ? "" : "<br>켜려면 터미널의 voice-notes 폴더에서 <code>./vn.sh start</code>"}${
+    srvState("worker") === "failed" ? `<br>켜지 못했어요: ${escapeHtml(server.worker.error || "")}` : ""}</span>${
+    canListen && server && server.manager ? `<button class="btn btn-primary srv-go" data-op="worker/start"${on ? " disabled" : ""}>${on ? "켜는 중..." : "켜기"}</button>` : ""}</div>`;
+}
+async function loadServer() {
+  if (!canListen) return null;
+  try { server = await safeFetchJson("/api/settings/server", undefined, 0); } catch { server = null; }
+  return server;
+}
+// [켜기]·[끄기] (어느 화면에 있든). 실제 일은 맥의 관리 프로그램이 하고, 화면은 상태를 다시 물어 따라간다
+document.addEventListener("click", async e => {
+  const b = e.target.closest(".srv-go");
+  if (!b) return;
+  b.disabled = true;
+  b.textContent = b.dataset.op.endsWith("start") ? "켜는 중..." : "끄는 중...";
+  try { await safeFetchJson(`/api/settings/server/${b.dataset.op}`, { method: "POST" }, 0); } catch (x) { setStatus(x.message); }
+  await checkWorker();
+  if (page === "settings") serverChanged();
+});
 function drawWorkerOff() {
   document.querySelectorAll(".worker-off").forEach(el => { el.hidden = !workerOff; el.innerHTML = workerOff ? workerOffHtml(el.dataset.what) : ""; });
+  if (workerOff) document.querySelectorAll(".set-off").forEach(el => { el.innerHTML = workerOffHtml(el.dataset.what); });
   document.querySelectorAll(".make-text").forEach(b => { b.disabled = workerOff; });
   drawNotesEngine();
 }
@@ -436,10 +460,11 @@ async function checkWorker() {
     const h = await (await fetch("/health", { cache: "no-store" })).json();
     loginLost(!h.worker);  // 로그인이 풀리면 되는지만 답한다
     if (h.worker) workerOff = !h.worker.ok;
-    if (was && !workerOff) refreshNotesEngine();
+    if (workerOff) await loadServer();
+    if (was && !workerOff) { refreshNotesEngine(); if (page === "settings") workerBack(); }
   } catch (e) { /* 서버에 닿지 않으면 앞서 안 것을 그대로 */ }
   drawWorkerOff();
-  if (workerOff) workerTimer = setTimeout(checkWorker, 15000);  // 켜면 알림이 저절로 사라지게
+  if (workerOff) workerTimer = setTimeout(checkWorker, srvState("worker") === "starting" ? 3000 : 15000);  // 켜면 알림이 저절로 사라지게
 }
 const notesEngineEls = document.querySelectorAll(".notes-engine");
 let notesEngine = null;
@@ -2625,6 +2650,8 @@ function showTab(name) {
   sidebarEl.classList.toggle("on-new", name === "new");
   sidebarEl.classList.remove("open");
   setBtn.classList.toggle("active", name === "settings");
+  setBtn.setAttribute("aria-expanded", String(name === "settings"));
+  document.querySelector(".set-nav").hidden = name !== "settings";
   sidebarEl.querySelectorAll(".hist-item, .cal-item").forEach(e => e.classList.toggle("active", name === "notes" && e.dataset.id === viewedId));
   if (name === "notes") autoGrow(titleEl);  // 감춰진 동안에는 높이를 못 잰다
 }

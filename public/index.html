@@ -60,6 +60,16 @@
   .hist-item:hover .hi-more, .hist-item.active .hi-more, .hi-more:focus-visible { opacity: 1; }
   .nav button { display: block; width: 100%; text-align: left; }
   .nav button.active { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+  .nav { flex: 0 0 auto; }
+  .nav .set-nav button { padding: 6px 10px 6px 26px; font-size: max(13px, 0.875rem); }
+  .nav .set-nav button.active { background: none; border-color: transparent; box-shadow: none; color: var(--accent); }
+  .srv { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+  .srv:last-child { border-bottom: none; padding-bottom: 0; }
+  .srv > div { flex: 1 1 220px; min-width: 0; }
+  .srv b { color: var(--head); }
+  .srv .sub { display: block; }
+  .off-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .off-row > span { flex: 1 1 220px; }
   .trash-btn.drop, .list-row.drop { outline: 2px dashed var(--accent); background: var(--accent-soft); }
   /* 녹음을 끌기 시작하면 놓을 목록이 왼쪽 아래에 뜬다 */
   .list-rows { position: absolute; left: 12px; right: 12px; bottom: 180px; z-index: 5; max-height: 45%; overflow-y: auto; background: var(--card); border: 1px solid var(--border); border-radius: var(--rl); box-shadow: var(--float); padding: 6px; }
@@ -679,7 +689,8 @@
     <nav class="nav">
       <button class="btn btn-text tab" data-tab="translate">실시간 번역</button>
       <button class="btn btn-text tab" data-tab="glossary">용어집</button>
-      <button class="btn btn-text set-btn">설정</button>
+      <button class="btn btn-text set-btn" aria-expanded="false" aria-controls="set-nav">설정</button>
+      <div class="set-nav" id="set-nav" role="group" aria-label="설정" hidden><button class="btn btn-text" data-s="base">기본</button><button class="btn btn-text" data-s="phone">휴대폰</button><button class="btn btn-text" data-s="ai">AI 연결</button><button class="btn btn-text" data-s="models">모델</button></div>
     </nav>
     <!-- 휴지통: 머리를 누르면 아래에서 위로 펼쳐진다 -->
     <section class="trash">
@@ -773,8 +784,7 @@
 
     <!-- 설정 (settings.js) -->
     <section class="page" data-panel="settings" hidden>
-      <header class="page-head"><button class="btn btn-text ham" aria-label="회의 목록 열기">☰</button><div class="h"><h1>설정</h1></div>
-        <div class="seg set-seg" role="group" aria-label="설정 묶음"><button data-s="view">화면</button><button data-s="phone">휴대폰</button><button data-s="ai">AI 연결</button><button data-s="models">모델</button></div></header>
+      <header class="page-head"><button class="btn btn-text ham" aria-label="회의 목록 열기">☰</button><div class="h"><h1 class="set-title">설정</h1></div></header>
       <div class="page-body"><div class="set-body"></div></div>
     </section>
 

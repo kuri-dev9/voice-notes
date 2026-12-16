@@ -197,7 +197,7 @@ def _cli(prompt: str, eng: Engine) -> str:
         r = requests.post(f"{WORKER_URL}/cli/run", headers={"X-Voice-Notes": "1"}, timeout=(5, CLI_SEC + 60), json={
             "provider": eng.backend, "model": eng.model, "prompt": prompt, "system": CLI_SYSTEM, "job": eng.job, "timeout": CLI_SEC})
     except requests.ConnectionError as e:
-        raise SummaryError("추론 워커가 꺼져 있어요. 터미널에서 ./vn.sh worker start 로 켜 주세요.") from e
+        raise SummaryError("받아쓰기 프로그램이 꺼져 있어요. [설정] → [기본]에서 켜 주세요.") from e
     except requests.Timeout as e:
         raise SummaryError(f"{name}가 제때 답하지 않았어요.") from e
     if r.ok:
@@ -210,7 +210,7 @@ def _cli(prompt: str, eng: Engine) -> str:
         err = None
     if isinstance(err, dict) and err.get("code") == "stopped":
         raise settings.Stopped
-    raise SummaryError(err["message"] if isinstance(err, dict) else "추론 워커를 다시 켜야 해요 (./vn.sh worker restart)." if r.status_code == 404 else str(err or f"워커 오류 {r.status_code}"))
+    raise SummaryError(err["message"] if isinstance(err, dict) else "받아쓰기 프로그램이 예전 버전이에요. [설정] → [기본]에서 껐다가 다시 켜 주세요." if r.status_code == 404 else str(err or f"워커 오류 {r.status_code}"))
 
 
 def stop(eng: Engine) -> None:

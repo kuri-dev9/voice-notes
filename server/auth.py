@@ -252,13 +252,19 @@ class NewPassword(BaseModel):
     password: str = ""
 
 
-def tunnel() -> dict:
-    """vn.sh가 적어 둔 외부 주소와, 그 주소로 정말 열리는지"""
+def tunnel_url() -> str | None:
+    """vn.sh가 적어 둔 외부 주소"""
     try:
         url = str(json.loads(TUNNEL.read_text(encoding="utf-8"))["url"])
     except (OSError, ValueError, KeyError, TypeError):
-        return {"state": "off"}
-    if not re.fullmatch(r"https://[a-z0-9-]+\.trycloudflare\.com", url):
+        return None
+    return url if re.fullmatch(r"https://[a-z0-9-]+\.trycloudflare\.com", url) else None
+
+
+def tunnel() -> dict:
+    """외부 주소와, 그 주소로 정말 열리는지"""
+    url = tunnel_url()
+    if not url:
         return {"state": "off"}
     try:
         on = requests.get(url + "/health", timeout=(3, 4), allow_redirects=False).json() == {"ok": True}

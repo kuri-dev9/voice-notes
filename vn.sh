@@ -27,6 +27,12 @@ WORKER_LOG="$WORKER_DIR/worker.log"
 WORKER_PID_FILE="$WORKER_DIR/worker.pid"
 WORKER_VENV=worker/.venv
 
+# 관리 프로그램(manager.py): 설정 화면의 [켜기]·[끄기]를 받아 워커와 터널을 이 스크립트로 켜고 끈다
+MANAGER_PORT="$(grep -E '^MANAGER_PORT=' .env 2>/dev/null | cut -d= -f2 || true)"
+MANAGER_PORT="${MANAGER_PORT:-8094}"
+MANAGER_LOG="$WORKER_DIR/manager.log"
+MANAGER_PID_FILE="$WORKER_DIR/manager.pid"
+
 # 주소가 나오면 출력한다. cloudflared가 먼저 죽으면(429 등) 기다리지 않고 빈 값으로 끝낸다.
 wait_for_url() {
   local pid
@@ -112,11 +118,47 @@ start_worker() {
   return 1
 }
 
+# 프로세스를 끄고 정말 꺼질 때까지 기다린다 (열린 연결 때문에 버티면 강제로). 안 기다리면 새 워커가 포트를 못 잡는다
+end_process() {
+  kill "$1" 2>/dev/null || return 0
+  for i in $(seq 1 40); do
+    kill -0 "$1" 2>/dev/null || return 0
+    sleep 0.25
+  done
+  kill -9 "$1" 2>/dev/null || true
+}
+
 stop_worker() {
   if worker_running; then
-    kill "$(cat "$WORKER_PID_FILE")" 2>/dev/null || true
+    end_process "$(cat "$WORKER_PID_FILE")"
   fi
   rm -f "$WORKER_PID_FILE"
+}
+
+manager_running() {
+  [ -f "$MANAGER_PID_FILE" ] && kill -0 "$(cat "$MANAGER_PID_FILE")" 2>/dev/null
+}
+
+start_manager() {
+  if manager_running; then
+    return 0
+  fi
+  mkdir -p "$WORKER_DIR"
+  MANAGER_PORT="$MANAGER_PORT" WORKER_PORT="$WORKER_PORT" nohup python3 "$(pwd)/manager.py" >> "$MANAGER_LOG" 2>&1 &
+  echo $! > "$MANAGER_PID_FILE"
+  sleep 1
+  if manager_running; then
+    echo "관리 프로그램 시작: 설정 화면에서 켜고 끌 수 있어요"
+  else
+    echo "관리 프로그램을 켜지 못했어요. 로그 확인: $MANAGER_LOG" >&2
+  fi
+}
+
+stop_manager() {
+  if manager_running; then
+    end_process "$(cat "$MANAGER_PID_FILE")"
+  fi
+  rm -f "$MANAGER_PID_FILE"
 }
 
 usage() {
@@ -133,6 +175,7 @@ usage() {
   logs      voice-notes 로그 팔로우
   health    워커/웹 /health 확인 (로컬)
   worker    워커만 관리: worker start|stop|restart|logs
+  manager   관리 프로그램(설정 화면의 켜기·끄기)만 관리: manager start|stop|restart. start·restart·rebuild가 함께 켠다
   tunnel    터널만 관리: tunnel start|stop|restart|status|logs (그냥 tunnel 은 start)
             start   죽어 있으면 새로 띄우고 감시를 켠다 (살아 있으면 주소 유지)
             restart 주소를 새로 받는다 (주소가 바뀐다)
@@ -351,6 +394,7 @@ case "${1:-}" in
   start|up)
     echo "[1/3] 추론 워커 기동..."
     start_worker
+    start_manager
     echo "[2/3] 컨테이너 기동..."
     docker compose up -d --build
     if [ "${2:-}" = "--local" ]; then
@@ -367,16 +411,19 @@ case "${1:-}" in
     stop_tunnel
     echo "[2/3] 컨테이너 정지..."
     docker compose down
-    echo "[3/3] 워커 종료..."
+    echo "[3/3] 워커와 관리 프로그램 종료..."
     stop_worker
+    stop_manager
     ;;
   restart)
     worker_running || start_worker
+    start_manager
     docker compose up -d --force-recreate voice-notes
     after_restart "${2:-}"
     ;;
   rebuild)
     worker_running || start_worker
+    start_manager
     docker compose build voice-notes
     docker compose up -d --force-recreate voice-notes
     after_restart "${2:-}"
@@ -387,6 +434,12 @@ case "${1:-}" in
       echo "실행 중 (pid $(cat "$WORKER_PID_FILE"), $(curl -s "http://127.0.0.1:${WORKER_PORT}/health" || echo '응답 없음'))"
     else
       echo "꺼짐"
+    fi
+    echo "--- 관리 프로그램 ---"
+    if manager_running; then
+      echo "실행 중 (pid $(cat "$MANAGER_PID_FILE"), 설정 화면의 켜기·끄기)"
+    else
+      echo "꺼짐 (켜려면 ./vn.sh manager start)"
     fi
     echo "--- 컨테이너 ---"
     docker compose ps
@@ -404,6 +457,14 @@ case "${1:-}" in
       restart) stop_worker; sleep 1; start_worker ;;
       logs) tail -f "$WORKER_LOG" ;;
       *) echo "사용법: ./vn.sh worker start|stop|restart|logs"; exit 1 ;;
+    esac
+    ;;
+  manager)
+    case "${2:-}" in
+      start) start_manager ;;
+      stop) stop_manager; echo "관리 프로그램 종료" ;;
+      restart) stop_manager; start_manager ;;
+      *) echo "사용법: ./vn.sh manager start|stop|restart"; exit 1 ;;
     esac
     ;;
   tunnel)

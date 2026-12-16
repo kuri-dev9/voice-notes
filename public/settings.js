@@ -1,4 +1,4 @@
-// 설정 화면: 화면(글자 크기) · AI 연결(Claude, Codex, Ollama) · 모델(하는 일마다 무엇을 쓰는지).
+// 설정 화면 (왼쪽 메뉴 "설정" 아래에서 고른다): 기본(서버 켜고 끄기, 글자 크기) · 휴대폰 · AI 연결(Claude, Codex, Ollama) · 모델(하는 일마다 무엇을 쓰는지).
 // 바꾸기는 서버가 이 노트북의 localhost에서만 받는다 (server/settings_api.py). 키나 로그인 정보는 여기에 오지 않는다.
 // 요약을 무엇으로 만드는지(engineNow)는 다른 기기에서도 요약 버튼 옆에 보인다.
 const setPage = document.querySelector('[data-panel="settings"]');
@@ -6,7 +6,9 @@ const setBody = setPage.querySelector(".set-body");
 const SET = "/api/settings";
 let localName = "이 맥의 모델로";  // Claude·Codex가 실패했을 때 대신 쓸 Ollama가 있는 곳
 let phoneTimer = null;
-let setTab = "view", setData = null, pullTimer = null;
+const SET_NAMES = { base: "기본", phone: "휴대폰", ai: "AI 연결", models: "모델" };
+let serverTimer = null;
+let setTab = "base", setData = null, pullTimer = null;
 const jsonReq = (method, body) => ({ method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
 const gb = n => n == null ? "확인 못 함" : `${(n / 1e9).toFixed(n < 1e10 ? 1 : 0)}GB`;
 const $s = q => setBody.querySelector(q);
@@ -24,19 +26,22 @@ async function loadEngine() {
   try { takeSettings(await safeFetchJson(SET, undefined, 1)); } catch { /* 다음에 다시 */ }
 }
 loadEngine();
-setPage.querySelector(".set-seg [data-s=phone]").hidden = !canListen;
+const setNav = document.querySelector(".set-nav");
+setNav.querySelector("[data-s=phone]").hidden = !canListen;
 document.addEventListener("visibilitychange", () => { if (!document.hidden) loadEngine(); });
 
 // ---------- 틀 ----------
-setBtn.addEventListener("click", () => openSettings());
-setPage.querySelectorAll(".set-seg button").forEach(b => b.addEventListener("click", () => openSettings(b.dataset.s)));
+setBtn.addEventListener("click", () => { openSettings(); sidebarEl.classList.add("open"); });  // 폰에서는 펼친 항목을 고를 수 있게 서랍을 열어 둔다
+setNav.querySelectorAll("button").forEach(b => b.addEventListener("click", () => { openSettings(b.dataset.s); sidebarEl.classList.remove("open"); }));
 function openSettings(tab = setTab) {
   setTab = tab;
   if (page !== "settings") showTab("settings");
-  setPage.querySelectorAll(".set-seg button").forEach(b => { b.classList.toggle("active", b.dataset.s === tab); b.setAttribute("aria-pressed", String(b.dataset.s === tab)); });
+  setNav.querySelectorAll("button").forEach(b => { b.classList.toggle("active", b.dataset.s === tab); b.setAttribute("aria-pressed", String(b.dataset.s === tab)); });
+  setPage.querySelector(".set-title").textContent = `설정 · ${SET_NAMES[tab]}`;
+  clearTimeout(serverTimer);
   clearTimeout(pullTimer);
   clearTimeout(phoneTimer);
-  if (tab === "view") return drawView();
+  if (tab === "base") return drawBase();
   if (tab === "phone") return drawPhone();
   if (!canListen) { setBody.innerHTML = `<div class="set-card"><p>AI 연결과 모델은 이 노트북에서 localhost 주소로 열었을 때만 보고 바꿀 수 있어요.</p>${engineNow ? `<p class="sub">지금 요약에 쓰는 모델: ${escapeHtml(engineText())}</p>` : ""}</div>`; return; }
   setBody.innerHTML = `<div class="empty-hint">확인하는 중...</div>`;
@@ -57,9 +62,49 @@ async function setDo(btn, req, done, after = () => openSettings()) {
   }
 }
 
-// ---------- 화면 ----------
-function drawView() {
-  setBody.innerHTML = `<div class="set-card"><h2>글자 크기</h2><div class="set-row"><button class="btn fs-down" aria-label="글자 작게">−</button><output aria-live="polite"></output><button class="btn fs-up" aria-label="글자 크게">+</button>
+// ---------- 기본: 서버 상태와 켜고 끄기 (이 노트북에서만), 글자 크기 ----------
+const SRV_NAMES = { on: "켜짐", off: "꺼짐", starting: "켜는 중", stopping: "끄는 중", failed: "켜지 못함", retry: "다시 시도하는 중" };
+function srvBtn(d, name) {
+  const st = d[name].state, go = st === "off" || st === "failed", wait = st === "starting" || st === "stopping";
+  if (!d.manager) return "";
+  const no = go ? name === "tunnel" && !d.password : !!d.busy[name];
+  return `<button class="btn${go ? " btn-primary" : ""} srv-go" data-op="${name}/${go ? "start" : "stop"}"${wait || no ? " disabled" : ""}>${wait ? SRV_NAMES[st] + "..." : go ? "켜기" : "끄기"}</button>`;
+}
+function drawServer() {
+  const box = $s(".srv-box"), d = server;
+  if (!box) return;
+  if (!d) { box.innerHTML = `<p class="sub">서버 상태를 읽지 못했어요.</p>`; return; }
+  const row = (name, title, what, why) => `<div class="srv"><div><b>${title}</b> ${state(d[name].state === "on", SRV_NAMES[d[name].state])}<span class="sub">${what}</span>${
+    d[name].error ? `<span class="error-text">${escapeHtml(d[name].error)}</span>` : ""}${why ? `<span class="sub">${why}</span>` : ""}</div>${srvBtn(d, name)}</div>`;
+  const busy = name => (d.manager && d[name].state === "on" && d.busy[name] ? escapeHtml(d.busy[name]) : "");
+  box.innerHTML = `${d.manager ? "" : `<p class="set-note">여기서 켜고 끄는 관리 프로그램이 꺼져 있어요. 터미널의 voice-notes 폴더에서 <code>./vn.sh start</code> 를 한 번 실행해 주세요.</p>`}
+    ${row("worker", "받아쓰기 프로그램", "텍스트 만들기, 화자 구분, 번역, Claude·Codex 연결에 써요. 켜는 데 1분쯤 걸릴 수 있어요.", busy("worker"))}
+    ${row("tunnel", "외부 주소 (휴대폰)", "켤 때마다 주소가 바뀌어요.", d.password ? busy("tunnel") : `<button class="btn btn-text srv-pw">비밀번호를 먼저 정해 주세요</button>`)}
+    <div class="srv"><div><b>Ollama</b> ${state(d.ollama.ok, d.ollama.ok ? `연결됨 · 모델 ${d.ollama.models}개` : "연결 안 됨")}<span class="sub">요약, 번역, 용어집에 써요.</span></div></div>
+    <div class="srv"><div><b>웹 화면</b> ${state(true, "켜짐")}<span class="sub">끄면 이 화면도 닫혀서 여기서는 끄지 않아요.</span></div></div>`;
+  if ($s(".srv-pw")) $s(".srv-pw").addEventListener("click", () => openSettings("phone"));
+}
+async function serverNow() {
+  clearTimeout(serverTimer);
+  const was = server && server.worker.state;
+  await loadServer();
+  if (setTab !== "base" || page !== "settings") return;
+  drawServer();
+  if (server && was !== server.worker.state) checkWorker();
+  const wait = server && ["worker", "tunnel"].some(k => ["starting", "stopping"].includes(server[k].state));
+  serverTimer = setTimeout(serverNow, wait ? 2000 : 10000);
+}
+// 켜고 끄기를 누른 뒤
+function serverChanged() {
+  if (setTab === "base") serverNow(); else if (setTab === "phone") phoneNow();
+}
+// 받아쓰기 프로그램이 켜졌다: 연결 상태를 다시 확인한다 (적고 있는 칸이 있으면 그대로 둔다)
+function workerBack() {
+  if ((setTab === "ai" || setTab === "models") && !(setBody.contains(document.activeElement) && document.activeElement.matches("input, select"))) openSettings();
+}
+
+function drawBase() {
+  setBody.innerHTML = `${canListen ? `<div class="set-card"><h2>서버 상태</h2><div class="srv-box"><div class="empty-hint">확인하는 중...</div></div></div>` : ""}<div class="set-card"><h2>글자 크기</h2><div class="set-row"><button class="btn fs-down" aria-label="글자 작게">−</button><output aria-live="polite"></output><button class="btn fs-up" aria-label="글자 크게">+</button>
     <button class="btn btn-text fs-base">기본으로</button></div><p class="sub">이 브라우저에만 기억해요. 실시간 번역의 큰 글씨는 바뀌지 않아요.</p></div>${canListen ? "" : `<div class="set-card"><h2>로그인</h2><p class="sub">이 기기에서 30일 동안 기억해요. 빌린 기기라면 다 쓰고 로그아웃해 주세요.</p><button class="btn log-out">로그아웃</button></div>`}`;
   if (!canListen) $s(".log-out").addEventListener("click", async e => {
     if (rec || upload) { setStatus("녹음하거나 올리는 중에는 로그아웃할 수 없어요"); return; }
@@ -76,11 +121,12 @@ function drawView() {
   };
   [[".fs-down", () => fontSize() - 1], [".fs-up", () => fontSize() + 1], [".fs-base", () => FONT.base]].forEach(([q, n]) => $s(q).addEventListener("click", () => { setFontSize(n()); draw(); }));
   draw();
+  if (canListen) serverNow();
 }
 
 // ---------- 휴대폰에서 열기 (이 노트북에서만) ----------
 function drawPhone() {
-  if (!canListen) { openSettings("view"); return; }
+  if (!canListen) { openSettings("base"); return; }
   setBody.innerHTML = `<div class="set-card"><h2>1. 비밀번호 <span class="ph-pw"></span></h2><p class="sub">외부 주소로 열 때 넣어요. 이 노트북에서는 묻지 않아요. 아는 사람은 모든 회의를 보고 고치고 지울 수 있어요.</p>
       <form class="set-form ph-form"><label>새 비밀번호 (8자 이상) <input type="password" name="pw" autocomplete="new-password" minlength="8" maxlength="200" required></label><label>한 번 더 <input type="password" name="pw2" autocomplete="new-password" maxlength="200" required></label><button class="btn btn-primary">정하기</button></form></div>
     <div class="set-card ph-net"><div class="empty-hint">확인하는 중...</div></div>`;
@@ -97,22 +143,23 @@ async function phoneNow() {
   clearTimeout(phoneTimer);
   let d;
   try { d = await safeFetchJson("/api/remote", undefined, 0); } catch (e) { if ($s(".ph-net")) $s(".ph-net").innerHTML = `<p class="error-text">${escapeHtml(e.message)}</p>`; return; }
+  await loadServer();
   if (setTab !== "phone" || page !== "settings" || !$s(".ph-net")) return;
-  const t = d.tunnel;
+  const t = d.tunnel, sv = srvState("tunnel");
   $s(".ph-pw").innerHTML = state(d.password, d.password ? `정했어요${d.devices ? ` · 로그인한 기기 ${d.devices}대` : ""}` : "아직 없음");
   $s(".ph-form").dataset.has = d.password ? "1" : "";
   $s(".ph-form button").textContent = d.password ? "바꾸기" : "정하기";
   $s(".ph-net").innerHTML = `<h2>2. 외부 주소 ${state(t.state === "on", { on: "켜짐", wait: "응답 없음", off: "꺼짐" }[t.state])}</h2>
     ${t.url ? `<div class="ph-url"><div class="ph-qr" role="img" aria-label="외부 주소 QR 코드">${t.qr}</div><div><p><a href="${attr(t.url)}" target="_blank" rel="noreferrer">${escapeHtml(t.url)}</a></p><button class="btn ph-copy">복사</button>
-      <p class="sub">${t.state === "on" ? "휴대폰 카메라로 QR을 찍고 비밀번호를 넣으면 열려요. 같은 와이파이든 밖이든 같은 주소예요." : "방금 켰으면 몇 분 걸릴 수 있어요. 계속 이러면 아래 명령을 다시 실행해 주세요."}</p></div></div>` : ""}
-    <p>${d.password ? `${t.url ? "다시 켜기" : "켜기"}: 터미널의 voice-notes 폴더에서 <code>./vn.sh start</code> <span class="sub">(받아쓰기 프로그램도 함께 켜요)</span>${t.url ? `<br>외부 주소만 끄기: <code>./vn.sh tunnel stop</code>` : ""}` : "비밀번호를 먼저 정해 주세요. 그 전에는 외부 주소를 켤 수 없어요."}</p>
+      <p class="sub">${t.state === "on" ? "휴대폰 카메라로 QR을 찍고 비밀번호를 넣으면 열려요. 같은 와이파이든 밖이든 같은 주소예요." : "방금 켰으면 몇 분 걸릴 수 있어요. 계속 이러면 껐다가 다시 켜 주세요."}</p></div></div>` : ""}
+    ${!d.password ? "<p>비밀번호를 먼저 정해 주세요. 그 전에는 외부 주소를 켤 수 없어요.</p>" : sv ? `${server.tunnel.error ? `<p class="error-text">${escapeHtml(server.tunnel.error)}</p>` : ""}<div class="set-btns">${srvBtn(server, "tunnel")}<span class="sub">${sv === "on" && server.busy.tunnel ? escapeHtml(server.busy.tunnel) : ""}</span></div>` : `<p>켜려면 터미널의 voice-notes 폴더에서 <code>./vn.sh start</code></p>`}
     <p class="sub">외부 주소는 새로 켤 때마다 바뀌어요. 소리 듣기, 음성 삭제, 설정, 게시는 이 노트북에서만 돼요.</p>`;
   if (t.url) $s(".ph-copy").addEventListener("click", async () => setStatus(await copyText(t.url) ? "주소를 복사했어요" : "복사하지 못했어요"));
-  phoneTimer = setTimeout(phoneNow, t.state === "on" ? 60000 : 10000);
+  phoneTimer = setTimeout(phoneNow, sv === "starting" || sv === "stopping" ? 3000 : t.state === "on" ? 60000 : 10000);
 }
 
 // ---------- AI 연결 ----------
-const offNote = what => (workerOff ? `<p class="set-note">${workerOffHtml(what)}</p>` : "");
+const offNote = what => (workerOff ? `<div class="set-note set-off" data-what="${attr(what)}">${workerOffHtml(what)}</div>` : "");
 const state = (on, t) => `<span class="set-state${on ? " on" : ""}">${t}</span>`;
 async function drawAi(fresh) {
   const [ai, ol, pull, now] = await Promise.all([safeFetchJson(`${SET}/ai${fresh ? "?fresh=true" : ""}`, undefined, 0), safeFetchJson(SET + "/ollama", undefined, 0), safeFetchJson(SET + "/ollama/pull", undefined, 0), safeFetchJson(SET, undefined, 0), checkWorker()]);
