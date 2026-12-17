@@ -118,7 +118,7 @@ function workerBack() {
 
 function drawBase() {
   setBody.innerHTML = `${canListen ? `<div class="set-card"><h2>서버 상태</h2><div class="srv-box"><div class="empty-hint">확인하는 중...</div></div></div>` : ""}<div class="set-card"><h2>글자 크기</h2><div class="set-row"><button class="btn fs-down" aria-label="글자 작게">−</button><output aria-live="polite"></output><button class="btn fs-up" aria-label="글자 크게">+</button>
-    <button class="btn btn-text fs-base">기본으로</button></div><p class="sub">이 브라우저에만 기억해요. 실시간 번역의 큰 글씨는 바뀌지 않아요.</p></div>${canListen ? `<div class="set-card"><h2>기억한 목소리</h2><div class="vo-box"><div class="empty-hint">확인하는 중...</div></div></div>` : `<div class="set-card"><h2>로그인</h2><p class="sub">이 기기에서 30일 동안 기억해요. 빌린 기기라면 다 쓰고 로그아웃해 주세요.</p><button class="btn log-out">로그아웃</button></div>`}`;
+    <button class="btn btn-text fs-base">기본으로</button></div><p class="sub">이 브라우저에만 기억해요. 실시간 번역의 큰 글씨는 바뀌지 않아요.</p></div>${canListen ? "" : `<div class="set-card"><h2>로그인</h2><p class="sub">이 기기에서 30일 동안 기억해요. 빌린 기기라면 다 쓰고 로그아웃해 주세요.</p><button class="btn log-out">로그아웃</button></div>`}`;
   if (!canListen) $s(".log-out").addEventListener("click", async e => {
     if (rec || upload) { setStatus("녹음하거나 올리는 중에는 로그아웃할 수 없어요"); return; }
     if ((lineDirty() || summaryDirty()) && !confirm("저장하지 않은 글이 있어요. 로그아웃할까요?")) return;
@@ -134,32 +134,7 @@ function drawBase() {
   };
   [[".fs-down", () => fontSize() - 1], [".fs-up", () => fontSize() + 1], [".fs-base", () => FONT.base]].forEach(([q, n]) => $s(q).addEventListener("click", () => { setFontSize(n()); draw(); }));
   draw();
-  if (canListen) { serverNow(); drawVoices(); }
-}
-
-// ---------- 기억한 목소리 (이 노트북에서만) ----------
-async function drawVoices() {
-  const box = $s(".vo-box");
-  if (!box) return;
-  let d;
-  try { d = await safeFetchJson("/api/voices", undefined, 0); } catch (e) { box.innerHTML = `<p class="error-text">${escapeHtml(e.message)}</p>`; return; }
-  if (!box.isConnected) return;
-  spkPanel = null;  // 이름 창의 추천도 새로 받는다
-  const row = (name, sub, btn, cls) => `<div class="srv"><div><b>${escapeHtml(name)}</b><span class="sub">${sub}</span></div><button class="btn ${cls}" data-name="${attr(name)}" aria-label="${attr(name)} ${btn}">${btn}</button></div>`;
-  box.innerHTML = `<p class="sub">이름을 넣은 화자의 목소리 특징을 기억했다가, 다른 회의에서 "○○ 님 같아요"라고 추천해요. 이름을 저절로 붙이지는 않아요. 이 맥에만 저장하고 Claude·Codex를 비롯해 어디에도 보내지 않아요.</p>
-    <label class="srv-auto"><input type="checkbox" class="vo-on"${d.on ? " checked" : ""}> 목소리 기억하기</label>
-    ${d.on ? d.people.map(p => row(p.name, `회의 ${p.at.length}개 · ${p.at.slice(0, 5).map(monthDay).join(", ")}`, "지우기", "vo-del")).join("") || `<p class="sub">아직 없어요. 회의에서 화자 이름을 넣으면 기억해요.</p>` : `<p class="sub">꺼져 있어요. 기억한 것은 지웠고 추천하지 않아요. 다시 켜면 이름을 넣어 둔 회의에서 다시 기억해요.</p>`}
-    ${d.block.map(n => row(n, "지웠어요. 앞으로도 기억하지 않아요.", "다시 기억하기", "vo-back")).join("")}
-    ${d.people.length ? `<div class="set-btns"><button class="btn danger vo-clear">모두 지우기</button></div>` : ""}`;
-  const on = (q, f) => box.querySelectorAll(q).forEach(b => b.addEventListener(b.matches("input") ? "change" : "click", () => f(b)));
-  const post = (b, path, done) => setDo(b, () => safeFetchJson("/api/voices/" + path, jsonReq("POST", { name: b.dataset.name }), 0), done, drawVoices);
-  on(".vo-on", b => {
-    if (!b.checked && !confirm("기억한 목소리를 모두 지우고 추천을 끌까요? 회의와 이름은 그대로예요.")) { b.checked = true; return; }
-    setDo(b, () => safeFetchJson("/api/voices", jsonReq("PUT", { on: b.checked }), 0), b.checked ? "목소리를 기억해요." : "기억한 목소리를 지우고 껐어요.", drawVoices);
-  });
-  on(".vo-del", b => { if (confirm(`${b.dataset.name} 님의 목소리를 지울까요? 앞으로 다른 회의에서 이 이름을 넣어도 기억하지 않아요. 회의의 이름은 그대로예요.`)) post(b, "forget", "목소리를 지웠어요."); });
-  on(".vo-back", b => post(b, "remember", "다시 기억해요."));
-  on(".vo-clear", b => { if (confirm("기억한 목소리를 모두 지울까요? 지금까지의 회의에서는 다시 기억하지 않고, 앞으로 이름을 넣는 회의부터 새로 기억해요. 회의의 이름은 그대로예요.")) setDo(b, () => safeFetchJson("/api/voices", { method: "DELETE" }, 0), "모두 지웠어요.", drawVoices); });
+  if (canListen) serverNow();
 }
 
 // ---------- 휴대폰에서 열기 (이 노트북에서만) ----------

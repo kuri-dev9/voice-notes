@@ -258,17 +258,9 @@ async function saveName(data, n, name) {
 }
 
 // ---------- 위의 화자 단추: 누르면 대표 발언을 들어 보고 이름을 넣는다 ----------
-let spkPanel = null;  // {key, speakers[{speaker, sec, lines, samples}], suggest, voices} 앞서 받은 대표 발언과 추천
+let spkPanel = null;  // {key, speakers[{speaker, sec, lines, samples}], suggest} 앞서 받은 대표 발언
 // 앞서 받은 것을 그대로 써도 되나: 줄의 글·시각(lines_rev)뿐 아니라 줄마다의 화자와 이름도 같아야 한다 (화자를 바꾸거나 되돌리면 새로 받는다)
 const panelKey = data => JSON.stringify([data.id, data.lines_rev, data.lines.map(l => l.speaker), data.speaker_names || {}]);
-const monthDay = iso => localStamp(iso).slice(0, 5).split("-").map(Number).join("/");  // "12/9"
-// 기억한 목소리와 견준 것: 추천은 누를 때만 이름이 붙고, 이미 넣은 이름은 알리기만 한다
-function voiceHtml(v, name) {
-  if (v && v.tip && !name) return `<button type="button" class="btn who-yes">${escapeHtml(v.tip.name)} 님 같아요</button>
-    <div class="sub">${monthDay(v.tip.at)} 회의의 목소리와 닮은 정도 ${v.tip.sim.toFixed(2)}${v.tip.next ? ` · 다음은 ${escapeHtml(v.tip.next.name)} 님 ${v.tip.next.sim.toFixed(2)}` : ""} (1이 최고). 들어 보고 맞으면 눌러 주세요.</div>`;
-  if (v && v.warn && name) return `<div class="sub">확인해 보세요: ${monthDay(v.warn.at)} ${escapeHtml(v.warn.name)} 님 목소리와 더 닮았어요 (${v.warn.sim.toFixed(2)}, 다른 회의의 ${escapeHtml(name)} 님과는 ${v.warn.own.toFixed(2)}). 맞게 넣었다면 그대로 두세요.</div>`;
-  return "";
-}
 const fmtSec = s => (s >= 60 ? `${Math.floor(s / 60)}분 ${Math.round(s % 60)}초` : `${Math.round(s)}초`);
 
 function chipsHtml(data) {
@@ -281,7 +273,6 @@ async function openSpeaker(chip, data, n) {
   const name = (data.speaker_names || {})[n] || "", mine = data.lines.filter(l => l.speaker === n);
   openPop(chip, `<b>누구의 목소리인가요?</b> <span class="sub who-sec">${mine.length}줄</span>
     <div class="who-says"><div class="sub">대표 발언을 고르는 중...</div></div>
-    <div class="who-voice"></div>
     <form class="who-form"><input maxlength="30" placeholder="이름" aria-label="화자 ${n}의 이름" autocomplete="off" enterkeyhint="done" value="${escapeHtml(name).replace(/"/g, "&quot;")}"><button class="btn btn-primary">저장</button></form>
     <div class="who-tips"></div><div class="sub">${name ? "비우면 이름을 지워요. " : ""}두 화자가 같은 사람이면 같은 이름을 적어 합쳐요.</div>
     <button class="btn btn-text danger who-remove"${mine.length === data.lines.length ? " disabled" : ""}>이 화자의 대화 모두 지우기</button>`);
@@ -307,9 +298,6 @@ async function openSpeaker(chip, data, n) {
     catch (e) { says.innerHTML = `<div class="sub">대표 발언을 불러오지 못했어요: ${escapeHtml(e.message)}</div>`; return; }
     if (!says.isConnected || viewedId !== data.id) return;
   }
-  const voice = (spkPanel.voices || {})[n], vEl = popEl.querySelector(".who-voice");
-  vEl.innerHTML = voiceHtml(voice, name);
-  if (vEl.querySelector(".who-yes")) vEl.querySelector(".who-yes").addEventListener("click", () => save(voice.tip.name));
   drawTips();
   const p = spkPanel.speakers.find(x => x.speaker === n);
   if (!p) { says.innerHTML = ""; return; }

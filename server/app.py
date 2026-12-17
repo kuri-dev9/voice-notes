@@ -19,7 +19,7 @@ import httpx
 
 from server import glossary as glossary_ai
 from server.glossary import Glossary
-from server import auth, glossary_fix, power, publish, settings, settings_api, speakers, sumdoc, summary, suspect, voices
+from server import auth, glossary_fix, power, publish, settings, settings_api, speakers, sumdoc, summary, suspect
 from server import translate as tr
 from server.stream import StreamSession, pcm_to_wav
 
@@ -403,9 +403,6 @@ def write_meta(items: list[dict]) -> None:
     tmp_path.replace(META_FILE)
 
 
-VOICES = voices.Voices(DATA_DIR / "voices.json", TRANSCRIPTS_DIR, read_meta)  # 이름을 붙인 화자의 목소리 지문 (server/voices.py)
-
-
 def get_meta(rec_id: str) -> dict | None:
     return next((i for i in read_meta() if i["id"] == rec_id), None)
 
@@ -600,9 +597,7 @@ def trash_recording(rec_id: str):
     entry = _must_meta(rec_id)
     if _busy(entry):
         raise HTTPException(409, "녹음하거나 처리하는 중이라 지울 수 없어요. 끝난 뒤에 지워 주세요.")
-    entry = patch_meta(rec_id, deleted_at=utc_now("seconds"))
-    VOICES.drop(rec_id)
-    return entry
+    return patch_meta(rec_id, deleted_at=utc_now("seconds"))
 
 
 @app.post("/api/recordings/{rec_id}/untrash")
@@ -628,7 +623,6 @@ def delete_recording(rec_id: str):
             removed += 1
     with _meta_lock:
         write_meta([i for i in read_meta() if i["id"] != rec_id])
-    VOICES.drop(rec_id)
     return {"id": rec_id, "removed_files": removed}
 
 
@@ -1440,14 +1434,12 @@ def _speaker_fields(entry: dict, result: dict, names: dict, forget: str | None =
 
 @app.get("/api/recordings/{rec_id}/speakers")
 def speaker_overview(rec_id: str):
-    """화자 정리 칸: 화자마다 말한 시간과 대표 발언, 이름 추천(내용 칸의 참석자, 다른 녹음에 쓴 이름. 저절로 붙이지 않는다),
-    다른 회의에서 기억한 목소리와 견준 것(voices)"""
+    """화자 정리 칸: 화자마다 말한 시간과 대표 발언, 이름 추천(내용 칸의 참석자, 다른 녹음에 쓴 이름. 저절로 붙이지 않는다)"""
     entry, result, _ = _load_result(rec_id)
     names = entry.get("speaker_names") or {}
     used = [n for m in read_meta() if not m.get("deleted_at") and m["id"] != rec_id for n in (m.get("speaker_names") or {}).values()]
     tips = [*speakers.attendees(entry.get("note") or ""), *(entry.get("names_dropped") or []), *used]
-    return {"rev": speakers.rev(result.get("lines") or []), "speakers": speakers.overview(result, names), "suggest": list(dict.fromkeys(tips))[:20],
-            "voices": VOICES.look(rec_id, result, names)}
+    return {"rev": speakers.rev(result.get("lines") or []), "speakers": speakers.overview(result, names), "suggest": list(dict.fromkeys(tips))[:20]}
 
 
 @app.post("/api/recordings/{rec_id}/speaker-name")
@@ -2486,6 +2478,5 @@ def why_busy(name: str) -> str | None:
     return "요약하거나 번역하는 중이라 끌 수 없어요" if "summarizing" in now else None
 
 
-app.include_router(voices.make_router(VOICES, _only_this_mac))
 app.include_router(settings_api.make_router(_only_this_mac, DATA_DIR, stt_status, why_busy))
 app.mount("/", StaticFiles(directory="/app/public", html=True), name="public")
