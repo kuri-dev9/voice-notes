@@ -118,7 +118,7 @@ async function openMatch(id, title) {
       vLock(false);
       vMsg("");
       dry.hidden = true;
-      box.innerHTML = `<p><b>${r.lines}줄 중 ${r.changed}줄</b>의 화자가 바뀌어요.</p><ul><li>확인 필요 ${r.unsure}줄 (두 사람의 목소리와 비슷해요)</li>${r.unknown ? `<li>${UNKNOWN_VOICE} ${r.unknown}줄</li>` : ""}<li>직접 정한 ${r.pins}줄은 그대로예요</li></ul><button class="btn btn-primary vd-go">이대로 바꾸기</button>`;
+      box.innerHTML = `<p><b>${r.lines}줄 중 ${r.changed}줄</b>의 화자가 바뀌어요.</p><ul><li>확인 필요 ${r.unsure}줄 (두 사람과 비슷하거나 아주 짧은 말이에요)</li>${r.unknown ? `<li>${UNKNOWN_VOICE} ${r.unknown}줄</li>` : ""}<li>직접 정한 ${r.pins}줄은 그대로예요</li></ul><button class="btn btn-primary vd-go">이대로 바꾸기</button>`;
       box.querySelector(".vd-go").addEventListener("click", () => run(true));
     } catch (e) { if (vNow === st) { vLock(false); vMsg(e.message); } else if (really) setStatus("바꾸지 못했어요: " + e.message); }
   };
@@ -144,7 +144,7 @@ function drawUnsure(st, data, play = false) {
   st.names.forEach(n => { if (!who.has(n)) who.set(n, 0); });
   const order = [...new Set([cur, l.unsure, ...who.keys()])].filter(n => who.has(n));
   const near = k => (data.lines[k] ? `<p class="sub">${escapeHtml(spkName(data, data.lines[k].speaker))}: ${escapeHtml(data.lines[k].text.slice(0, 80))}</p>` : "");
-  body.innerHTML = `<p class="sub">${todo.length}줄 남았어요. 두 사람의 목소리와 비슷해서 틀렸을 수 있는 줄이에요.</p>
+  body.innerHTML = `<p class="sub">${todo.length}줄 남았어요. 두 사람과 비슷하거나 아주 짧아서 틀렸을 수 있는 줄이에요.</p>
     ${near(i - 1)}<div class="vd-clip">${hasSound() ? `<button class="btn btn-primary play-btn" data-id="${st.id}" data-a="${l.start}" data-b="${l.end}" aria-label="이 줄 듣기">${PLAY} <span>듣기</span></button>` : ""}<p>${escapeHtml(l.text)}</p><span class="sub">${fmtClock(l.start)} · 지금 ${escapeHtml(cur)}</span></div>${near(i + 1)}
     <div class="vd-names">${order.map(n => `<button class="btn vd-who" data-n="${who.get(n)}" data-name="${attr(n)}">${escapeHtml(n)}${n === cur ? " 맞아요" : ""}</button>`).join("")}</div>
     <div class="set-btns"><button class="btn vd-pass">건너뛰기</button><button class="btn btn-text vd-see">대화에서 보기</button></div>`;

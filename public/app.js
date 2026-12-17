@@ -1609,7 +1609,7 @@ function renderLines(data, locked) {
   const time = (l, i) => (hasSound() ? `<button class="line-time" data-i="${i}" title="여기부터 듣기">${fmtClock(l.start)}</button>` : `<span class="line-time">${fmtClock(l.start)}</span>`);
   return chipsHtml(data) + voiceNote(data) + carryNotes(data) + `<div class="termcheck"></div><div class="sus-list"></div>` +
     data.lines.map((l, i) => `<div class="transcript-line" data-i="${i}">${time(l, i)}
-        <div><button class="who line-who" data-i="${i}" style="--c:${speakerColorByNum(l.speaker)}" title="화자 바꾸기, 줄 나누기·합치기" aria-haspopup="menu">${escapeHtml(spkName(data, l.speaker))} <i>▾</i></button>${l.edited ? `<span class="line-tag">직접 정함</span>` : l.unsure ? `<span class="line-tag unsure" title="${attr(l.unsure)}의 목소리와도 비슷해요. 이름을 눌러 고르면 표시가 없어져요">확인 필요</span>` : ""}
+        <div><button class="who line-who" data-i="${i}" style="--c:${speakerColorByNum(l.speaker)}" title="화자 바꾸기, 줄 나누기·합치기" aria-haspopup="menu">${escapeHtml(spkName(data, l.speaker))} <i>▾</i></button>${l.edited ? `<span class="line-tag">직접 정함</span>` : l.unsure ? `<span class="line-tag unsure" title="${attr(l.unsure)}일 수도 있어요. 이름을 눌러 고르면 표시가 없어져요">확인 필요</span>` : ""}
           ${l.orig != null ? `<button class="line-fixed" data-i="${i}" title="처음 글을 보거나 되돌려요">직접 고침</button>` : ""}
           <div class="text" data-i="${i}">${markFixed(escapeHtml(l.text), fixes.get(i) || [], i)}${l.tr ? `<span class="tr-under">${escapeHtml(l.tr)}</span>` : ""}</div></div></div>`).join("");
 }

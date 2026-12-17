@@ -31,6 +31,7 @@ MIXED = 0.45                      # 한 구간 안의 창이 구간 평균과 �
 CLIP_MIN = 2.5                    # 들려줄 구간의 길이(초). 길어야 10초 (speakers.SAMPLE_MAX)
 CLIPS = 48                        # 한 번에 준비할 구간 수
 PIECE_PAUSE = 0.5                 # 이만큼 쉰 곳에서 말을 끊어 따로 본다 (같은 사람의 말 사이에 낀 다른 사람의 말이 묻히지 않게)
+SHORT = 1.0                       # 이보다 짧은 말은 목소리로 가리기 어렵다 (재지 못함). 앞뒤 사람을 따르고 "확인 필요"로 둔다
 SURE_SEC = 1.5                    # 이보다 짧은 줄은 덜 닮아도 "모르는 목소리"로 보내지 않고 "확인 필요"로 둔다
 
 
@@ -182,19 +183,6 @@ def _nearest(times: np.ndarray, wins: np.ndarray) -> np.ndarray:
     return order[np.where(times - m[i - 1] <= m[i] - times, i - 1, i)]
 
 
-def _smooth(labs: list, words: list[dict]) -> list:
-    """양옆이 같은 사람인데 가운데 한두 낱말(0.6초 미만)만 다르면 양옆에 맞춘다 (worker/diarize.py와 같은 규칙)"""
-    out, i = labs[:], 0
-    while i < len(out):
-        j = i
-        while j + 1 < len(out) and out[j + 1] == out[i]:
-            j += 1
-        if 0 < i and j + 1 < len(out) and out[i - 1] == out[j + 1] and j - i < 2 and words[j]["end"] - words[i]["start"] < 0.6:
-            out[i:j + 1] = [out[i - 1]] * (j - i + 1)
-        i = j + 1
-    return out
-
-
 def apply(entry: dict, old: dict, new: dict, people: dict[str, np.ndarray], wins: np.ndarray, embs: np.ndarray) -> tuple[dict, dict]:
     """new의 줄을 등록한 목소리로 다시 만든다. (meta에 쓸 값, 센 것)을 돌려준다.
     old is new이면 지금 글 그대로 화자만 다시 정하는 것이고(직접 정한 줄과 직접 고친 글은 줄째로 지킨다),
@@ -237,8 +225,7 @@ def apply(entry: dict, old: dict, new: dict, people: dict[str, np.ndarray], wins
             return speakers.UNKNOWN, None
         return who[k], who[second] if m[k] - m[second] < GAP or m.max() < UNKNOWN else None
 
-    raw = [("keep", keep[k]) if k in keep else int(path[near[k]]) for k in range(len(words))]
-    labs = [a if k in keep else b for k, (a, b) in enumerate(zip(raw, _smooth(raw, words)))]
+    labs = [("keep", keep[k]) if k in keep else int(path[near[k]]) for k in range(len(words))]
     runs: list[list] = []
     for k, (w, lab) in enumerate(zip(words, labs)):
         if runs and runs[-1][0] == lab and (isinstance(lab, tuple) or words[runs[-1][1][-1]].get("lang") == w.get("lang")):
@@ -257,6 +244,7 @@ def apply(entry: dict, old: dict, new: dict, people: dict[str, np.ndarray], wins
         cut.append((lab, ks[a:]))
 
     out: list[tuple] = []  # (줄, 사람)
+    weak: dict[int, str] = {}  # 짧은 말 → 둘째로 닮은 사람
     joint = None           # 바로 앞 조각의 (사람, 둘째, 언어). 같으면 한 줄로 잇는다
     for lab, ks in cut:
         a, b = words[ks[0]]["start"], words[ks[-1]]["end"]
@@ -275,7 +263,10 @@ def apply(entry: dict, old: dict, new: dict, people: dict[str, np.ndarray], wins
             continue
         name, maybe = judge(near[ks], b - a, lab)
         ln = {**base, **({"unsure": maybe} if maybe else {})}
-        tag = None if lab is None else (name, maybe, ln.get("lang"))
+        short = b - a < SHORT
+        if short:
+            weak[id(ln)] = who[int(sims[np.unique(near[ks])].mean(0).argsort()[-2])]
+        tag = None if lab is None or short else (name, maybe, ln.get("lang"))
         if tag and tag == joint:
             out[-1][0].update(end=ln["end"], text=out[-1][0]["text"] + raw.rstrip())
         else:
@@ -287,6 +278,13 @@ def apply(entry: dict, old: dict, new: dict, people: dict[str, np.ndarray], wins
         name, maybe = (by_hand(ln), None) if ln.get("edited") else judge(idx, 0.0)
         out.append(({**{k: v for k, v in ln.items() if k != "unsure"}, **({"unsure": maybe} if maybe else {})}, name))
     out.sort(key=lambda x: x[0]["start"])
+    firm = [x for x in out if id(x[0]) not in weak]
+    for i, (ln, own) in enumerate(out):
+        if id(ln) in weak:  # 시각이 가장 가까운 긴 말의 사람을 따른다. 목소리로는 달랐으면 그 사람을 둘째로 적는다
+            name = min(firm, key=lambda x: max(x[0]["start"] - ln["end"], ln["start"] - x[0]["end"]), default=(ln, own))[1]
+            other = own if own not in (name, speakers.UNKNOWN) else weak[id(ln)]
+            ln["unsure"] = other if isinstance(other, str) and other != name else next(n for n in who if n != name)
+            out[i] = (ln, name)
 
     num: dict = {}
     for ln, name in out:
