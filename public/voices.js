@@ -22,6 +22,26 @@ const vMsg = t => { const e = vDlg.querySelector(".vd-msg"); if (e) e.textConten
 const vOn = (q, f) => vDlg.querySelectorAll(q).forEach(b => b.addEventListener("click", () => f(b)));
 const vPost = (id, path, body) => safeFetchJson(`/api/recordings/${id}/voices/${path}`, jsonReq("POST", body), 0);
 const vLock = on => vDlg.querySelectorAll(".vd-body button, .vd-body input").forEach(b => { b.disabled = on; });
+
+// 등록한 사람들 (이 노트북에서만 받는다). 회의 화면의 안내와 "텍스트 다시 만들기"가 본다
+let voiceBook = null;
+function takeBook(d) {
+  voiceBook = { people: d.people, need: d.need, min_people: d.min_people };
+  const host = transcriptEl.querySelector(".vnote-host");
+  if (host && viewedData && viewedData.lines) { host.innerHTML = voiceNoteHtml(viewedData); bindVoiceNote(viewedData); }
+  return d;
+}
+const getBook = async () => takeBook(await safeFetchJson("/api/voices", undefined, 0));
+const readyVoices = () => voiceBook.people.filter(p => p.ready).length;
+const fewVoices = () => !!voiceBook && readyVoices() < voiceBook.min_people;
+// 이 회의에 온 것 같은데(화자 이름, 내용 칸에 적은 이름) 아직 충분히 등록하지 않은 사람
+function missingVoices(id, d, names = []) {
+  const m = viewedData && viewedData.id === id ? viewedData : allItems.find(i => i.id === id) || {};
+  const ready = d.people.filter(p => p.ready).map(p => p.name), some = d.people.filter(p => !p.ready).map(p => p.name);
+  const came = [...Object.values(m.speaker_names || {}), ...names.filter(n => (m.note || "").includes(n)), ...some];
+  const left = [...new Set(came)].filter(n => n !== UNKNOWN_VOICE && !ready.includes(n));
+  return left.length ? `<p class="vd-left">아직 다 등록하지 않은 사람: <b>${left.map(escapeHtml).join(", ")}</b>. 이 회의에 왔다면 마저 등록해야 다른 사람의 말로 붙지 않아요.</p>` : "";
+}
 const vSec = s => `${Math.floor(s)}초`;
 
 // ---------- 등록: 듣고 이름 누르기 ----------
@@ -36,8 +56,18 @@ async function openEnroll(id, title) {
   } catch (e) { if (vNow === st) vDlg.querySelector(".vd-body").innerHTML = `<p class="error-text">열지 못했어요: ${escapeHtml(e.message)}</p>`; }
 }
 function drawEnroll(st, d, play = false) {
+  takeBook(d);
   const c = d.clips[0], ready = d.people.filter(p => p.ready).length;
   const names = [...new Set([...d.people.map(p => p.name), ...st.names])];
+  const few = st.few;
+  st.few = ready < d.min_people;
+  if (few && !st.few) {  // 방금 쓸 수 있게 됐다: 바로 이 회의에 적용할지 묻는다
+    vDlg.querySelector(".vd-body").innerHTML = `<p><b>${ready}명의 목소리가 모였어요.</b> 이제 이 회의의 화자를 다시 맞출 수 있어요. 앞으로 텍스트를 만들 때도 이 목소리를 써요.</p>${missingVoices(st.id, d, st.names)}
+      <div class="set-btns"><button class="btn btn-primary vd-match">이 회의에 적용하기</button>${c ? `<button class="btn vd-more">더 등록하기</button>` : ""}</div>`;
+    vOn(".vd-match", () => openMatch(st.id, st.title, true));
+    vOn(".vd-more", () => { vMsg(""); drawEnroll(st, d); });
+    return;
+  }
   vDlg.querySelector(".vd-body").innerHTML = `<p class="sub">${escapeHtml(st.title)} · 한 사람의 목소리만 또렷하게 들릴 때만 이름을 눌러 주세요. 사람마다 ${d.need}초 넘게 모으면 돼요. 맞추려는 회의와 같은 회의실에서 녹음한 회의로 등록하면 더 잘 맞아요.</p>
     ${d.people.length ? `<div class="vd-people">${d.people.map(p => `<div><b>${escapeHtml(p.name)}</b><span class="vd-bar"><i style="width:${Math.min(100, p.sec / d.need * 100)}%"></i></span><span class="sub">${p.ready ? `${vSec(p.sec)} · 충분해요` : `${vSec(p.sec)} / ${d.need}초`}</span></div>`).join("")}</div>` : ""}
     ${c ? `<div class="vd-clip"><button class="btn btn-primary play-btn" data-id="${st.id}" data-a="${c.start}" data-b="${c.end}" aria-label="이 구간 듣기">${PLAY} <span>듣기 (${Math.round(c.end - c.start)}초)</span></button><p>${escapeHtml(c.text)}</p><span class="sub">${fmtClock(c.start)} · 남은 구간 ${d.clips.length}개</span></div>
@@ -45,7 +75,7 @@ function drawEnroll(st, d, play = false) {
     <form class="who-form"><input maxlength="30" placeholder="목록에 없는 이름" aria-label="목록에 없는 이름" autocomplete="off" enterkeyhint="done"><button class="btn">이 이름으로</button></form>
     <div class="set-btns"><button class="btn vd-skip">섞였어요</button><button class="btn vd-skip">모르겠어요</button>${st.last ? `<button class="btn btn-text vd-undo">방금 누른 것 취소</button>` : ""}</div>`
     : `<p>이 회의에서 더 들려줄 또렷한 구간이 없어요. 모자란 사람이 있으면 다른 회의에서 이어서 등록해 주세요.</p>${st.last ? `<div class="set-btns"><button class="btn btn-text vd-undo">방금 누른 것 취소</button></div>` : ""}`}
-    ${ready >= d.min_people ? `<div class="vd-next"><span class="sub">${ready}명을 등록했어요. 앞으로 텍스트를 만들 때 이 목소리로 화자를 정해요.</span><button class="btn vd-match">이 회의도 등록한 목소리로 맞추기</button></div>`
+    ${ready >= d.min_people ? `<div class="vd-next">${missingVoices(st.id, d, st.names) || `<span class="sub">${ready}명을 등록했어요.</span>`}<button class="btn vd-match">이 회의에 적용하기</button></div>`
       : `<p class="sub">${d.min_people}명 넘게 충분히 모여야 쓸 수 있어요.</p>`}`;
   const send = async (clip, body, keep) => {
     vLock(true);
@@ -69,7 +99,7 @@ function drawEnroll(st, d, play = false) {
   vOn(".vd-who", b => send(c, { name: b.textContent }, true));
   vOn(".vd-skip", () => send(c, {}, true));
   vOn(".vd-undo", () => send(st.last, { undo: true }, false));
-  vOn(".vd-match", () => openMatch(st.id, st.title));
+  vOn(".vd-match", () => openMatch(st.id, st.title, true));
   const form = vDlg.querySelector(".vd-body form");
   if (form) form.addEventListener("submit", e => { e.preventDefault(); const name = form.querySelector("input").value.trim().replace(/\s+/g, " "); if (name) send(c, { name }, true); });
   drawPlaying();
@@ -77,12 +107,12 @@ function drawEnroll(st, d, play = false) {
 }
 
 // ---------- 등록한 목소리로 다시 맞추기: 먼저 몇 줄이 바뀌는지 보여 준다 ----------
-async function openMatch(id, title) {
+async function openMatch(id, title, now = false) {  // now: 온 사람 고르기를 기다리지 않고 바로 센다
   const st = { id }, body = vOpen("등록한 목소리로 다시 맞추기", st);
   let d;
-  try { d = await safeFetchJson("/api/voices", undefined, 0); } catch (e) { body.innerHTML = `<p class="error-text">${escapeHtml(e.message)}</p>`; return; }
+  try { d = await getBook(); } catch (e) { body.innerHTML = `<p class="error-text">${escapeHtml(e.message)}</p>`; return; }
   if (vNow !== st) return;
-  const ready = d.people.filter(p => p.ready), few = d.people.filter(p => !p.ready);
+  const ready = d.people.filter(p => p.ready);
   const toEnroll = `<button class="btn vd-enroll">이 회의에서 목소리 등록하기</button>`;
   if (ready.length < d.min_people) {
     body.innerHTML = `<p>${d.need}초 넘게 등록한 사람이 ${d.min_people}명은 있어야 해요. 지금 ${ready.length}명이에요.</p><div class="set-btns">${toEnroll}</div>`;
@@ -90,7 +120,7 @@ async function openMatch(id, title) {
     const only = viewedData && viewedData.id === id && viewedData.voice_people;
     body.innerHTML = `<p class="sub">${escapeHtml(title)} · 줄마다 등록한 목소리와 견주어 화자를 다시 정해요. 직접 정한 줄과 직접 고친 글은 그대로 둬요.</p>
       <fieldset class="vd-ppl"><legend>이 회의에 온 사람 (아는 만큼 줄이면 더 잘 맞아요)</legend>${ready.map(p => `<label><input type="checkbox" value="${attr(p.name)}"${!only || only.includes(p.name) ? " checked" : ""}> ${escapeHtml(p.name)}</label>`).join("")}</fieldset>
-      ${few.length ? `<p class="sub">아직 모자라서 견주지 않는 사람: ${few.map(p => `${escapeHtml(p.name)} ${vSec(p.sec)}`).join(", ")}</p>` : ""}
+      ${missingVoices(id, d)}
       <div class="vd-result"></div><div class="set-btns"><button class="btn btn-primary vd-dry">얼마나 바뀌는지 보기</button>${toEnroll}</div>`;
   }
   vOn(".vd-enroll", () => openEnroll(id, title));
@@ -123,6 +153,7 @@ async function openMatch(id, title) {
     } catch (e) { if (vNow === st) { vLock(false); vMsg(e.message); } else if (really) setStatus("바꾸지 못했어요: " + e.message); }
   };
   dry.addEventListener("click", () => run(false));
+  if (now) run(false);
 }
 
 // ---------- 확인 필요한 줄만 모아 보기 ----------
@@ -167,16 +198,28 @@ function drawUnsure(st, data, play = false) {
   if (play && hasSound()) playClip(st.id, l.start, l.end);
 }
 
-// 대화 위의 안내 (renderLines가 부른다)
-function voiceNote(data) {
+// 대화 위의 안내 (renderLines가 부른다). 등록 안내는 소리를 들을 수 있는 이 노트북에서만, 닫은 회의에는 다시 보이지 않는다
+const VHINT = "vn.voicehint";
+const closedHints = () => { try { return JSON.parse(localStorage.getItem(VHINT)) || []; } catch { return []; } };
+const voiceNote = data => `<div class="vnote-host">${voiceNoteHtml(data)}</div>`;
+function voiceNoteHtml(data) {
   const n = data.lines.filter(l => l.unsure).length, m = data.voice_match;
   if (m && m.error) return `<div class="vnote">등록한 목소리와 견주지 못해 예전 방식으로 화자를 나눴어요.${hasSound() ? ` <button class="btn vn-match">다시 맞추기</button>` : ""}</div>`;
-  if (!n) return "";
+  if (!n) {
+    if ((m && m.people) || !voiceBook || !hasSound() || data.mode === "translate" || closedHints().includes(data.id)) return "";
+    return `<div class="vnote">${fewVoices() ? `사람마다 목소리를 한 번 등록하면 화자를 더 잘 나눠요. <button class="btn btn-primary vn-enroll">목소리 등록하기</button>`
+      : `등록한 ${readyVoices()}명의 목소리로 이 회의의 화자를 다시 나눌 수 있어요. <button class="btn btn-primary vn-match">등록한 목소리로 다시 맞추기</button>`}<button class="btn btn-text vn-close" aria-label="이 안내 닫기">닫기</button></div>`;
+  }
   return `<div class="vnote">등록한 목소리로 맞췄어요. ${n}줄은 확인이 필요해요. <button class="btn vn-unsure">모아 보기</button></div>`;
 }
 const voiceTitle = d => d.title || dayStamp(d.created_at);
 function bindVoiceNote(data) {
-  const a = transcriptEl.querySelector(".vn-match"), b = transcriptEl.querySelector(".vn-unsure");
+  const a = transcriptEl.querySelector(".vn-match"), b = transcriptEl.querySelector(".vn-unsure"), c = transcriptEl.querySelector(".vn-enroll"), x = transcriptEl.querySelector(".vn-close");
+  if (c) c.addEventListener("click", () => openEnroll(data.id, voiceTitle(data)));
+  if (x) x.addEventListener("click", () => {
+    try { localStorage.setItem(VHINT, JSON.stringify([...closedHints(), data.id].slice(-200))); } catch { /* 이번만 */ }
+    x.closest(".vnote").remove();
+  });
   if (a) a.addEventListener("click", () => openMatch(data.id, voiceTitle(data)));
   if (b) b.addEventListener("click", () => openUnsure(data));
 }
@@ -186,7 +229,7 @@ async function drawVoices() {
   const box = $s(".vo-box");
   if (!box) return;
   let d;
-  try { d = await safeFetchJson("/api/voices", undefined, 0); } catch (e) { box.innerHTML = `<p class="error-text">${escapeHtml(e.message)}</p>`; return; }
+  try { d = await getBook(); } catch (e) { box.innerHTML = `<p class="error-text">${escapeHtml(e.message)}</p>`; return; }
   if (!box.isConnected) return;
   const recs = allItems.filter(i => i.status === "done" && !i.deleted_at && !i.audio_deleted && i.mode !== "translate");
   const recName = id => { const i = allItems.find(x => x.id === id); return i ? voiceTitle(i) : ""; };
@@ -208,4 +251,5 @@ async function drawVoices() {
   on(".vo-clear", b => { if (confirm("등록한 목소리를 모두 지울까요? 되살릴 수 없어요. 회의의 이름과 글은 그대로예요.")) setDo(b, () => safeFetchJson("/api/voices", { method: "DELETE" }, 0), "모두 지웠어요.", drawVoices); });
   drawPlaying();
 }
+if (canListen) getBook().catch(() => { /* 안내만 보이지 않는다 */ });
 vDlg.addEventListener("close", drawVoices);  // 설정에서 열었으면 모은 것을 다시 보인다

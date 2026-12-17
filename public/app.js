@@ -2236,7 +2236,15 @@ function toggleReprocPanel(data, preset) {
   sel.addEventListener("change", note);
   note();
   panel.querySelector(".reproc-cancel").addEventListener("click", () => panel.remove());
-  panel.querySelector(".reproc-go").addEventListener("click", e => { e.target.disabled = true; reprocessRecording(data.id, sel.value); });
+  const go = panel.querySelector(".reproc-go"), start = () => { panel.querySelectorAll(".reproc-row button").forEach(b => { b.disabled = true; }); reprocessRecording(data.id, sel.value); };
+  go.addEventListener("click", () => {
+    if (!hasSound() || !fewVoices() || panel.querySelector(".reproc-voice")) { start(); return; }
+    // 등록한 목소리가 없으면 화자는 지금과 비슷하게 나온다: 시작하기 전에 한 번 묻는다
+    go.textContent = "그대로 다시 만들기";
+    panel.querySelector(".reproc-row").insertAdjacentHTML("beforebegin", `<div class="reproc-warn reproc-voice">화자는 지금과 비슷하게 나뉘어요. 먼저 목소리를 등록할까요? <button class="btn btn-primary">목소리 등록하기</button></div>`);
+    panel.querySelector(".reproc-voice button").addEventListener("click", () => { panel.remove(); openEnroll(data.id, voiceTitle(data)); });
+    panel.scrollIntoView({ block: "nearest" });
+  });
   panel.scrollIntoView({ block: "nearest" });
 }
 
@@ -2285,8 +2293,7 @@ async function reprocessRecording(id, langs) {
     pollRecording(id);
   } catch (e) {
     setStatus("텍스트 다시 만들기 실패: " + e.message);
-    const go = taskHost.querySelector(".reproc-go");
-    if (go) go.disabled = false;
+    taskHost.querySelectorAll(".reproc-row button").forEach(b => { b.disabled = false; });
   }
 }
 
