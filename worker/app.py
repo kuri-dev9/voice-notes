@@ -4,6 +4,7 @@ Docker 컨테이너는 Mac GPU(Metal)에 접근할 수 없어서, 모델 추론�
 상태를 저장하지 않는다: 오디오를 받아 결과만 돌려준다. 저장/재시도/요약/스트리밍 세션은 웹 서버(컨테이너) 몫.
 """
 import asyncio
+import base64
 import http.client
 import io
 import itertools
@@ -977,6 +978,42 @@ def embed_windows(audio: UploadFile = File(...), win: float = Form(1.5), hop: fl
     embs = dz._embed(samples, wins) if dz.MODEL == "campp" else gpu.submit(dz._embed, samples, wins, priority="live").result()
     return {"windows": [[round(float(a), 3), round(float(b), 3)] for a, b in wins],
             "embeddings": [[round(float(x), 5) for x in e] for e in embs]}
+
+
+class SpanRequest(BaseModel):
+    path: str                  # data/ 안 녹음
+    spans: list[list[float]]   # [[시작, 끝], ...] 낱말이나 구간
+    join: bool = False         # 0.3초 안으로 이어진 것을 한 구간으로 묶는다 (낱말을 줄 때)
+    win: float = 2.0
+    hop: float = 1.0
+    job: str = ""              # 멈출 때 쓸 이름
+
+
+@app.post("/embed_spans")
+def embed_spans(req: SpanRequest):
+    """녹음의 고른 구간을 창으로 잘라 뽑은 목소리 특징. 등록한 목소리를 만들고 견줄 때 쓴다 (server/voices.py).
+    embeddings는 float32를 이어 붙인 base64다 (긴 회의는 창이 수천 개라 글자로 보내면 크다)"""
+    if not ready:
+        raise HTTPException(503, "모델 로딩 중")
+    f = _data_path(req.path)
+    if not f.exists():
+        raise HTTPException(404, "녹음 파일이 없어요")
+    samples = load_audio(f.read_bytes(), f.suffix)
+    total = len(samples) / dz.SR
+    spans = [(max(0.0, a), min(total, b)) for a, b in req.spans if min(total, b) > max(0.0, a)]
+    regions = dz._speech_regions([{"start": a, "end": b} for a, b in spans]) if req.join else spans
+    wins = [w for w in dz._windows(regions, total, req.win, req.hop) if w[1] - w[0] >= 0.5]
+    if not wins:
+        return {"windows": [], "dim": 0, "embeddings": ""}
+    try:
+        if dz.MODEL == "campp":
+            embs = cancel.run(req.job, dz._embed, samples, wins)
+        else:
+            embs = gpu.submit(cancel.run, req.job, dz._embed, samples, wins, priority="batch").result()
+    except cancel.Cancelled:
+        raise HTTPException(409, {"code": "stopped", "message": "멈췄어요"})
+    return {"windows": [[round(float(a), 3), round(float(b), 3)] for a, b in wins], "dim": int(embs.shape[1]),
+            "embeddings": base64.b64encode(embs.astype("<f4").tobytes()).decode()}
 
 
 # ---------- Apple 실시간 받아쓰기 (실시간 번역 녹음) ----------

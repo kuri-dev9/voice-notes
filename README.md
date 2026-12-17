@@ -79,6 +79,14 @@ PC와 폰 브라우저 양쪽에서 쓸 수 있도록 반응형으로 만들어�
   - 직접 정한 줄의 화자와 이름이 늘 우선입니다. 화자 수를 바꾸거나 다시 처리해도 시각을 맞춰 새 줄에 다시 입히고(낱말 자리에서
     줄을 나눔), 못 붙인 곳은 몇 곳인지 알려 줍니다. 화자 수를 바꿀 때는 이어지지 않는 것이 있으면 먼저 묻습니다.
   - 요약 글의 "화자 N"은 요약을 만들 때의 번호라, 그 뒤 번호가 바뀌어도 시각으로 찾아 지금 이름으로 보여 줍니다.
+- **목소리 등록**(이 노트북에서만): [설정] → [기본]의 "등록한 목소리"나 회의의 ⋯ 메뉴 "이 회의에서 목소리 등록하기"에서, 앱이 고른 길고 또렷한 구간을 듣고
+  누구인지 이름을 누릅니다("섞였어요"·"모르겠어요"로 넘길 수 있음). 화자 이름표에서는 배우지 않습니다(한 묶음에 여러 사람이 섞여 있을 수 있음).
+  - 20초 넘게 모인 사람이 2명 이상이면, 그 뒤 텍스트를 만들 때 말마다 등록한 목소리와 견주어 화자를 정합니다. 없으면 지금까지처럼 목소리를 묶어 나눕니다.
+  - 두 사람과 비슷한 줄에는 "확인 필요"가 붙고, 대화 위의 [모아 보기]에서 그 줄만 듣고 고칩니다. 누구와도 닮지 않으면 "모르는 목소리"로 묶습니다.
+  - 이미 만든 회의는 ⋯ 메뉴의 "등록한 목소리로 다시 맞추기"를 누를 때만 바뀝니다. 온 사람을 고를 수 있고, 몇 줄이 바뀌는지 먼저 보여 줍니다. 직접 정한 줄과 직접 고친 글은 그대로이고 되돌릴 수 있습니다.
+  - 저장은 `data/voices.json`(권한 600)에만 합니다. 목소리 특징은 화면·요약·Claude·Codex로 보내지 않습니다. 설정에서 구간마다 빼거나 다른 사람으로 바꾸고, 사람별로나 모두 지웁니다. 회의를 지워도 등록한 목소리는 남습니다.
+  - 합성 대화 5개로 잰 낱말 화자 정확도(지금 방식 → 등록): 가까이 92.1 → 99.6%, 멀리 83.7 → 98.2%, 빠르게 주고받는 대화 멀리 53.5 → 76.6% (`bench/scripts/spk_enroll_eval.py`).
+    실제 회의에서는 아직 재지 않았고, "모르는 목소리"의 기준(`server/voices.py`의 `UNKNOWN`)은 어림값입니다.
 - **소리 듣기**: 대표 발언과 줄마다 ▶로 그 구간만 받아 듣습니다(전체 파일을 읽지 않음). 이 앱에는 로그인이 없어서 **이 노트북에서
   `localhost`로 열었을 때만** 들리고, 터널이나 다른 기기에서는 서버가 거절합니다. 녹음 중에도 막습니다(마이크로 다시 들어감).
 - **내보내기**: 붙인 이름은 전사 글(`[김팀장] …`)에 들어가서 "요약 다시 만들기" 때 요약에도 쓰입니다.
@@ -392,6 +400,7 @@ voice-notes/
 ├── server/                    # [Docker] 웹 서버
 │   ├── app.py                 # FastAPI 백엔드 (업로드/저장/재시도/요약/화자 수 변경 API, 추론은 워커 호출)
 │   ├── speakers.py            # 화자 정리 (대표 발언, 줄 나누기·합치기, 직접 정한 화자 이어 붙이기)
+│   ├── voices.py              # 등록한 목소리 저장, 그 목소리로 줄의 화자 정하기
 │   ├── summary.py             # 상세·간략 요약 만들기 (Ollama)
 │   ├── sumdoc.py              # 요약 저장 형식, 복사·내보내기·게시용 글로 바꾸기
 │   ├── publish.py             # 요약 게시 (PUBLISH_URL로 JSON 보내기)
@@ -402,7 +411,7 @@ voice-notes/
 │   ├── translate.py           # 실시간 번역 백엔드 (ollama, 바꿔 끼울 수 있게)
 │   └── requirements.txt
 ├── worker/                    # [macOS 직접 실행] 추론 워커
-│   ├── app.py                 # /transcribe, /regroup, /cluster, /embed, /partial, /vad, /langcheck, /speech, /llm, /progress/{job}, /health
+│   ├── app.py                 # /transcribe, /regroup, /cluster, /embed, /embed_spans, /partial, /vad, /langcheck, /speech, /llm, /progress/{job}, /health
 │   ├── diarize.py             # 화자 분리 (CAM++/ECAPA 임베딩 + 군집화, 단어 단위 화자 매칭)
 │   ├── hallucination.py       # 무음에서 지어낸 조각 거르기 (Silero VAD)
 │   └── requirements.txt
@@ -411,7 +420,8 @@ voice-notes/
 │   ├── index.html             # 프론트엔드 (새 녹음 / 회의 / 실시간 번역 / 용어집)
 │   ├── speakers.js            # 화자 이름·줄 고르기·나누기, 소리 듣기와 재생 막대 (app.js보다 먼저 읽음)
 │   ├── app.js
-│   └── summary.js             # 간략·상세 탭, 요약 고치기·복사 (app.js 다음에 읽음)
+│   ├── summary.js             # 간략·상세 탭, 요약 고치기·복사 (app.js 다음에 읽음)
+│   └── voices.js              # 목소리 등록, 다시 맞추기, 확인 필요한 줄 모아 보기
 ├── data/                       # 런타임 생성, git 추적 안 함
 │   ├── recordings/ transcripts/ summaries/ meta.json, glossary.json
 │   ├── translations/           # 실시간 번역 녹음의 결과 (줄마다 원문·언어·번역, 번역 지연 통계)
@@ -462,6 +472,8 @@ voice-notes/
 | `POST /api/recordings/{id}/summary/{brief\|detail}/{undo\|first\|kept\|asis}` | 바로 전으로 / 처음 만든 요약으로 / 보관한 요약과 맞바꾸기 / 간략 그대로 두기 |
 | `POST /api/recordings/{id}/restore` | 다시 처리하기 전 결과로 되돌리기 |
 | `POST /api/recordings/{id}/speakers` | 녹음 후 화자 수 바꾸기 (`num_speakers`, 0이면 자동). 다시 받아쓰지 않음. `dry=true`면 바꾸지 않고 이어지지 않는 것만 셈 |
+| `POST /api/recordings/{id}/voices/{open\|clip\|match}` | 들려줄 구간 준비 / 구간을 한 사람으로 저장·넘기기 / 등록한 목소리로 다시 맞추기 (`dry`면 세기만) |
+| `GET·DELETE /api/voices`, `POST …/rename`, `POST …/clips/{id}` | 등록한 목소리 보기·지우기(`name`) / 이름 바꾸기 / 구간 옮기기·빼기 (localhost에서만) |
 | `GET /api/recordings/{id}/translation` | 실시간 번역 녹음의 번역 결과 (번역 녹음이 아니면 404) |
 | `GET /api/glossary`, `POST /api/glossary/terms`, `DELETE /api/glossary/terms/{term}` | 용어집 보기·추가·삭제 |
 | `POST /api/recordings/{id}/glossary` | 이 녹음으로 용어집 AI 갱신 다시 돌리기 (API 키 필요) |

@@ -51,7 +51,7 @@ function playBtn(start, end, label = "") {
 
 function drawPlaying() {
   document.querySelectorAll(".play-btn").forEach(b => {
-    const on = !!playing && playing === `${viewedId}:${b.dataset.a}:${b.dataset.b}`;
+    const on = !!playing && playing === `${b.dataset.id || viewedId}:${b.dataset.a}:${b.dataset.b}`;
     b.classList.toggle("on", on);
     b.firstChild.textContent = (on ? STOP : PLAY) + (b.childElementCount ? " " : "");
   });
@@ -97,7 +97,7 @@ document.addEventListener("click", e => {
   if (!b) return;
   e.stopPropagation();
   e.preventDefault();
-  playClip(viewedId, Number(b.dataset.a), Number(b.dataset.b));
+  playClip(b.dataset.id || viewedId, Number(b.dataset.a), Number(b.dataset.b));  // data-id: 목소리 등록처럼 보고 있지 않은 회의의 소리
 }, true);
 
 // ---------- 아래 재생 막대 ----------
@@ -431,11 +431,11 @@ function lineMenu(btn, data, i) {
   const cur = data.lines[i].speaker;
   const change = async speaker => {
     const name = speaker ? "" : askNewName();
-    if (name !== null && speaker !== cur) await setSpeakers(data, [i], speaker, name);
+    if (name !== null && (speaker !== cur || data.lines[i].unsure)) await setSpeakers(data, [i], speaker, name);
   };
   openMenu(btn, [
     { head: "이 줄을 말한 사람" },
-    ...spkNums(data).map(n => ({ label: (n === cur ? "✓ " : "") + spkName(data, n), run: () => change(n) })),
+    ...spkNums(data).map(n => ({ label: (n === cur ? "✓ " : "") + spkName(data, n) + (n === cur && data.lines[i].unsure ? " 맞아요" : ""), run: () => change(n) })),
     { label: "+ 새 화자", run: () => change(0) },
     "-",
     { label: "여기부터 여러 줄 바꾸기", run: () => startPick(data, i, true) },
@@ -472,6 +472,7 @@ function carryNotes(data) {
 }
 
 function bindSpeakerTools(data) {
+  bindVoiceNote(data);
   if (picking && (picking.id !== data.id || picking.rev !== data.lines_rev)) stopPick();
   const ub = transcriptEl.querySelector(".undo-btn");
   if (ub) ub.addEventListener("click", () => undoChange(data));

@@ -1607,9 +1607,9 @@ function renderLines(data, locked) {
   const fixes = new Map();
   (data.glossary_fix || []).forEach(f => fixes.set(f.line, [...(fixes.get(f.line) || []), f]));
   const time = (l, i) => (hasSound() ? `<button class="line-time" data-i="${i}" title="여기부터 듣기">${fmtClock(l.start)}</button>` : `<span class="line-time">${fmtClock(l.start)}</span>`);
-  return chipsHtml(data) + carryNotes(data) + `<div class="termcheck"></div><div class="sus-list"></div>` +
+  return chipsHtml(data) + voiceNote(data) + carryNotes(data) + `<div class="termcheck"></div><div class="sus-list"></div>` +
     data.lines.map((l, i) => `<div class="transcript-line" data-i="${i}">${time(l, i)}
-        <div><button class="who line-who" data-i="${i}" style="--c:${speakerColorByNum(l.speaker)}" title="화자 바꾸기, 줄 나누기·합치기" aria-haspopup="menu">${escapeHtml(spkName(data, l.speaker))} <i>▾</i></button>${l.edited ? `<span class="line-tag">직접 정함</span>` : ""}
+        <div><button class="who line-who" data-i="${i}" style="--c:${speakerColorByNum(l.speaker)}" title="화자 바꾸기, 줄 나누기·합치기" aria-haspopup="menu">${escapeHtml(spkName(data, l.speaker))} <i>▾</i></button>${l.edited ? `<span class="line-tag">직접 정함</span>` : l.unsure ? `<span class="line-tag unsure" title="${attr(l.unsure)}의 목소리와도 비슷해요. 이름을 눌러 고르면 표시가 없어져요">확인 필요</span>` : ""}
           ${l.orig != null ? `<button class="line-fixed" data-i="${i}" title="처음 글을 보거나 되돌려요">직접 고침</button>` : ""}
           <div class="text" data-i="${i}">${markFixed(escapeHtml(l.text), fixes.get(i) || [], i)}${l.tr ? `<span class="tr-under">${escapeHtml(l.tr)}</span>` : ""}</div></div></div>`).join("");
 }
@@ -2461,7 +2461,8 @@ function noteMenu(anchor) {
     lines ? [{ label: "용어집으로 고치기", run: () => openTermCheck(d) }, { label: `이상한 부분 보기${n}`, run: () => showSuspects(d) },
       { label: `이상한 부분 표시 ${susOn() ? "끄기" : "켜기"}`, run: () => toggleSuspects(d) },
       { label: "여러 줄 골라 화자 바꾸기", run: () => { setResultView("transcript"); startPick(d); } }] : [],
-    done && d.voices ? [{ label: "화자 수 다시 맞추기", run: () => { spkOpen = d.id; renderSpeakerPicker(d); } }] : [],
+    [...(lines && hasSound() && d.mode !== "translate" ? [{ label: "등록한 목소리로 다시 맞추기", run: () => openMatch(d.id, voiceTitle(d)) }, { label: "이 회의에서 목소리 등록하기", run: () => openEnroll(d.id, voiceTitle(d)) }] : []),
+      ...(done && d.voices ? [{ label: "화자 수 다시 맞추기", run: () => { spkOpen = d.id; renderSpeakerPicker(d); } }] : [])],
     [...((done || d.status === "error") && d.mode !== "translate" && !d.audio_deleted ? [{ label: "텍스트 다시 만들기", run: () => toggleReprocPanel(d) }] : []),
       ...(done && d.prev ? [{ label: "다시 만들기 전 텍스트로 되돌리기", run: () => restoreRecording(d.id) }] : []),
       ...(text && s ? [{ label: `요약 다시 만들기${engineNow ? ` (${orderText(engineNow.order || [engineNow])})` : ""}`, run: () => askSummary(d) }] : []),

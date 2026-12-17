@@ -198,6 +198,25 @@
   .who-form { display: flex; gap: 6px; margin-top: 10px; }
   .who-form input { flex: 1; min-width: 0; border: 1px solid var(--border); border-radius: var(--r); padding: 7px 10px; font-size: 1rem; }
   .who-remove { margin-top: 8px; padding-left: 0; }
+  .vd { width: min(560px, calc(100vw - 24px)); max-height: calc(100dvh - 32px); overflow-y: auto; padding: 18px 20px; border: 1px solid var(--border); border-radius: var(--rl); background: var(--card); color: inherit; box-shadow: var(--float); }
+  .vd::backdrop { background: #0006; }
+  .vd-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: var(--head); font-size: 1.0625rem; }
+  .vd p { margin: 8px 0; overflow-wrap: anywhere; }
+  .vd-people > div { display: flex; align-items: center; gap: 10px; margin: 6px 0; }
+  .vd-people b { flex: 0 1 8em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .vd-bar { flex: 1; min-width: 40px; height: 6px; border-radius: 3px; background: var(--seg); overflow: hidden; }
+  .vd-bar i { display: block; height: 100%; background: var(--accent); }
+  .vd-clip { margin: 12px 0; padding: 14px; border-radius: var(--r); background: var(--sidebar); }
+  .vd-clip .play-btn { margin: 0; padding: 9px 18px; font-size: 1rem; }
+  .vd-names { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+  .vd-next { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
+  .vd-next .sub { flex: 1 1 220px; }
+  .vd-ppl { display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 10px 0; padding: 10px 14px; border: 1px solid var(--border); border-radius: var(--r); }
+  .vd-msg:empty { display: none; }
+  .vnote { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 10px; padding: 8px 12px; border-radius: var(--r); background: var(--sidebar); font-size: max(12px, 0.875rem); }
+  .line-tag.unsure { color: var(--warn); }
+  .vo-p { padding: 10px 0; border-bottom: 1px solid var(--border); }
+  .vo-box select { max-width: 100%; min-width: 0; }
   .toast-undo { margin-left: 8px; padding: 3px 12px; }
   .who-tips { margin-top: 8px; font-size: max(12px, 0.8125rem); color: var(--muted); }
   .who-tips button { border: none; background: none; padding: 2px 4px; color: var(--accent-text); text-decoration: underline; text-underline-offset: 3px; }
@@ -844,12 +863,13 @@
 <button class="toast" hidden></button>
 
 <!-- v는 화면을 크게 바꿨을 때 올린다 (브라우저에 남은 옛 JS가 새 화면과 섞이지 않게) -->
-<script src="speakers.js?v=20261225b"></script>
-<script src="calendar.js?v=20261225b"></script>
-<script src="app.js?v=20261225b"></script>
-<script src="summary.js?v=20261225b"></script>
-<script src="sumedit.js?v=20261225b"></script>
-<script src="share.js?v=20261225b"></script>
-<script src="settings.js?v=20261225b"></script>
+<script src="speakers.js?v=20261226a"></script>
+<script src="calendar.js?v=20261226a"></script>
+<script src="app.js?v=20261226a"></script>
+<script src="summary.js?v=20261226a"></script>
+<script src="sumedit.js?v=20261226a"></script>
+<script src="share.js?v=20261226a"></script>
+<script src="settings.js?v=20261226a"></script>
+<script src="voices.js?v=20261226a"></script>
 </body>
 </html>

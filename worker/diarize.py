@@ -66,7 +66,9 @@ def _speech_regions(words: list[dict], max_gap: float = 0.3) -> list[tuple[float
     return [(s, e) for s, e in regions]
 
 
-def _windows(regions, total: float) -> list[tuple[float, float]]:
+def _windows(regions, total: float, win: float | None = None, hop: float | None = None) -> list[tuple[float, float]]:
+    """win·hop을 비우면 WIN·HOP (등록한 목소리와 견줄 때는 더 짧게 본다)"""
+    win, hop = win or WIN, hop or HOP
     wins = []
     for s, e in regions:
         if e - s < MIN_WIN:
@@ -74,10 +76,10 @@ def _windows(regions, total: float) -> list[tuple[float, float]]:
             wins.append((max(0.0, c - MIN_WIN / 2), min(total, c + MIN_WIN / 2)))
             continue
         t = s
-        while t + WIN < e:
-            wins.append((t, t + WIN))
-            t += HOP
-        wins.append((max(s, e - WIN), e))  # 구간 끝부분이 빠지지 않도록 마지막 창은 끝에 맞춘다
+        while t + win < e:
+            wins.append((t, t + win))
+            t += hop
+        wins.append((max(s, e - win), e))  # 구간 끝부분이 빠지지 않도록 마지막 창은 끝에 맞춘다
     return wins
 
 

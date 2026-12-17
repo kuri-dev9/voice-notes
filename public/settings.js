@@ -118,7 +118,7 @@ function workerBack() {
 
 function drawBase() {
   setBody.innerHTML = `${canListen ? `<div class="set-card"><h2>서버 상태</h2><div class="srv-box"><div class="empty-hint">확인하는 중...</div></div></div>` : ""}<div class="set-card"><h2>글자 크기</h2><div class="set-row"><button class="btn fs-down" aria-label="글자 작게">−</button><output aria-live="polite"></output><button class="btn fs-up" aria-label="글자 크게">+</button>
-    <button class="btn btn-text fs-base">기본으로</button></div><p class="sub">이 브라우저에만 기억해요. 실시간 번역의 큰 글씨는 바뀌지 않아요.</p></div>${canListen ? "" : `<div class="set-card"><h2>로그인</h2><p class="sub">이 기기에서 30일 동안 기억해요. 빌린 기기라면 다 쓰고 로그아웃해 주세요.</p><button class="btn log-out">로그아웃</button></div>`}`;
+    <button class="btn btn-text fs-base">기본으로</button></div><p class="sub">이 브라우저에만 기억해요. 실시간 번역의 큰 글씨는 바뀌지 않아요.</p></div>${canListen ? `<div class="set-card"><h2>등록한 목소리</h2><div class="vo-box"><div class="empty-hint">확인하는 중...</div></div></div>` : `<div class="set-card"><h2>로그인</h2><p class="sub">이 기기에서 30일 동안 기억해요. 빌린 기기라면 다 쓰고 로그아웃해 주세요.</p><button class="btn log-out">로그아웃</button></div>`}`;
   if (!canListen) $s(".log-out").addEventListener("click", async e => {
     if (rec || upload) { setStatus("녹음하거나 올리는 중에는 로그아웃할 수 없어요"); return; }
     if ((lineDirty() || summaryDirty()) && !confirm("저장하지 않은 글이 있어요. 로그아웃할까요?")) return;
@@ -134,7 +134,7 @@ function drawBase() {
   };
   [[".fs-down", () => fontSize() - 1], [".fs-up", () => fontSize() + 1], [".fs-base", () => FONT.base]].forEach(([q, n]) => $s(q).addEventListener("click", () => { setFontSize(n()); draw(); }));
   draw();
-  if (canListen) serverNow();
+  if (canListen) { serverNow(); drawVoices(); }
 }
 
 // ---------- 휴대폰에서 열기 (이 노트북에서만) ----------
