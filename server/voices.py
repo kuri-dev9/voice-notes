@@ -29,7 +29,9 @@ DIFFERENT = 0.50                  # 같은 사람의 앞 구간과 이보다 덜
 MIXED = 0.45                      # 한 구간 안의 창이 구간 평균과 이보다 덜 닮았으면 섞인 것으로 보고 들려주지 않는다
 
 CLIP_MIN = 2.5                    # 들려줄 구간의 길이(초). 길어야 10초 (speakers.SAMPLE_MAX)
-CLIPS = 48                        # 한 번에 준비할 구간 수
+CLIP_SHORT = 1.2                  # 모자란 사람의 긴 구간이 떨어지면 여기까지 짧은 것도 들려준다
+CLIPS, CLIPS_MAX = 48, 500        # 한 번에 들려줄 구간 수, 목소리 특징을 뽑아 둘 구간 수
+LITTLE_SEC = 8.0                  # 사용자가 고르면 이만큼만 모인 사람도 견준다 (정확도를 재지 않아 그 사람의 줄은 모두 "확인 필요")
 PIECE_PAUSE = 0.5                 # 이만큼 쉰 곳에서 말을 끊어 따로 본다 (같은 사람의 말 사이에 낀 다른 사람의 말이 묻히지 않게)
 SHORT = 1.0                       # 이보다 짧은 말은 목소리로 가리기 어렵다 (재지 못함). 앞뒤 사람을 따르고 "확인 필요"로 둔다
 SURE_SEC = 1.5                    # 이보다 짧은 줄은 덜 닮아도 "모르는 목소리"로 보내지 않고 "확인 필요"로 둔다
@@ -50,12 +52,18 @@ def _sec(clips: list[dict]) -> float:
 
 # ---------- 들려줄 구간 고르기 ----------
 def candidates(result: dict, done: list) -> list[dict]:
-    """길고 또렷하고 앞뒤의 다른 사람 말과 떨어진 구간. 자동으로 나뉜 목소리 묶음마다 번갈아, 되도록 서로 떨어진 때에서 고른다"""
+    """들려줄 만한 구간 모두. 길고 또렷하고 앞뒤의 다른 사람 말과 떨어진 것부터(자동으로 나뉜 목소리 묶음마다 번갈아, 되도록 서로 떨어진 때에서),
+    그다음 짧거나 앞뒤 말과 붙은 것(tight). 무엇을 먼저 들려줄지는 Book.pick이 목소리로 정한다"""
     groups: dict[int, list] = {}
+    tight: list = []
     lines, by_line = result.get("lines") or [], suspect._line_words(result)
     for c, g, near in speakers.scored(result, by_voice=True):
         a, b = c[1], c[2]
-        if not near and b - a >= CLIP_MIN and not any(a < y and x < b for x, y in done):
+        if b - a < CLIP_SHORT or any(a < y and x < b for x, y in done):
+            continue
+        if near or b - a < CLIP_MIN:
+            tight.append(c)
+        else:
             groups.setdefault(g[0].get("voice", 0), []).append(c)
     queues = []
     for cs in sorted(groups.values(), key=lambda cs: -sum(c[2] - c[1] for c in cs)):
@@ -65,8 +73,9 @@ def candidates(result: dict, done: list) -> list[dict]:
                 if c not in q and all(abs(c[1] - x[1]) >= far for x in q):
                     q.append(c)
         queues.append(q)
-    out = [q[k] for k in range(max(map(len, queues), default=0)) for q in queues if k < len(q)][:CLIPS]
-    return [speakers._sample(lines[c[3]], by_line[c[3]], c) for c in out]
+    long = [q[k] for k in range(max(map(len, queues), default=0)) for q in queues if k < len(q)]
+    out = [(c, False) for c in long] + [(c, True) for c in sorted(tight, reverse=True)]
+    return [{**speakers._sample(lines[c[3]], by_line[c[3]], c), "tight": t} for c, t in out[:CLIPS_MAX]]
 
 
 def clip_vectors(clips: list[dict], wins: np.ndarray, embs: np.ndarray) -> list[dict]:
@@ -117,11 +126,12 @@ class Book:
                 odd = bool(rest) and float(unit(c["vec"]) @ _center(rest)) < DIFFERENT
                 rows.append({k: c[k] for k in ("id", "rec", "at", "start", "end")} | {"odd": odd})
             people.append({"name": name, "sec": round(_sec(clips), 1), "ready": _sec(clips) >= ENROLL_SEC, "clips": rows})
-        return {"people": people, "need": ENROLL_SEC, "min_people": MIN_PEOPLE}
+        return {"people": people, "need": ENROLL_SEC, "little": LITTLE_SEC, "min_people": MIN_PEOPLE}
 
-    def ready(self, only: list[str] | None = None) -> dict[str, np.ndarray]:
-        """견줄 사람들의 평균. 두 명이 안 되면 빈 것 (지금 방식으로 나눈다)"""
-        got = {n: _center(c) for n, c in self.load()["people"].items() if _sec(c) >= ENROLL_SEC and (not only or n in only)}
+    def ready(self, only: list[str] | None = None, little: list[str] = ()) -> dict[str, np.ndarray]:
+        """견줄 사람들의 평균. 두 명이 안 되면 빈 것 (지금 방식으로 나눈다). little: 조금만 모였어도 넣을 사람"""
+        got = {n: _center(c) for n, c in self.load()["people"].items()
+               if (_sec(c) >= ENROLL_SEC and (not only or n in only)) or (n in little and _sec(c) >= LITTLE_SEC)}
         return got if len(got) >= MIN_PEOPLE else {}
 
     def doubt(self, name: str, vec) -> str | None:
@@ -150,10 +160,29 @@ class Book:
         d = self.load()
         return [[c["start"], c["end"]] for cs in d["people"].values() for c in cs if c["rec"] == rec] + (d["skip"].get(rec) or [])
 
-    def order(self, clips: list[dict]) -> list[dict]:
-        """다 모인 사람의 목소리와 비슷한 구간은 뒤로 미룬다 (아직 모자란 사람의 말을 먼저 들려준다)"""
-        full = [_center(c) for c in self.load()["people"].values() if _sec(c) >= ENROLL_SEC]
-        return sorted(clips, key=lambda c: any(float(unit(c["vec"]) @ f) > 0.6 for f in full))
+    def pick(self, clips: list[dict], more: str = "") -> tuple[list[dict], dict[str, int]]:
+        """(들려줄 순서, 빼 둔 구간 수). 다 모인 사람의 말이 뚜렷한 구간은 빼고, 다 모인 사람들과 덜 닮은 구간부터 들려준다.
+        more: 빼 둔 구간 가운데 이 사람의 것을 들려준다"""
+        people = self.load()["people"]
+        full = [n for n, c in people.items() if _sec(c) >= ENROLL_SEC]
+        if not full or not clips:
+            return clips[:CLIPS], {}
+        names = full + [n for n in people if n not in full]
+        sims = np.stack([unit(c["vec"]) for c in clips]) @ np.stack([_center(people[n]) for n in names]).T
+        rows: list[tuple] = []
+        hidden: dict[str, list] = {}
+        for c, s in zip(clips, sims):
+            k = int(s.argmax())
+            top, second = float(s[k]), float(max(np.delete(s, k), default=-1))
+            if k < len(full) and top >= UNKNOWN and top - second >= GAP:
+                hidden.setdefault(names[k], []).append((c["tight"], -top, c))
+                continue
+            alike = float(s[:len(full)].max())
+            if alike < UNKNOWN or not c["tight"]:  # 다 모인 사람과 헷갈리는 짧은 말은 들려주지 않는다
+                rows.append((alike >= UNKNOWN, c["tight"], alike, c))
+        key = lambda r: r[:-1]
+        show = sorted(hidden.get(more, []), key=key) if more else sorted(rows, key=key)
+        return [r[-1] for r in show][:CLIPS], {n: len(v) for n, v in hidden.items()}
 
 
 # ---------- 견주어 줄 만들기 ----------
@@ -183,10 +212,12 @@ def _nearest(times: np.ndarray, wins: np.ndarray) -> np.ndarray:
     return order[np.where(times - m[i - 1] <= m[i] - times, i - 1, i)]
 
 
-def apply(entry: dict, old: dict, new: dict, people: dict[str, np.ndarray], wins: np.ndarray, embs: np.ndarray) -> tuple[dict, dict]:
+def apply(entry: dict, old: dict, new: dict, people: dict[str, np.ndarray], wins: np.ndarray, embs: np.ndarray,
+          little: list[str] = ()) -> tuple[dict, dict]:
     """new의 줄을 등록한 목소리로 다시 만든다. (meta에 쓸 값, 센 것)을 돌려준다.
     old is new이면 지금 글 그대로 화자만 다시 정하는 것이고(직접 정한 줄과 직접 고친 글은 줄째로 지킨다),
-    아니면 다시 받아쓴 새 결과에 old에서 직접 정한 화자를 시각으로 찾아 입힌다. 용어 고치기(fix_terms) 전에 부른다"""
+    아니면 다시 받아쓴 새 결과에 old에서 직접 정한 화자를 시각으로 찾아 입힌다. 용어 고치기(fix_terms) 전에 부른다.
+    little: 조금만 등록한 사람. 그 사람으로 정해진 줄은 모두 "확인 필요"로 둔다"""
     names0, words, who = entry.get("speaker_names") or {}, new.get("words") or [], list(people)
     old_lines = old.get("lines") or []
     sims = embs @ np.stack([people[n] for n in who]).T
@@ -223,7 +254,7 @@ def apply(entry: dict, old: dict, new: dict, people: dict[str, np.ndarray], wins
         second = max(rest, key=lambda j: m[j])
         if m.max() < UNKNOWN and sec >= SURE_SEC:
             return speakers.UNKNOWN, None
-        return who[k], who[second] if m[k] - m[second] < GAP or m.max() < UNKNOWN else None
+        return who[k], who[second] if m[k] - m[second] < GAP or m.max() < UNKNOWN or who[k] in little else None
 
     labs = [("keep", keep[k]) if k in keep else int(path[near[k]]) for k in range(len(words))]
     runs: list[list] = []
@@ -266,7 +297,7 @@ def apply(entry: dict, old: dict, new: dict, people: dict[str, np.ndarray], wins
         short = b - a < SHORT
         if short:
             weak[id(ln)] = who[int(sims[np.unique(near[ks])].mean(0).argsort()[-2])]
-        tag = None if lab is None or short else (name, maybe, ln.get("lang"))
+        tag = None if lab is None or short else (name, None if name in little else maybe, ln.get("lang"))
         if tag and tag == joint:
             out[-1][0].update(end=ln["end"], text=out[-1][0]["text"] + raw.rstrip())
         else:
@@ -291,7 +322,7 @@ def apply(entry: dict, old: dict, new: dict, people: dict[str, np.ndarray], wins
         ln["speaker"] = num.setdefault(name, len(num) + 1)
     names = {str(n): k for k, n in num.items() if isinstance(k, str)}
 
-    changed = 0
+    changed, talk = 0, {}  # talk: 사람마다 말한 시간 [지금, 바꾼 뒤]
     if old is new:  # 줄마다 낱말이 가장 많이 온 앞 줄의 이름과 견준다
         where = {id(w): i for i, ws in enumerate(suspect._line_words(old)) for w in ws}
         old_at = [where[id(w)] for w in words]
@@ -299,7 +330,11 @@ def apply(entry: dict, old: dict, new: dict, people: dict[str, np.ndarray], wins
         seen: list[dict] = [{} for _ in out]
         for k, w in enumerate(words):
             j = max(0, int(np.searchsorted(starts, w["start"] + 0.001, side="right")) - 1)
-            seen[j][old_at[k]] = seen[j].get(old_at[k], 0) + w["end"] - w["start"]
+            sec, was = w["end"] - w["start"], old_lines[old_at[k]]["speaker"]
+            seen[j][old_at[k]] = seen[j].get(old_at[k], 0) + sec
+            talk.setdefault(names0.get(str(was)) or f"화자 {was}", [0.0, 0.0])[0] += sec
+            n = out[j][0]["speaker"]
+            talk.setdefault(names.get(str(n)) or f"화자 {n}", [0.0, 0.0])[1] += sec
         for (ln, name), s in zip(out, seen):
             if s and not ln.get("edited"):
                 was = old_lines[max(s, key=s.get)]["speaker"]
@@ -311,5 +346,6 @@ def apply(entry: dict, old: dict, new: dict, people: dict[str, np.ndarray], wins
     fields = {"speaker_names": names or None, "speaker_anchors": anchors or None, "names_dropped": None, "pins_lost": lost or None,
               "voice_match": {"people": who}}
     count = {"lines": len(out), "changed": changed, "unsure": sum("unsure" in ln for ln, _ in out),
-             "unknown": sum(name == speakers.UNKNOWN for _, name in out), "pins": sum(bool(ln.get("edited")) for ln, _ in out)}
+             "unknown": sum(name == speakers.UNKNOWN for _, name in out), "pins": sum(bool(ln.get("edited")) for ln, _ in out),
+             "talk": [[n, round(a), round(b)] for n, (a, b) in sorted(talk.items(), key=lambda x: -x[1][1])]}
     return fields, count

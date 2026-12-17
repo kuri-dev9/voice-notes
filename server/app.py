@@ -1537,11 +1537,36 @@ def voice_move(clip_id: str, request: Request, name: str = Form("")):
     return VOICES.view()
 
 
-def _voice_screen(rec_id: str) -> dict:
-    """등록 화면: 남은 구간(아직 모자란 사람의 말부터)과 지금까지 모은 것"""
+def _voice_screen(rec_id: str, more: str = "") -> dict:
+    """등록 화면: 남은 구간(아직 모자란 사람의 말부터)과 지금까지 모은 것. more: 이미 다 모인 이 사람의 구간을 준다"""
     done = VOICES.done(rec_id)
     left = [c for c in _voice_clips.get(rec_id) or [] if not any(c["start"] < b and a < c["end"] for a, b in done)]
-    return {**VOICES.view(), "clips": [{k: c[k] for k in ("start", "end", "text")} for c in VOICES.order(left)]}
+    show, hidden = VOICES.pick(left, more)
+    return {**VOICES.view(), "hidden": hidden, "clips": [{k: c[k] for k in ("start", "end", "text")} | {"short": c["end"] - c["start"] < voices.CLIP_MIN} for c in show]}
+
+
+def _voice_elsewhere(entry: dict, names: list[str]) -> list[dict]:
+    """모자란 사람의 말이 더 있을 만한 다른 회의 (사람마다 둘까지). 화자 이름표로 어림하는 것이라 들을 곳을 고르는 참고로만 쓴다"""
+    def said(rec: str, table: dict) -> dict[str, float]:
+        try:
+            lines = json.loads((TRANSCRIPTS_DIR / f"{rec}.json").read_text(encoding="utf-8")).get("lines") or []
+        except (OSError, ValueError):
+            return {}
+        out: dict[str, float] = {}
+        for ln in lines:
+            n = table.get(str(ln["speaker"]))
+            if n in names:
+                out[n] = out.get(n, 0.0) + ln["end"] - ln["start"]
+        return out
+    here, found = said(entry["id"], entry.get("speaker_names") or {}), []
+    for m in read_meta():
+        table = m.get("speaker_names") or {}
+        if m["id"] == entry["id"] or m.get("deleted_at") or m.get("status") != "done" or m.get("mode") == "translate" \
+                or not set(table.values()) & set(names) or find_audio_path(m["id"]) is None:
+            continue
+        found += [{"name": n, "rec": m["id"], "at": m["created_at"], "sec": round(s), "more": s > here.get(n, 0.0)}
+                  for n, s in said(m["id"], table).items() if s >= voices.LITTLE_SEC]
+    return [f for n in names for f in sorted((f for f in found if f["name"] == n), key=lambda f: -f["sec"])[:2]]
 
 
 @app.post("/api/recordings/{rec_id}/voices/open")
@@ -1555,7 +1580,23 @@ def voice_open(rec_id: str, request: Request):
     _keep_two(_voice_clips, rec_id, clips)
     used = [n for m in read_meta() if not m.get("deleted_at") for n in (m.get("speaker_names") or {}).values()]
     mine = [*speakers.attendees(entry.get("note") or ""), *(entry.get("speaker_names") or {}).values(), *used]
-    return {**_voice_screen(rec_id), "suggest": [n for n in dict.fromkeys(mine) if n != speakers.UNKNOWN][:12]}
+    screen = _voice_screen(rec_id)
+    ready = {p["name"] for p in screen["people"] if p["ready"]}
+    few = [n for n in dict.fromkeys([*mine[:len(mine) - len(used)], *(p["name"] for p in screen["people"])]) if n not in ready and n != speakers.UNKNOWN]
+    return {**screen, "suggest": [n for n in dict.fromkeys(mine) if n != speakers.UNKNOWN][:12], "elsewhere": _voice_elsewhere(entry, few)}
+
+
+class VoiceMore(BaseModel):
+    more: str = ""
+
+
+@app.post("/api/recordings/{rec_id}/voices/more")
+def voice_more(rec_id: str, body: VoiceMore, request: Request):
+    """빼 둔 구간 가운데 한 사람의 것 (더 등록하기), 비우면 모자란 사람을 찾는 순서로. 아무것도 저장하지 않는다"""
+    _only_this_mac(request, VOICE_LOCAL)
+    if rec_id not in _voice_clips:
+        raise HTTPException(409, "목소리 등록을 다시 열어 주세요")
+    return _voice_screen(rec_id, body.more)
 
 
 class VoiceClip(BaseModel):
@@ -1564,6 +1605,7 @@ class VoiceClip(BaseModel):
     name: str = ""        # 비우면 "섞였어요/모르겠어요"로 넘긴다
     sure: bool = False    # 앞 구간과 다르다고 물었는데 맞다고 했다
     undo: bool = False    # 방금 누른 것을 취소한다
+    more: str = ""        # "이 사람 더 등록하기"로 듣는 중인 사람
 
 
 @app.post("/api/recordings/{rec_id}/voices/clip")
@@ -1588,11 +1630,12 @@ def voice_clip(rec_id: str, body: VoiceClip, request: Request):
         VOICES.add(rec_id, entry["created_at"], clip, name)
     else:
         VOICES.change(lambda d: d["skip"].setdefault(rec_id, []).append(span))
-    return _voice_screen(rec_id)
+    return _voice_screen(rec_id, body.more)
 
 
 class VoiceMatch(BaseModel):
     people: list[str] = []   # 이 회의에 온 사람. 비우면 등록한 모두
+    little: list[str] = []   # 20초를 못 채웠지만 넣을 사람 (그 사람의 줄은 모두 "확인 필요")
     rev: str = ""
     dry: bool = True         # 바꾸지 않고 세기만
 
@@ -1601,7 +1644,7 @@ class VoiceMatch(BaseModel):
 def voice_match(rec_id: str, body: VoiceMatch, request: Request, background_tasks: BackgroundTasks):
     """이미 만든 글의 화자를 등록한 목소리로 다시 정한다. 직접 정한 줄과 직접 고친 글은 그대로 둔다. 바꾸기 전 상태는 되돌리기에 쌓는다"""
     _, result, path = _voice_ready(rec_id, request)
-    people = VOICES.ready(body.people)
+    people = VOICES.ready(body.people, body.little)
     if not people:
         raise HTTPException(409, f"목소리를 {voices.ENROLL_SEC:.0f}초 넘게 등록한 사람이 {voices.MIN_PEOPLE}명은 있어야 해요")
     key = (path.stat().st_mtime_ns, [[w["start"], w["end"]] for w in result["words"]])
@@ -1614,7 +1657,7 @@ def voice_match(rec_id: str, body: VoiceMatch, request: Request, background_task
         if [[w["start"], w["end"]] for w in result["words"]] != key[1]:
             raise HTTPException(409, "그 사이 대화가 바뀌었어요. 화면을 새로 고친 뒤 다시 해 주세요")
         old, cache = {**result}, {(ln.get("lang"), ln["text"]): ln["tr"] for ln in result["lines"] if ln.get("tr")}
-        fields, count = voices.apply(entry, result, result, people, wins, embs)
+        fields, count = voices.apply(entry, result, result, people, wins, embs, body.little)
         if body.dry:
             return count
         speakers.absorb_removed(result)
