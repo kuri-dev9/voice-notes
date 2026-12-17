@@ -328,6 +328,12 @@
   .progress.indet i { width: 30%; animation: indet 1.4s ease-in-out infinite; }
   @keyframes indet { 0% { margin-left: -30%; } 100% { margin-left: 100%; } }
   .progress-text { font-size: 0.82em; color: var(--muted); margin-top: 4px; }
+  .busy { display: flex; align-items: center; gap: 12px; flex: 1 1 100%; width: 100%; margin: 6px 0; text-align: left; }
+  .busy-now { flex: 1; min-width: 0; }
+  .srv .busy, .off-row .busy { display: block; }
+  .busy .progress { margin-top: 0; }
+  .since { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  @media (prefers-reduced-motion: reduce) { .progress.indet i { animation-duration: 4s; } }
   .lang-note { font-size: 0.8em; color: var(--accent); line-height: 1.4; margin-bottom: 6px; }
   .lang-note[hidden] { display: none; }
   .step-row { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-top: 8px; }
@@ -736,7 +742,7 @@
     <div class="hist-list"></div>
     <div class="cal" hidden></div>
     <div class="list-rows" hidden></div>
-    <div class="upload-box" hidden><div class="upload-name"></div><div class="progress"><i></i></div><div class="upload-text progress-text"></div><div class="resume-btns"><button class="btn upload-retry" hidden>이어 올리기</button><button class="btn upload-cancel">취소</button></div></div>
+    <div class="upload-box" hidden><div class="upload-name"></div><div class="progress" role="progressbar" aria-label="파일 올리기" aria-valuemin="0" aria-valuemax="100"><i></i></div><div class="upload-text progress-text"></div><div class="resume-btns"><button class="btn upload-retry" hidden>이어 올리기</button><button class="btn upload-cancel">취소</button></div></div>
     <nav class="nav">
       <button class="btn btn-text tab" data-tab="translate">실시간 번역</button>
       <button class="btn btn-text tab" data-tab="glossary">용어집</button>
@@ -766,7 +772,7 @@
       <button class="btn btn-primary rec-btn rec-big">● 녹음 시작</button>
       <div class="status-text status-el center" role="status"></div>
       <div class="center"><button class="btn btn-text upload-btn" title="휴대폰 녹음(m4a·3gp·amr), 음원(mp3·wav·flac·ogg), 동영상(mp4·mov·mkv·webm)을 올려요. 창에 끌어다 놓아도 돼요">녹음 파일 올리기</button></div>
-      <div class="upload-box" hidden><div class="upload-name"></div><div class="progress"><i></i></div><div class="upload-text progress-text"></div><div class="resume-btns"><button class="btn upload-retry" hidden>이어 올리기</button><button class="btn upload-cancel">취소</button></div></div>
+      <div class="upload-box" hidden><div class="upload-name"></div><div class="progress" role="progressbar" aria-label="파일 올리기" aria-valuemin="0" aria-valuemax="100"><i></i></div><div class="upload-text progress-text"></div><div class="resume-btns"><button class="btn upload-retry" hidden>이어 올리기</button><button class="btn upload-cancel">취소</button></div></div>
       <details class="rec-set"><summary>녹음 설정 · <span class="set-now"></span></summary>
         <label>회의 언어 <select class="lang-select" title="회의에서 쓰는 말. 여러 언어를 고르면 텍스트로 만들 때 외국어를 그 언어로 받아쓰고 한국어 번역을 붙여요. 파일 올리기에도 써요"></select></label>
         <div class="lang-note" hidden>외국어는 텍스트로 만들 때 받아써요. 녹음 중 화면에는 한국어만 나와요.</div>
@@ -874,13 +880,13 @@
 <button class="toast" hidden></button>
 
 <!-- v는 화면을 크게 바꿨을 때 올린다 (브라우저에 남은 옛 JS가 새 화면과 섞이지 않게) -->
-<script src="speakers.js?v=20261227b"></script>
-<script src="calendar.js?v=20261227b"></script>
-<script src="app.js?v=20261227b"></script>
-<script src="summary.js?v=20261227b"></script>
-<script src="sumedit.js?v=20261227b"></script>
-<script src="share.js?v=20261227b"></script>
-<script src="settings.js?v=20261227b"></script>
-<script src="voices.js?v=20261227b"></script>
+<script src="speakers.js?v=20261228a"></script>
+<script src="calendar.js?v=20261228a"></script>
+<script src="app.js?v=20261228a"></script>
+<script src="summary.js?v=20261228a"></script>
+<script src="sumedit.js?v=20261228a"></script>
+<script src="share.js?v=20261228a"></script>
+<script src="settings.js?v=20261228a"></script>
+<script src="voices.js?v=20261228a"></script>
 </body>
 </html>

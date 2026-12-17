@@ -101,6 +101,7 @@ async function sendPublish(data, kind) {
   p.busy = true;
   p.error = "";
   renderResult(data);
+  const at = summaryEl.querySelector(".share-pub"), ended = at ? busyBar(at, `${p.to}(으)로 보내는 중`) : () => {};
   try {
     const res = await safeFetchJson(`/api/recordings/${data.id}/publish`, { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ kind, rev: p.kinds[kind].rev, tz: new Date().getTimezoneOffset() }) }, 0);
@@ -115,7 +116,7 @@ async function sendPublish(data, kind) {
     p.busy = false;
     p.error = e instanceof TypeError || e.message === "일시적 연결 문제" ? "앱 서버의 답을 받지 못했어요. 보내졌는지 확인해 주세요." : e.message;
     if (viewedId === data.id) { if (share === s) renderResult(viewedData); setStatus(p.error); }
-  }
+  } finally { ended(); }
 }
 
 // ---------- [공유] 메뉴 ----------

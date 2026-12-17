@@ -21,6 +21,13 @@ function vOpen(title, st) {
 const vMsg = t => { const e = vDlg.querySelector(".vd-msg"); if (e) e.textContent = t || ""; };
 const vOn = (q, f) => vDlg.querySelectorAll(q).forEach(b => b.addEventListener("click", () => f(b)));
 const vPost = (id, path, body) => safeFetchJson(`/api/recordings/${id}/voices/${path}`, jsonReq("POST", body), 0);
+// 목소리 특징을 뽑는 동안의 막대. 켜는 중·몇 %인지는 서버에 묻고(묶음이 끝날 때마다 늘어난다), 특징을 다 뽑은 뒤에는 rest를 보인다
+const vBar = (id, kind, at, rest, opt) => busyBar(at, "준비하는 중", { ...opt,
+  cancel: () => vPost(id, "cancel", { kind }),
+  ask: async () => {
+    const p = await safeFetchJson(`/api/recordings/${id}/voices/progress?kind=${kind}`, undefined, 0), at = p.sec == null ? undefined : Date.now() - p.sec * 1000;
+    return p.stage === "waking" ? { text: "받아쓰기 프로그램을 켜는 중", at } : p.stage ? { text: "목소리를 살펴보는 중", pct: p.total ? pctOf(p.done, p.total) : null, at } : { text: rest };
+  } });
 const vLock = on => vDlg.querySelectorAll(".vd-body button, .vd-body input").forEach(b => { b.disabled = on; });
 
 // 등록한 사람들 (이 노트북에서만 받는다). 회의 화면의 안내와 "텍스트 다시 만들기"가 본다
@@ -53,14 +60,21 @@ const vDay = iso => dayStamp(iso).replace(/ \d\d:\d\d$/, "");
 async function openEnroll(id, title, home = null) {
   if (home && home.id === id) home = null;
   const st = { id, title, home, last: null, names: [], more: "", elsewhere: [] };
-  vOpen("목소리 등록", st).innerHTML = `<p>들려줄 구간을 고르는 중이에요. 받아쓰기 프로그램을 켜느라 잠시 걸려요.</p>`;
+  vOpen("목소리 등록", st).innerHTML = `<p>들려줄 구간을 고르는 중이에요. 창을 닫아도 계속하고, 다시 열면 이어서 보여요.</p>`;
+  const ended = vBar(id, "open", vDlg.querySelector(".vd-body"), "들려줄 구간을 고르는 중");
   try {
     const d = await vPost(id, "open");
+    ended();
     if (vNow !== st) return;
     st.names = d.suggest;
     st.elsewhere = d.elsewhere;
     drawEnroll(st, d);
-  } catch (e) { if (vNow === st) vDlg.querySelector(".vd-body").innerHTML = `<p class="error-text">열지 못했어요: ${escapeHtml(e.message)}</p>`; }
+  } catch (e) {
+    ended();
+    if (vNow !== st) return;
+    vDlg.querySelector(".vd-body").innerHTML = `<p class="error-text">열지 못했어요: ${escapeHtml(e.message)}</p><div class="set-btns"><button class="btn vd-again">다시 열기</button></div>`;
+    vOn(".vd-again", () => openEnroll(id, title, home));
+  }
 }
 function drawEnroll(st, d, play = false) {
   takeBook(d);
@@ -164,9 +178,11 @@ async function openMatch(id, title, now = false) {  // now: 온 사람 고르기
     const left = missingNames(id, d).filter(n => !few.includes(n));
     if (really && left.length && !confirm(`아직 다 등록하지 않은 사람이 있어요: ${left.join(", ")}\n이 사람들의 말은 다른 사람에게 붙거나 '${UNKNOWN_VOICE}'로 묶여요. 그래도 바꿀까요? 바꾼 뒤에도 되돌릴 수 있어요.`)) return;
     vLock(true);
-    vMsg(really ? "바꾸는 중..." : "목소리를 견주는 중이에요. 긴 회의는 더 걸려요.");
+    vMsg(really ? "바꾸는 중이에요." : "몇 줄이 바뀌는지 세는 중이에요.");
+    const ended = vBar(id, "match", really ? box.querySelector(".vd-go") : dry, "줄마다 맞추는 중", { after: true });
     try {
       const r = await vPost(id, "match", { people, little: few, rev, dry: !really });
+      ended();
       if (really) {
         if (viewedId === id) redraw(r);
         if (r.status === "summarizing") pollRecording(id);
@@ -182,7 +198,7 @@ async function openMatch(id, title, now = false) {  // now: 온 사람 고르기
       box.innerHTML = `<p><b>${r.lines}줄 중 ${r.changed}줄</b>의 화자가 바뀌어요.</p><ul><li>확인 필요 ${r.unsure}줄 (두 사람과 비슷하거나 아주 짧은 말이에요)</li>${r.unknown ? `<li>${UNKNOWN_VOICE} ${r.unknown}줄</li>` : ""}<li>직접 정한 ${r.pins}줄은 그대로예요</li></ul>
         <table class="vd-talk"><tr><th>말한 시간</th><th>지금</th><th>바꾼 뒤</th></tr>${r.talk.map(([n, a, b]) => `<tr><td>${escapeHtml(n)}</td><td>${fmtSec(a)}</td><td>${fmtSec(b)}</td></tr>`).join("")}</table><button class="btn ${left.length ? "" : "btn-primary "}vd-go">이대로 바꾸기</button>`;
       box.querySelector(".vd-go").addEventListener("click", () => run(true));
-    } catch (e) { if (vNow === st) { vLock(false); vMsg(e.message); } else if (really) setStatus("바꾸지 못했어요: " + e.message); }
+    } catch (e) { ended(); if (vNow === st) { vLock(false); vMsg(e.message); } else if (really) setStatus("바꾸지 못했어요: " + e.message); }
   };
   dry.addEventListener("click", () => run(false));
   if (now) run(false);

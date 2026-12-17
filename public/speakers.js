@@ -294,6 +294,7 @@ async function openSpeaker(chip, data, n) {
   drawTips();
   const says = popEl.querySelector(".who-says");
   if (!spkPanel || spkPanel.key !== key) {
+    busyBar(says, "발언을 고르는 중");
     try { spkPanel = { key, ...await safeFetchJson(`/api/recordings/${data.id}/speakers`, undefined, 0) }; }
     catch (e) { says.innerHTML = `<div class="sub">대표 발언을 불러오지 못했어요: ${escapeHtml(e.message)}</div>`; return; }
     if (!says.isConnected || viewedId !== data.id) return;

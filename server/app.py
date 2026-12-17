@@ -8,6 +8,7 @@ import os
 import threading
 import time
 import uuid
+from concurrent.futures import Future
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -68,6 +69,7 @@ class Job:
     eng: settings.Engine | None = None                         # 그중 지금 쓰는 것
     waking: bool = False                                       # 받아쓰기 프로그램이 켜지기를 기다리는 중
     saving: bool = False                                       # 결과를 저장하기 시작했다: 이때부터는 멈추지 않는다
+    at: float = field(default_factory=time.monotonic)          # 시작한 때 (화면의 "지난 시간")
 
     def check(self) -> None:
         if self.stop.is_set():
@@ -721,15 +723,29 @@ def get_recording(rec_id: str):
     for k in ("speaker_anchors", "summary_spk", "summary_sig", "summary_orig", "published", "before"):  # 안에서만 쓰는 값
         entry.pop(k, None)
     entry["waking"] = bool(job and job.waking and not entry["stopping"])
+    if job and entry.get("status") in BUSY_STATUSES:
+        entry["running_sec"] = round(time.monotonic() - job.at)
     if entry.get("status") == "transcribing" and job and not job.waking:
         # 정밀 처리 진행 막대용 (워커가 받아쓴 초 / 받아쓸 초). 워커가 모르면 없음
-        try:
-            r = requests.get(f"{WORKER_URL}/progress/{job.id}", timeout=0.5)
-            if r.ok:
-                entry["progress"] = r.json()
-        except requests.RequestException:
-            pass
+        p = worker_progress(job)
+        if p:
+            entry["progress"] = p
     return entry
+
+
+def worker_progress(job: Job) -> dict | None:
+    try:
+        r = requests.get(f"{WORKER_URL}/progress/{job.id}", timeout=0.5)
+        return r.json() if r.ok else None
+    except requests.RequestException:
+        return None
+
+
+def worker_stop(job: Job) -> None:
+    try:
+        requests.post(f"{WORKER_URL}/stop/{job.id}", headers={"X-Voice-Notes": "1"}, timeout=(3, 10))
+    except requests.RequestException:
+        pass  # 워커가 꺼졌으면 하던 일도 없다
 
 
 MAX_ATTEMPTS = 3
@@ -826,7 +842,11 @@ def new_voices(entry: dict, audio_path: Path, result: dict, job: Job) -> tuple[d
 
 def embed_spans(audio_path: Path, spans: list, win: float, hop: float, join: bool = False, run: Job | None = None, timeout: float = power.START_SEC) -> tuple:
     """녹음의 고른 구간에서 (창, 목소리 특징)을 뽑는다 (워커, CPU). 어디에도 저장하지 않는다"""
+    if run:
+        run.waking = True
     with power.use(run and run.stop, timeout):
+        if run:
+            run.waking = False
         res = requests.post(f"{WORKER_URL}/embed_spans", timeout=(5, 1800), json={
             "path": str(audio_path.relative_to(DATA_DIR)), "spans": spans, "join": join, "win": win, "hop": hop, "job": run.id if run else ""})
     if res.status_code == 409 and "stopped" in res.text:
@@ -1067,10 +1087,7 @@ def stop_recording_job(rec_id: str):
     if job.eng:
         summary.stop(job.eng)
     else:
-        try:
-            requests.post(f"{WORKER_URL}/stop/{job.id}", headers={"X-Voice-Notes": "1"}, timeout=(3, 10))
-        except requests.RequestException:
-            pass  # 워커가 꺼졌으면 하던 일도 없다
+        worker_stop(job)
     return {"ok": True}
 
 
@@ -1438,13 +1455,23 @@ def _set_speakers(rec_id: str, background_tasks: BackgroundTasks, num_speakers: 
 # 모두 이 노트북에서만. 목소리 특징은 data/voices.json과 이 서버의 메모리에만 있고 응답에 넣지 않는다
 VOICE_LOCAL = "목소리 등록은 이 노트북에서 localhost 주소로 열었을 때만 할 수 있어요"
 _voice_clips: dict[str, list[dict]] = {}           # 회의마다 들려줄 구간 (목소리 특징까지). 최근 두 회의만
-_voice_windows: dict[str, tuple] = {}              # 회의마다 (열쇠, 창, 목소리 특징). 미리 보고 바로 적용할 때 다시 뽑지 않게
+_voice_windows: dict[tuple, tuple] = {}            # (하는 일, 회의)마다 (열쇠, 창, 목소리 특징). 미리 보고 바로 적용하거나 창을 닫았다 열 때 다시 뽑지 않게
 
 
-def _keep_two(d: dict, rec_id: str, value) -> None:
-    d.pop(rec_id, None)
-    d[rec_id] = value
-    while len(d) > 2:
+@dataclass
+class VoiceRun(Job):
+    """목소리 특징을 뽑는 일 하나. 같은 것을 또 누르면(창을 닫았다 열거나 새로고침) 새로 시작하지 않고 이 일의 결과를 함께 기다린다"""
+    key: tuple = ()
+    got: Future = field(default_factory=Future)
+
+
+_voice_runs: dict[tuple, VoiceRun] = {}            # (하는 일 "open"|"match", 회의) → 지금 도는 것
+
+
+def _keep_last(d: dict, key, value, n: int = 2) -> None:
+    d.pop(key, None)
+    d[key] = value
+    while len(d) > n:
         d.pop(next(iter(d)))
 
 
@@ -1462,11 +1489,71 @@ def _voice_ready(rec_id: str, request: Request) -> tuple[dict, dict, Path]:
     return entry, result, path
 
 
-def _ask_voices(path: Path, spans: list, win: float, hop: float, join: bool = False) -> tuple:
+def _ask_voices(kind: str, rec_id: str, path: Path, spans: list, win: float, hop: float, join: bool = False) -> tuple:
+    """(창, 목소리 특징). 앞서 뽑은 것이 있으면 그대로 쓰고, 같은 것을 뽑는 중이면 그 결과를 함께 쓴다"""
+    at, key = (kind, rec_id), (path.stat().st_mtime_ns, spans)
+    while True:
+        with _job_lock:
+            if _voice_windows.get(at, (None,))[0] == key:
+                return _voice_windows[at][1:]
+            run = _voice_runs.get(at)
+            if run is None:
+                run = _voice_runs[at] = VoiceRun(key=key)
+                break
+            same = run.key == key and not run.stop.is_set()
+        if same:
+            return run.got.result()
+        run.got.exception()  # 다른 글로 하던 것이나 취소하는 중인 것: 끝나기를 기다렸다가 새로 한다
+    found, error = None, None
     try:
-        return embed_spans(path, spans, win, hop, join, timeout=90)
-    except (power.Failed, requests.RequestException, ValueError) as e:
-        raise HTTPException(503, str(e) if isinstance(e, (power.Failed, ValueError)) else "받아쓰기 프로그램이 답하지 않았어요. 다시 눌러 주세요") from e
+        found = embed_spans(path, spans, win, hop, join, run=run, timeout=90)
+    except settings.Stopped:
+        pass
+    except (power.Failed, ValueError) as e:
+        error = HTTPException(503, str(e))
+    except Exception as e:
+        print(f"[voice-notes] {rec_id} 목소리 특징을 뽑지 못함: {e}")
+        error = HTTPException(503, "받아쓰기 프로그램이 답하지 않았어요. 다시 눌러 주세요")
+    with _job_lock:
+        _voice_runs.pop(at)
+        if run.stop.is_set():  # 취소하라는 말에 답했으면 다 뽑았더라도 취소다
+            error = HTTPException(409, "취소했어요. 바뀐 것은 없어요")
+        elif found:
+            _keep_last(_voice_windows, at, (key, *found), 4)
+    if error:
+        run.got.set_exception(error)
+        raise error
+    run.got.set_result(found)
+    return found
+
+
+@app.get("/api/recordings/{rec_id}/voices/progress")
+def voice_progress(rec_id: str, kind: str, request: Request):
+    """도는 일의 단계: waking(받아쓰기 프로그램 켜는 중) | voices(목소리 살펴보는 중, 알면 done/total) | 빈 글자(뽑는 중이 아님)"""
+    _only_this_mac(request, VOICE_LOCAL)
+    run = _voice_runs.get((kind, rec_id))
+    if run is None:
+        return {"stage": ""}
+    out = {"stage": "waking" if run.waking else "voices", "sec": round(time.monotonic() - run.at)}
+    p = None if run.waking else worker_progress(run)
+    return {**out, "done": p["done"], "total": p["total"]} if p and p.get("total") else out
+
+
+class VoiceCancel(BaseModel):
+    kind: str
+
+
+@app.post("/api/recordings/{rec_id}/voices/cancel")
+def voice_cancel(rec_id: str, body: VoiceCancel, request: Request):
+    """목소리 살펴보기를 멈춘다. 기다리던 요청은 409로 끝나고 회의는 바뀌지 않는다"""
+    _only_this_mac(request, VOICE_LOCAL)
+    with _job_lock:
+        run = _voice_runs.get((body.kind, rec_id))
+        if run is None:
+            raise HTTPException(409, "거의 다 끝나서 취소할 수 없어요")
+        run.stop.set()
+    worker_stop(run)
+    return {"ok": True}
 
 
 @app.get("/api/voices")
@@ -1575,9 +1662,9 @@ def voice_open(rec_id: str, request: Request):
     entry, result, path = _voice_ready(rec_id, request)
     clips = voices.candidates(result, VOICES.done(rec_id))
     if clips:
-        wins, embs = _ask_voices(path, [[c["start"], c["end"]] for c in clips], voices.CLIP_WIN, voices.CLIP_HOP)
+        wins, embs = _ask_voices("open", rec_id, path, [[c["start"], c["end"]] for c in clips], voices.CLIP_WIN, voices.CLIP_HOP)
         clips = voices.clip_vectors(clips, wins, embs)
-    _keep_two(_voice_clips, rec_id, clips)
+    _keep_last(_voice_clips, rec_id, clips)
     used = [n for m in read_meta() if not m.get("deleted_at") for n in (m.get("speaker_names") or {}).values()]
     mine = [*speakers.attendees(entry.get("note") or ""), *(entry.get("speaker_names") or {}).values(), *used]
     screen = _voice_screen(rec_id)
@@ -1647,14 +1734,12 @@ def voice_match(rec_id: str, body: VoiceMatch, request: Request, background_task
     people = VOICES.ready(body.people, body.little)
     if not people:
         raise HTTPException(409, f"목소리를 {voices.ENROLL_SEC:.0f}초 넘게 등록한 사람이 {voices.MIN_PEOPLE}명은 있어야 해요")
-    key = (path.stat().st_mtime_ns, [[w["start"], w["end"]] for w in result["words"]])
-    if _voice_windows.get(rec_id, (None,))[0] != key:
-        _keep_two(_voice_windows, rec_id, (key, *_ask_voices(path, key[1], voices.WIN, voices.HOP, join=True)))
-    _, wins, embs = _voice_windows[rec_id]
+    spans = [[w["start"], w["end"]] for w in result["words"]]
+    wins, embs = _ask_voices("match", rec_id, path, spans, voices.WIN, voices.HOP, join=True)
     with _edit_lock:
         entry, result, json_path = _load_result(rec_id)
         _check_rev(result, body.rev)
-        if [[w["start"], w["end"]] for w in result["words"]] != key[1]:
+        if [[w["start"], w["end"]] for w in result["words"]] != spans:
             raise HTTPException(409, "그 사이 대화가 바뀌었어요. 화면을 새로 고친 뒤 다시 해 주세요")
         old, cache = {**result}, {(ln.get("lang"), ln["text"]): ln["tr"] for ln in result["lines"] if ln.get("tr")}
         fields, count = voices.apply(entry, result, result, people, wins, embs, body.little)

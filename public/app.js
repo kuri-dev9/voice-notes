@@ -95,20 +95,72 @@ function showActivity(on) {
   }, recordOnly ? 200 : 80);
 }
 
+// ---------- 진행 막대 ----------
+// pct를 알 때만 채우고, 모르면 움직이기만 한다 (어림한 %를 지어내지 않는다). 몇 초마다 다시 그려도 움직임이 이어지게 시작 위치를 시각에 맞춘다
+const pctOf = (done, total) => Math.min(100, Math.floor(done / total * 100));
+function barHtml(what, pct = null) {
+  const name = escapeHtml(what).replace(/"/g, "&quot;");
+  return pct == null ? `<div class="progress indet" role="progressbar" aria-label="${name}"><i style="animation-delay:-${Date.now() % 1400}ms"></i></div>`
+    : `<div class="progress" role="progressbar" aria-label="${name}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><i style="width:${pct}%"></i></div>`;
+}
+// 지난 시간. 1초마다 아래에서 글자만 바꾼다 (화면 읽기 프로그램이 초마다 읽지 않게 감춘다)
+const sinceText = at => { const s = Math.max(0, Math.floor((Date.now() - at) / 1000)); return (s < 60 ? `${s}초` : `${Math.floor(s / 60)}분 ${s % 60}초`) + " 지남"; };
+const sinceHtml = at => ` <span class="since" data-since="${at}" aria-hidden="true">· ${sinceText(at)}</span>`;
+setInterval(() => document.querySelectorAll("[data-since]").forEach(e => { e.textContent = "· " + sinceText(Number(e.dataset.since)); }), 1000);
+
+// 오래 걸릴 수 있는 일 하나의 막대. 1초 안에 끝나면 아예 보이지 않는다. 끝나면 end()를 부르고, 완료나 실패는 부른 쪽이 글로 알린다
+// at: 막대를 둘 곳 (after면 그 바로 아래). ask: 1초마다 {text, pct, at}을 묻는다. cancel: [취소]를 눌렀을 때
+function busyBar(at, text, { after = false, ask = null, cancel = null } = {}) {
+  const box = document.createElement("div"), from = Date.now();
+  box.className = "busy";
+  let timer, over = false, stopping = false, now = { text };
+  const draw = () => {
+    const t = stopping ? "취소하는 중" : now.text, pct = stopping || now.pct == null ? null : now.pct;
+    box.querySelector(".busy-now").innerHTML = `${barHtml(t, pct)}<div class="progress-text">${escapeHtml(t)}${pct == null ? "" : ` ${pct}%`}${sinceHtml(now.at || from)}</div>`;
+  };
+  const tick = async () => {
+    if (ask && !stopping) {
+      try { const n = await ask(); if (n) now = n; } catch { /* 다음에 다시 묻는다 */ }
+      if (over || !box.isConnected) return;
+      draw();
+    }
+    if (ask) timer = setTimeout(tick, 1000);
+  };
+  timer = setTimeout(() => {
+    if (!at.isConnected) return;  // 그 사이 화면이 바뀌었다
+    box.innerHTML = `<div class="busy-now"></div>${cancel ? `<button type="button" class="btn busy-stop">취소</button>` : ""}`;
+    draw();
+    if (after) at.after(box); else at.append(box);
+    const b = box.querySelector(".busy-stop");
+    if (b) b.addEventListener("click", async () => {
+      b.disabled = stopping = true;
+      draw();
+      try { await cancel(); } catch (e) { if (!over) { stopping = false; now = { text: e.message, at: now.at }; draw(); } }
+    });
+    tick();
+  }, 1000);
+  return () => { over = true; clearTimeout(timer); box.remove(); };
+}
+// 상태 글이 있는 곳마다 같은 막대를 둔다
+function statusBar(text) {
+  const ends = [...statusEls].map(e => busyBar(e, text, { after: true }));
+  return () => ends.forEach(f => f());
+}
+
+// 보고 있는 녹음의 일이 시작된 때. 새로고침해도 이어지게 서버가 준 지난 시간으로 세고, 서버가 모르면 처음 본 때부터 센다
+let stepRun = {};
+function stepSince(data) {
+  const at = Date.now() - (data.running_sec || 0) * 1000, known = data.running_sec != null;
+  if (stepRun.id !== data.id || (known ? Math.abs(stepRun.at - at) > 3000 : stepRun.st !== data.status)) stepRun = { id: data.id, st: data.status, at };
+  return sinceHtml(stepRun.at);
+}
+
 // 정밀 처리 진행 막대. 워커가 알려 준 받아쓴 초/받아쓸 초(말소리 구간만)로 그리고, 모르면 움직이는 막대만 보인다
 function progressHtml(data) {
-  if (data.waking) return `<div class="progress indet"><i></i></div><div class="progress-text">받아쓰기 준비 중...</div>`;
-  const p = data.progress;
-  if (!p || p.stage === "queued") {
-    const why = p ? "GPU 차례를 기다리는 중" : "다듬는 중";
-    return `<div class="progress indet"><i></i></div><div class="progress-text">${why}...</div>`;
-  }
-  if (p.stage === "diarize") {
-    return `<div class="progress"><i style="width:97%"></i></div><div class="progress-text">화자를 나누는 중...</div>`;
-  }
-  const pct = p.total ? Math.min(95, Math.round(p.done / p.total * 95)) : 0;
-  return `<div class="progress"><i style="width:${pct}%"></i></div>` +
-    `<div class="progress-text">다듬는 중 ${pct}% (말소리 ${Math.round(p.total)}초 중 ${Math.round(p.done)}초)</div>`;
+  const p = data.progress, pct = p && p.total && ["stt", "voices"].includes(p.stage) && !data.waking ? pctOf(p.done, p.total) : null;
+  const what = data.waking ? "받아쓰기 프로그램을 켜는 중" : !p ? "다듬는 중" : p.stage === "queued" ? "GPU 차례를 기다리는 중" : p.stage === "diarize" ? "화자를 나누는 중"
+    : p.stage === "voices" ? "등록한 목소리와 견주는 중" : "받아쓰는 중";
+  return `${barHtml(what, pct)}<div class="progress-text">${what}${pct == null ? "" : ` ${pct}%`}${pct != null && p.stage === "stt" ? ` (말소리 ${Math.round(p.total)}초 중 ${Math.round(p.done)}초)` : ""}${stepSince(data)}</div>`;
 }
 const transcriptCard = document.querySelector(".card-transcript");
 const summaryCard = document.querySelector(".card-summary");
@@ -426,12 +478,21 @@ drawSetNow();
 let workerOff = false, workerTimer = null;
 let server = null;  // 이 노트북에서만: 받아쓰기 프로그램·외부 주소의 상태 (GET /api/settings/server). 관리 프로그램이 꺼졌으면 manager가 거짓
 const srvState = name => (server && server.manager && server[name] ? server[name].state : "");
+// 켜고 끄는 중의 막대 (처음 본 때부터 센다)
+const srvSince = {};
+function srvBar(name) {
+  const st = srvState(name);
+  if (st !== "starting" && st !== "stopping") { delete srvSince[name]; return ""; }
+  if (!srvSince[name] || srvSince[name].st !== st) srvSince[name] = { st, at: Date.now() };
+  const what = st === "starting" ? "켜는 중" : "끄는 중";
+  return `<div class="busy">${barHtml(what)}<div class="progress-text">${what}${sinceHtml(srvSince[name].at)}</div></div>`;
+}
 function workerOffHtml(what = "녹음은 저장돼요.") {
   const on = srvState("worker") === "starting";
   return `<div class="off-row"><span><b>${on ? "받아쓰기 프로그램을 켜는 중이에요." : srvState("worker") === "failed" ? "받아쓰기 프로그램을 켜지 못했어요." : "받아쓰기 프로그램이 꺼져 있어요."}</b> ${on ? "1분쯤 걸릴 수 있어요." : what}${
     !canListen ? "<br>노트북의 [설정] → [기본]에서 켤 수 있어요." : !server || server.manager ? "" : "<br>켜려면 터미널의 voice-notes 폴더에서 <code>./vn.sh start</code>"}${
     srvState("worker") === "failed" ? `<br>${escapeHtml(server.worker.error || "")}` : ""}</span>${
-    canListen && server && server.manager ? `<button class="btn btn-primary srv-go" data-op="worker/start"${on ? " disabled" : ""}>${on ? "켜는 중..." : "켜기"}</button>` : ""}</div>`;
+    canListen && server && server.manager ? `<button class="btn btn-primary srv-go" data-op="worker/start"${on ? " disabled" : ""}>${on ? "켜는 중..." : "켜기"}</button>` : ""}${on ? srvBar("worker") : ""}</div>`;
 }
 async function loadServer() {
   if (!canListen) return null;
@@ -1109,6 +1170,7 @@ async function stopStream() {
   clog("stop", { sec: Math.round(rec.produced / TARGET_RATE) });
   releaseAudio();
   setStatus("마무리하는 중...");
+  const ended = statusBar("녹음을 마무리하는 중");
   newBtn.textContent = trRecBtn.textContent = "마무리하는 중…";
   recBtns.forEach(b => b.textContent = "마무리하는 중…");
   // 연결이 끊겨 있으면 다시 붙을 때까지 기다렸다가(남은 오디오를 먼저 보낸 뒤) 종료를 알린다
@@ -1132,6 +1194,7 @@ async function stopStream() {
   }
   if (rec.finalMsg) localStorage.removeItem("vn.active");  // 마무리 못 했으면 다음에 열 때 이어서/마무리할 수 있게 남긴다
   rec = null;
+  ended();
   flushNotes();
   bindNextNote(null);
   setRecordingUi(false);
@@ -1308,14 +1371,17 @@ trInstallBtn.addEventListener("click", async () => {
   trInstallBtn.disabled = true;
   trInstallBtn.textContent = `${LANG_NAME[lang] || lang} 언어팩 받는 중… (몇 분 걸릴 수 있어요)`;
   const form = new FormData(); form.append("lang", lang);
+  const ended = busyBar(trInstallBtn.parentElement, "언어팩을 받는 중", { after: true });
   try {
     const r = await fetch("/api/stt/install", { method: "POST", body: form });
     if (!r.ok) throw new Error(await r.text());
   } catch (e) {
+    ended();
     trInstallBtn.textContent = "언어팩을 받지 못했어요. 다시 눌러 주세요";
     trInstallBtn.disabled = false;
     return;
   }
+  ended();
   refreshSttStatus();
 });
 trLangsSel.addEventListener("change", refreshSttStatus);
@@ -1763,6 +1829,7 @@ async function openTermCheck(data) {
   setResultView("transcript");
   box.innerHTML = `<div class="tc-panel">바꿀 곳을 찾는 중...</div>`;
   box.scrollIntoView({ block: "start" });
+  busyBar(box.firstElementChild, "용어집과 견주는 중");  // 결과로 칸을 바꾸면 막대도 사라진다
   let items;
   try { ({ items } = await safeFetchJson(`/api/recordings/${data.id}/termcheck`)); }
   catch (e) { box.innerHTML = `<div class="tc-panel">찾지 못했어요: ${escapeHtml(e.message)}</div>`; return; }
@@ -1832,6 +1899,7 @@ async function loadSuspects(data) {
   const box = transcriptEl.querySelector(".sus-list");
   const open = susOpen === data.id;
   box.innerHTML = limit || !open ? "" : `<div class="tc-note">이상한 부분을 찾는 중...</div>`;
+  if (box.firstElementChild) busyBar(box.firstElementChild, "말소리와 글을 견주는 중");
   let d;
   try { d = await safeFetchJson(`/api/recordings/${data.id}/suspects`, undefined, 0); }
   catch (e) { if (box.isConnected && open) box.innerHTML = `<div class="tc-note">이상한 부분을 찾지 못했어요: ${escapeHtml(e.message)}</div>`; return; }
@@ -2013,6 +2081,7 @@ resultSpkSelect.addEventListener("change", async () => {
   form.append("num_speakers", resultSpkSelect.value);
   resultSpkSelect.disabled = true;
   setStatus("화자를 다시 묶는 중...");
+  const ended = busyBar(resultSpkEl, "화자를 다시 묶는 중");
   try {
     // 직접 정한 것이 있으면 먼저 바꾸지 않고 세어 보고, 이어 붙일 수 없는 것이 있으면 물어본다
     const d0 = viewedData || {}, t = { pins_lost: 0, names_dropped: [], texts_lost: 0 };
@@ -2040,7 +2109,7 @@ resultSpkSelect.addEventListener("change", async () => {
   } catch (e) {
     setStatus("화자 수 변경 실패: " + e.message);
     resultSpkSelect.disabled = false;
-  }
+  } finally { ended(); }
 });
 
 function renderResult(data) {
@@ -2105,6 +2174,7 @@ function renderResult(data) {
 }
 
 // ---------- 다음 단계: 텍스트로 만들기 → (화자·글 정리) → 요약 만들기 ----------
+const STEP_BAR = { finishing: "녹음을 마무리하는 중", converting: "소리를 뽑는 중", queued: "차례를 기다리는 중", summarizing: "요약하거나 번역하는 중" };
 function drawStep(data, opened) {
   const st = data.status;
   stepBar.hidden = !data.id || !!rec;
@@ -2122,8 +2192,8 @@ function drawStep(data, opened) {
       : st === "summarizing" ? (data.summary_wait ? "실시간 녹음이 끝나면 시작해요 (같은 GPU를 써서 기다려요)"
         : data.translating ? "외국어로 말한 줄을 한국어로 번역하는 중" : (tries.length ? `${escapeHtml(tries.map(t => t.name).join(", "))}가 안 돼서 ${escapeHtml(run.name)}로 만들고 있어요` : cli ? `${cli}로 요약하는 중` : "요약하는 중") + (data.summary_step ? ` (${data.summary_step.join("/")}단계)` : "")) : "";
     const stopping = data.stopping || stopNow === data.id;
-    stepBar.innerHTML = `<div class="nx">${stopping ? `<div class="progress indet"><i></i></div><div class="progress-text">멈추는 중...</div>` : st === "transcribing" ? `<b>녹음 전체를 들으며 글로 만드는 중이에요.</b>${progressHtml(data)}`
-      : `<div class="progress indet"><i></i></div><div class="progress-text">${why}...</div>${st === "summarizing" && failed ? `<span class="step-sub">${escapeHtml(failed)}</span>` : ""}`}</div>${st === "converting" || st === "finishing" ? "" : `<button class="btn job-stop"${stopping ? " disabled" : ""}>${stopping ? "멈추는 중..." : "중지"}</button>`}`;
+    stepBar.innerHTML = `<div class="nx">${stopping ? `${barHtml("멈추는 중")}<div class="progress-text">멈추는 중...</div>` : st === "transcribing" ? `<b>녹음 전체를 들으며 글로 만드는 중이에요.</b>${progressHtml(data)}`
+      : `${barHtml(STEP_BAR[st] || "처리하는 중")}<div class="progress-text">${why}${stepSince(data)}</div>${st === "summarizing" && failed ? `<span class="step-sub">${escapeHtml(failed)}</span>` : ""}`}</div>${st === "converting" || st === "finishing" ? "" : `<button class="btn job-stop"${stopping ? " disabled" : ""}>${stopping ? "멈추는 중..." : "중지"}</button>`}`;
     const sb = stepBar.querySelector(".job-stop");
     if (sb) sb.addEventListener("click", () => stopJob(data));
   } else if (st === "recorded") {
@@ -2756,18 +2826,21 @@ function finishOrphan(id) {
   pendingResume = null;
   bindNextNote(null);
   setStatus("마무리하는 중...");
-  const from = page;
+  const from = page, ended = statusBar("녹음을 마무리하는 중");
   const ws = new WebSocket(wsUrl({ resume: id }));
   ws.onmessage = ev => {
     const m = JSON.parse(ev.data);
     if (m.type === "session") ws.send(JSON.stringify({ type: "stop" }));
     else if (m.type === "final" || m.type === "error") {
       localStorage.removeItem("vn.active");
+      setStatus("");
       ws.close();
+      ended();
       loadHistory();
       if (page === from) openRecording(id);
     }
   };
+  ws.onclose = () => { ended(); if (statusEls[0].textContent === "마무리하는 중...") setStatus("연결이 끊겼어요. 받은 데까지는 서버가 곧 마무리해요."); };
 }
 
 checkResume();
@@ -2791,6 +2864,7 @@ function drawUpload(text, showRetry) {
     if (!upload) return;
     b.querySelector(".upload-name").textContent = `📄 ${upload.file.name} (${fmtSize(upload.size)})`;
     b.querySelector(".progress i").style.width = (upload.received / upload.size * 100).toFixed(1) + "%";
+    b.querySelector(".progress").setAttribute("aria-valuenow", pctOf(upload.received, upload.size));
     b.querySelector(".upload-text").textContent = text;
     b.querySelector(".upload-retry").hidden = !showRetry;
   });

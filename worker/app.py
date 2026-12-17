@@ -831,7 +831,8 @@ def stop_job(job: str, request: Request):
 
 @app.get("/progress/{job}")
 def progress(job: str):
-    """정밀 처리 진행. stage: queued(GPU 차례 기다림) | stt(받아쓰는 중, done/total 초) | diarize(화자 나누는 중)"""
+    """정밀 처리 진행. stage: queued(GPU 차례 기다림) | stt(받아쓰는 중, done/total 초) | diarize(화자 나누는 중)
+    | voices(등록한 목소리와 견줄 특징을 뽑는 중, done/total 창)"""
     p = PROGRESS.get(job)
     if p is None:
         raise HTTPException(404, "진행 중인 작업이 없어요")
@@ -989,6 +990,19 @@ class SpanRequest(BaseModel):
     job: str = ""              # 멈출 때 쓸 이름
 
 
+EMBED_PART = 32  # 이만큼씩 뽑을 때마다 진행을 알린다
+
+
+def _embed_parts(job: str, samples: np.ndarray, wins: list) -> np.ndarray:
+    """창을 몇 개씩 나눠 뽑으며 끝난 만큼을 PROGRESS에 적는다. 특징은 창마다 따로 뽑으므로 한 번에 뽑은 것과 같다"""
+    parts = []
+    for i in range(0, len(wins), EMBED_PART):
+        cancel.check()
+        _progress(job, i, len(wins), "voices")
+        parts.append(dz._embed(samples, wins[i:i + EMBED_PART]))
+    return np.concatenate(parts)
+
+
 @app.post("/embed_spans")
 def embed_spans(req: SpanRequest):
     """녹음의 고른 구간을 창으로 잘라 뽑은 목소리 특징. 등록한 목소리를 만들고 견줄 때 쓴다 (server/voices.py).
@@ -1007,11 +1021,13 @@ def embed_spans(req: SpanRequest):
         return {"windows": [], "dim": 0, "embeddings": ""}
     try:
         if dz.MODEL == "campp":
-            embs = cancel.run(req.job, dz._embed, samples, wins)
+            embs = cancel.run(req.job, _embed_parts, req.job, samples, wins)
         else:
-            embs = gpu.submit(cancel.run, req.job, dz._embed, samples, wins, priority="batch").result()
+            embs = gpu.submit(cancel.run, req.job, _embed_parts, req.job, samples, wins, priority="batch").result()
     except cancel.Cancelled:
         raise HTTPException(409, {"code": "stopped", "message": "멈췄어요"})
+    finally:
+        PROGRESS.pop(req.job, None)
     return {"windows": [[round(float(a), 3), round(float(b), 3)] for a, b in wins], "dim": int(embs.shape[1]),
             "embeddings": base64.b64encode(embs.astype("<f4").tobytes()).decode()}
 

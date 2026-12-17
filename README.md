@@ -89,6 +89,7 @@ PC와 폰 브라우저 양쪽에서 쓸 수 있도록 반응형으로 만들어�
   - 20초 넘게 모인 사람이 2명 이상이면, 그 뒤 텍스트를 만들 때 말마다 등록한 목소리와 견주어 화자를 정합니다. 없으면 지금까지처럼 목소리를 묶어 나눕니다.
   - 두 사람과 비슷한 줄과 1초보다 짧은 말(앞뒤 사람을 따름)에는 "확인 필요"가 붙고, 대화 위의 [모아 보기]에서 그 줄만 듣고 고칩니다. 누구와도 닮지 않으면 "모르는 목소리"로 묶습니다.
   - 이미 만든 회의는 ⋯ 메뉴의 "등록한 목소리로 다시 맞추기"를 누를 때만 바뀝니다. 온 사람을 고를 수 있고, 몇 줄이 바뀌는지 먼저 보여 줍니다. 직접 정한 줄과 직접 고친 글은 그대로이고 되돌릴 수 있습니다.
+    목소리를 살펴보는 동안 실제로 끝난 만큼을 막대로 보여 주고 취소할 수 있습니다. 창을 닫거나 새로고침해도 하던 일은 이어지고, 다시 누르면 새로 시작하지 않고 그 결과를 씁니다.
   - 저장은 `data/voices.json`(권한 600)에만 합니다. 목소리 특징은 화면·요약·Claude·Codex로 보내지 않습니다. 설정에서 구간마다 빼거나 다른 사람으로 바꾸고, 사람별로나 모두 지웁니다. 회의를 지워도 등록한 목소리는 남습니다.
   - 합성 대화 5개로 잰 낱말 화자 정확도(지금 방식 → 등록): 가까이 92.1 → 99.6%, 멀리 83.7 → 98.2%, 빠르게 주고받는 대화 멀리 53.5 → 76.6% (`bench/scripts/spk_enroll_eval.py`).
     실제 회의에서는 아직 재지 않았고, "모르는 목소리"의 기준(`server/voices.py`의 `UNKNOWN`)은 어림값입니다.
@@ -477,7 +478,7 @@ voice-notes/
 | `POST /api/recordings/{id}/summary/{brief\|detail}/{undo\|first\|kept\|asis}` | 바로 전으로 / 처음 만든 요약으로 / 보관한 요약과 맞바꾸기 / 간략 그대로 두기 |
 | `POST /api/recordings/{id}/restore` | 다시 처리하기 전 결과로 되돌리기 |
 | `POST /api/recordings/{id}/speakers` | 녹음 후 화자 수 바꾸기 (`num_speakers`, 0이면 자동). 다시 받아쓰지 않음. `dry=true`면 바꾸지 않고 이어지지 않는 것만 셈 |
-| `POST /api/recordings/{id}/voices/{open\|more\|clip\|match}` | 들려줄 구간 준비 / 다 모인 사람의 구간 더 보기 / 구간을 한 사람으로 저장·넘기기 / 등록한 목소리로 다시 맞추기 (`dry`면 세기만) |
+| `POST /api/recordings/{id}/voices/{open\|more\|clip\|match\|progress\|cancel}` | 들려줄 구간 준비 / 다 모인 사람의 구간 더 보기 / 구간을 한 사람으로 저장·넘기기 / 등록한 목소리로 다시 맞추기 (`dry`면 세기만) / 몇 %까지 살펴봤는지(GET, `kind=open\|match`) / 취소 |
 | `GET·DELETE /api/voices`, `POST …/rename`, `POST …/clips/{id}` | 등록한 목소리 보기·지우기(`name`) / 이름 바꾸기 / 구간 옮기기·빼기 (localhost에서만) |
 | `GET /api/recordings/{id}/translation` | 실시간 번역 녹음의 번역 결과 (번역 녹음이 아니면 404) |
 | `GET /api/glossary`, `POST /api/glossary/terms`, `DELETE /api/glossary/terms/{term}` | 용어집 보기·추가·삭제 |

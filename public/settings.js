@@ -52,14 +52,17 @@ function openSettings(tab = setTab) {
   if (tab === "phone") return drawPhone();
   if (!canListen) { setBody.innerHTML = `<div class="set-card"><p>AI 연결과 모델은 이 노트북에서 localhost 주소로 열었을 때만 보고 바꿀 수 있어요.</p>${engineNow ? `<p class="sub">지금 요약에 쓰는 모델: ${escapeHtml(engineText())}</p>` : ""}</div>`; return; }
   setBody.innerHTML = `<div class="empty-hint">확인하는 중...</div>`;
+  busyBar(setBody.firstElementChild, "연결과 모델을 확인하는 중");
   (tab === "ai" ? drawAi() : drawModels()).catch(e => { if (setTab === tab) setBody.innerHTML = `<p class="error-text">설정을 읽지 못했어요: ${escapeHtml(e.message)}</p>`; });
 }
-// 바꾸기 하나: 서버에 보내고, 성공하면 다시 그린다
-async function setDo(btn, req, done, after = () => openSettings()) {
+// 바꾸기 하나: 서버에 보내고, 성공하면 다시 그린다. what: 오래 걸릴 때 막대에 적을 글
+async function setDo(btn, req, done, after = () => openSettings(), what = "처리하는 중") {
   const t = btn && btn.textContent;
+  const ended = btn && btn.parentElement ? busyBar(btn.closest(".set-btns, form, label") || btn, what, { after: true }) : () => {};
   if (btn) { btn.disabled = true; if (btn.matches("button")) btn.textContent = "잠시만요..."; }
   try {
     const d = await req();
+    ended();
     if (d && "summary" in d) {
       takeSettings(d);
       if (!rec) { refreshNotesEngine(); refreshSttStatus(); }  // 녹음 중이면 그 녹음이 쓰는 것을 그대로 보인다
@@ -67,6 +70,7 @@ async function setDo(btn, req, done, after = () => openSettings()) {
     if (done) setStatus(done);
     await after(d);
   } catch (e) {
+    ended();
     setStatus(e.message);
     if (btn && btn.isConnected) { btn.disabled = false; if (btn.matches("button")) btn.textContent = t; else openSettings(); }
   }
@@ -86,7 +90,7 @@ function drawServer() {
   if (!d) { box.innerHTML = `<p class="sub">서버 상태를 읽지 못했어요.</p>`; return; }
   const rest = { off: "쉬는 중 · 필요하면 저절로 켜져요", starting: "켜지는 중" };
   const row = (name, title, what, why) => `<div class="srv"><div><b>${title}</b> ${state(d[name].state === "on", (name === "worker" && d.manager && d.auto && rest[d[name].state]) || SRV_NAMES[d[name].state])}<span class="sub">${what}</span>${
-    d[name].error ? `<span class="error-text">${escapeHtml(d[name].error)}</span>` : ""}${why ? `<span class="sub">${why}</span>` : ""}</div>${srvBtn(d, name)}</div>`;
+    d[name].error ? `<span class="error-text">${escapeHtml(d[name].error)}</span>` : ""}${why ? `<span class="sub">${why}</span>` : ""}${srvBar(name)}</div>${srvBtn(d, name)}</div>`;
   const busy = name => (d.manager && d[name].state === "on" && d.busy[name] ? escapeHtml(d.busy[name]) : "");
   box.innerHTML = `${d.manager ? "" : `<p class="set-note">여기서 켜고 끄는 관리 프로그램이 꺼져 있어요. 터미널의 voice-notes 폴더에서 <code>./vn.sh start</code> 를 한 번 실행해 주세요.</p>`}
     ${row("worker", "받아쓰기 프로그램", "녹음할 때 글 보여 주기, 텍스트 만들기, 화자 구분, 번역, Claude·Codex 연결에 써요.", (d.auto ? "" : busy("worker")) + `<label class="srv-auto"><input type="checkbox"${d.auto ? " checked" : ""}> 쓸 때만 켜기 (다 쓰면 바로 꺼서 메모리를 비워요)</label>`)}
@@ -165,7 +169,7 @@ async function phoneNow() {
   $s(".ph-net").innerHTML = `<h2>2. 외부 주소 ${state(t.state === "on", { on: "켜짐", wait: "응답 없음", off: "꺼짐" }[t.state])}</h2>
     ${t.url ? `<div class="ph-url"><div class="ph-qr" role="img" aria-label="외부 주소 QR 코드">${t.qr}</div><div><p><a href="${attr(t.url)}" target="_blank" rel="noreferrer">${escapeHtml(t.url)}</a></p><button class="btn ph-copy">복사</button>
       <p class="sub">${t.state === "on" ? "휴대폰 카메라로 QR을 찍고 비밀번호를 넣으면 열려요. 같은 와이파이든 밖이든 같은 주소예요." : "방금 켰으면 몇 분 걸릴 수 있어요. 계속 이러면 껐다가 다시 켜 주세요."}</p></div></div>` : ""}
-    ${!d.password ? "<p>비밀번호를 먼저 정해 주세요. 그 전에는 외부 주소를 켤 수 없어요.</p>" : sv ? `${server.tunnel.error ? `<p class="error-text">${escapeHtml(server.tunnel.error)}</p>` : ""}<div class="set-btns">${srvBtn(server, "tunnel")}<span class="sub">${sv === "on" && server.busy.tunnel ? escapeHtml(server.busy.tunnel) : ""}</span></div>` : `<p>켜려면 터미널의 voice-notes 폴더에서 <code>./vn.sh start</code></p>`}
+    ${!d.password ? "<p>비밀번호를 먼저 정해 주세요. 그 전에는 외부 주소를 켤 수 없어요.</p>" : sv ? `${server.tunnel.error ? `<p class="error-text">${escapeHtml(server.tunnel.error)}</p>` : ""}<div class="set-btns">${srvBtn(server, "tunnel")}<span class="sub">${sv === "on" && server.busy.tunnel ? escapeHtml(server.busy.tunnel) : ""}</span></div>${srvBar("tunnel")}` : `<p>켜려면 터미널의 voice-notes 폴더에서 <code>./vn.sh start</code></p>`}
     <p class="sub">외부 주소는 새로 켤 때마다 바뀌어요. 소리 듣기, 음성 삭제, 설정, 게시는 이 노트북에서만 돼요.</p>`;
   if (t.url) $s(".ph-copy").addEventListener("click", async () => setStatus(await copyText(t.url) ? "주소를 복사했어요" : "복사하지 못했어요"));
   phoneTimer = setTimeout(phoneNow, sv === "starting" || sv === "stopping" ? 3000 : t.state === "on" ? 60000 : 10000);
@@ -301,7 +305,8 @@ async function drawAi(fresh) {
       <details><summary>켜는 방법</summary><p class="sub">실시간 번역을 인터넷의 모델로 하는 방식이에요. 화면에서는 켤 수 없어요. 프로그램 폴더의 <code>.env</code>에 <code>TRANSLATE_BACKEND=claude</code>(또는 <code>openai</code>)와 <code>${cloud[0][4]}</code>(또는 <code>${cloud[1][4]}</code>)를 적고 <code>./vn.sh restart --local</code> 로 다시 시작해요. 켜면 받아쓴 문장과 바로 앞 몇 줄, 용어가 그 회사로 가요. 소리는 보내지 않아요. 위의 Claude·Codex 연결과는 따로예요.</p></details></div>`;
 
   bindPick(now, ol);
-  $s(".ai-fresh").addEventListener("click", e => { e.target.disabled = true; e.target.textContent = "확인하는 중..."; drawAi(true).catch(x => setStatus(x.message)); });
+  $s(".ai-fresh").addEventListener("click", e => { e.target.disabled = true; e.target.textContent = "확인하는 중..."; const ended = busyBar(e.target.parentElement, "설치와 로그인을 확인하는 중", { after: true });
+    drawAi(true).catch(x => { setStatus(x.message); e.target.disabled = false; e.target.textContent = "설치·로그인 다시 확인"; }).finally(ended); });
   setBody.querySelectorAll("[data-cli]").forEach(card => {
     const name = card.dataset.cli, label = name === "claude" ? "Claude" : "Codex", on = (q, f) => { const b = card.querySelector(q); if (b) b.addEventListener("click", () => f(b)); };
     on(".cli-on", b => {
@@ -314,7 +319,7 @@ async function drawAi(fresh) {
       card.querySelector(".cli-out").textContent = `답이 왔어요${r.model ? ` · ${r.model}` : ""} · ${r.sec}초`;
       b.disabled = false;
       b.textContent = "연결 확인";
-    }));
+    }, "답을 기다리는 중"));
   });
   $s(".ol-url").addEventListener("submit", e => {
     e.preventDefault();
@@ -323,12 +328,12 @@ async function drawAi(fresh) {
       if (!x.message.startsWith("이 맥 밖의")) throw x;
       if (!confirm(`${url}\n\n이 맥 밖의 주소예요. 저장하면 요약·번역할 회의 글이 그 컴퓨터로 전송돼요. 바꿀까요?`)) throw new Error("주소를 바꾸지 않았어요");
       return put(true);
-    }), "Ollama 주소를 저장했어요. 다음 요약·번역부터 써요.");
+    }), "Ollama 주소를 저장했어요. 다음 요약·번역부터 써요.", undefined, "연결을 확인하는 중");
   });
   $s(".ol-new").addEventListener("submit", e => {
     e.preventDefault();
     const name = e.target.name.value.trim(), b = e.target.querySelector("button");
-    if (name) setDo(b, () => safeFetchJson(`${SET}/ollama/size?name=${encodeURIComponent(name)}`, undefined, 0), "", r => { b.disabled = false; b.textContent = "크기 확인"; drawLook(r); });
+    if (name) setDo(b, () => safeFetchJson(`${SET}/ollama/size?name=${encodeURIComponent(name)}`, undefined, 0), "", r => { b.disabled = false; b.textContent = "크기 확인"; drawLook(r); }, "크기를 확인하는 중");
   });
   if (pull.state) drawPull(pull);
 }
@@ -341,11 +346,11 @@ function drawLook(r) {
   $s(".ol-get").addEventListener("click", e => setDo(e.target, () => safeFetchJson(SET + "/ollama/pull", jsonReq("POST", { name: r.name }), 0), "", drawPull));
 }
 function drawPull(p) {
-  const box = $s(".ol-look"), pct = p.total ? Math.min(100, Math.floor(p.done / p.total * 100)) : 0;
+  const box = $s(".ol-look"), pct = p.total ? pctOf(p.done, p.total) : null;
   if (!box || setTab !== "ai" || page !== "settings") return;
   const end = { done: "다 받았어요. 맨 위에서 고를 수 있어요.", stopped: "받기를 취소했어요. 다시 받으면 이어서 받아요.", error: `받지 못했어요: ${p.error || ""}` }[p.state];
   box.innerHTML = `<div class="ol-box" role="status"><b>${escapeHtml(p.name)}</b>${end ? `<p${p.state === "error" ? ` class="error-text"` : ""}>${escapeHtml(end)}</p>`
-    : `<div class="progress"><i style="width:${pct}%"></i></div><p class="sub">${gb(p.done)} / ${gb(p.total)} (${pct}%)</p><div class="set-btns"><button class="btn ol-stop">취소</button></div>`}</div>`;
+    : `${barHtml("모델 받기", pct)}<p class="sub">${pct == null ? "받을 준비를 하는 중" : `${gb(p.done)} / ${gb(p.total)} (${pct}%)`}</p><div class="set-btns"><button class="btn ol-stop">취소</button></div>`}</div>`;
   if (end) return;
   box.querySelector(".ol-stop").addEventListener("click", e => setDo(e.target, () => safeFetchJson(SET + "/ollama/pull", { method: "DELETE" }, 0), "", () => {}));
   pullTimer = setTimeout(async () => {
