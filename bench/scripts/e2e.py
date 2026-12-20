@@ -4,6 +4,7 @@
 monitor.sh의 자원 기록과 맞춰볼 수 있게 한다.
 사용법: python e2e.py <webm> <정답 json> <출력 json> [num_speakers=0]
 """
+import model_guard  # noqa: F401  실제 모델은 BENCH_ALLOW_MODELS=1일 때만 (사용자 허락 뒤)
 import json
 import re
 import sys

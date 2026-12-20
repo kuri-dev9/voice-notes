@@ -6,6 +6,7 @@
 
 사용법: python pick_window.py <오디오> <vtt 또는 -> <정밀 처리 결과 저장 json> [분=5]
 """
+import model_guard  # noqa: F401  실제 모델은 BENCH_ALLOW_MODELS=1일 때만 (사용자 허락 뒤)
 import json
 import re
 import subprocess

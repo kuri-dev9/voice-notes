@@ -2,6 +2,7 @@
 워커 설정(WORKER_PRECISE_VAD 등)을 바꿔 두 번 돌리고 비교한다.
 사용법: python precise_compare.py <결과 json> <이름=wav[:정답json]> ...
 """
+import model_guard  # noqa: F401  실제 모델은 BENCH_ALLOW_MODELS=1일 때만 (사용자 허락 뒤)
 import collections
 import json
 import re

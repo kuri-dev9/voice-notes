@@ -957,10 +957,13 @@ def speech(path: str = Form(...)):
 
 
 @app.post("/embed")
-def embed(audio: UploadFile = File(...), priority: str = Form("live")):
-    """발화 하나의 화자 임베딩(정규화된 192차원). 실시간 화자 라벨링용."""
+def embed(audio: UploadFile = File(...), priority: str = Form("live"), cpu_only: bool = Form(False)):
+    """발화 하나의 화자 임베딩(정규화된 192차원). 실시간 화자 라벨링용.
+    cpu_only: GPU 차례에 넣지 않는다 (실시간 번역 녹음은 GPU를 번역 모델에 비워 둔다). 화자 모델이 CPU용이 아니면 409"""
     if not ready:
         raise HTTPException(503, "모델 로딩 중")
+    if cpu_only and dz.MODEL != "campp":
+        raise HTTPException(409, "화자 모델이 CPU용(campp)이 아니에요")
     samples = load_audio(audio.file.read(), Path(audio.filename or "").suffix)
     # 기본 모델(campp)은 CPU에서 돈다. GPU 차례에 세우면 Whisper와 gemma 뒤에서 10초 넘게 기다렸다
     vec = dz.embed_one(samples) if dz.MODEL == "campp" else gpu.submit(dz.embed_one, samples, priority=priority).result()

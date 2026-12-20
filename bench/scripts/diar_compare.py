@@ -10,6 +10,7 @@
 - DER: 10ms 단위. (놓친 말 + 없는 말 + 다른 사람으로 붙인 말) / 정답 말 시간. 겹침 허용 범위(collar) 없음
 사용법: worker/.venv/bin/python bench/scripts/diar_compare.py <cache 폴더> <출력 json> <이름=wav=정답json>...
 """
+import model_guard  # noqa: F401  실제 모델은 BENCH_ALLOW_MODELS=1일 때만 (사용자 허락 뒤)
 import json
 import sys
 import time

@@ -7,6 +7,7 @@
 
 사용법: python denoise_test.py <이름,...>
 """
+import model_guard  # noqa: F401  실제 모델은 BENCH_ALLOW_MODELS=1일 때만 (사용자 허락 뒤)
 import io
 import json
 import re

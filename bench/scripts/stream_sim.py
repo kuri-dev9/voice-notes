@@ -18,6 +18,7 @@
 - --no-post: 멈춘 뒤 "텍스트로 만들기"를 하지 않는다. 실시간 결과만 재고 정밀 결과는 비운다
 - --light: 번역 녹음 '가볍게(번역 속도 우선)'를 켜고 시작한다 (서버 light=1)
 """
+import model_guard  # noqa: F401  실제 모델은 BENCH_ALLOW_MODELS=1일 때만 (사용자 허락 뒤)
 import asyncio
 import json
 import re

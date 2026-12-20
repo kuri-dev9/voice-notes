@@ -8,6 +8,7 @@
 사용법: PLAYWRIGHT_BROWSERS_PATH=bench/.pw/browsers bench/.pw/venv/bin/python bench/scripts/upload_check.py <파일 폴더> [--big 큰파일] [--tunnel URL]
 마지막 줄에 만든 녹음 id를 출력한다 (시험 뒤 지우기용).
 """
+import model_guard  # noqa: F401  실제 모델은 BENCH_ALLOW_MODELS=1일 때만 (사용자 허락 뒤)
 import base64
 import json
 import sys

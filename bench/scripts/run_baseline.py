@@ -3,6 +3,7 @@
 voice-notes 컨테이너 이미지 안에서 실행한다.
 사용법: python run_baseline.py <testset 디렉터리> <출력 json> <모델명>
 """
+import model_guard  # noqa: F401  실제 모델은 BENCH_ALLOW_MODELS=1일 때만 (사용자 허락 뒤)
 import json
 import sys
 import time

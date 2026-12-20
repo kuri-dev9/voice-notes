@@ -3,6 +3,7 @@
 사용법: OLLAMA_URL=http://localhost:11434 python bench/scripts/summary_check.py <전사 txt 또는 워커 결과 json>... [--out 폴더]
 json이면 앱과 같은 방식(화자 2명 이상이면 [화자 N] 줄)으로 전사 글을 만든다.
 """
+import model_guard  # noqa: F401  실제 모델은 BENCH_ALLOW_MODELS=1일 때만 (사용자 허락 뒤)
 import json
 import sys
 from datetime import date

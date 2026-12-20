@@ -5,6 +5,7 @@
 
 사용법: python glossary_compare.py <용어집A json> <용어집B json> <wav:정답json> ...
 """
+import model_guard  # noqa: F401  실제 모델은 BENCH_ALLOW_MODELS=1일 때만 (사용자 허락 뒤)
 import collections
 import json
 import re

@@ -1,6 +1,7 @@
 """Zipformer 스트리밍 모델로 wav 하나를 100ms씩 넣으며 전사해 {"text": ...} json으로 저장한다.
 사용법: python zipformer_file.py <모델 디렉터리> <변형(chunk-16 등, 없으면 "")> <wav> <출력 json>
 """
+import model_guard  # noqa: F401  실제 모델은 BENCH_ALLOW_MODELS=1일 때만 (사용자 허락 뒤)
 import json
 import sys
 from pathlib import Path

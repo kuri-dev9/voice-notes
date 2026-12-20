@@ -2605,7 +2605,7 @@ async def finalize_stream(sess: StreamSession) -> None:
 
 
 async def finalize_translate(sess: StreamSession) -> None:
-    keep = ("speaker", "start", "end", "text", "lang", "tr", "fix")
+    keep = ("speaker", "start", "end", "text", "lang", "tr", "fix", "nuance")
     lines = [{k: ln[k] for k in keep if k in ln} for ln in sess.lines]
     speakers = len({ln["speaker"] for ln in lines})
     result = {"text": " ".join(ln["text"] for ln in lines), "lines": lines, "speakers": speakers,
@@ -2618,13 +2618,15 @@ async def finalize_translate(sess: StreamSession) -> None:
     TRANSLATIONS_DIR.mkdir(parents=True, exist_ok=True)
     stats = sess.translation_summary()
     utts = [{k: u.get(k) for k in ("speaker", "start", "end", "text", "lang", "tr", "tr_lag", "draft", "draft_lag", "fix", "fixed",
-                                    "apple_text")}
+                                    "apple_text", "terms", "nuance", "spk_lag", "truncated")}
             for u in sess.utts]
     (TRANSLATIONS_DIR / f"{sess.id}.json").write_text(json.dumps(
         {"langs": sess.langs, "lines": lines, "utterances": utts, "stats": stats}, ensure_ascii=False, indent=1), encoding="utf-8")
     sess._close_zero()
     entry = dict(get_meta(sess.id) or {"id": sess.id, "created_at": utc_now()})
     # 실시간 결과(원문·번역)가 그대로 최종 결과다 (한국어 정밀 처리를 하면 영어 줄이 망가진다). 요약은 버튼으로 만든다
+    if sess.names:  # 등록한 목소리로 붙인 이름 (이미 정한 이름은 그대로 둔다)
+        entry["speaker_names"] = {str(k): v for k, v in sess.names.items()} | (entry.get("speaker_names") or {})
     entry.update(status="done", processed_at=utc_now(), duration=round(sess.now, 3), speakers=speakers,
                  muted=sess.muted or None, gaps=sess.gaps or None, translation=stats,
                  live_stats={**sess.stats, "stt_sec": round(sess.stats["stt_sec"], 2),
@@ -2735,7 +2737,8 @@ async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_
         sess = StreamSession(rec_id, RECORDINGS_DIR / f"{rec_id}.pcm", WORKER_URL, num_speakers, spk_sim,
                              glossary=glossary(), terms=GLOSSARY.load()["terms"], record_only=record_only,
                              translate=pair, engine=eng, tr_glossary=bool(glossary_on),
-                             refine=None if refine < 0 else bool(refine))
+                             refine=None if refine < 0 else bool(refine),
+                             people=VOICES.ready() if pair else None)
         sess.set_light(light)  # 가볍게 (번역 속도 우선): 한·일(+영어)만, 녹음 중에도 {"type": "light"}로 바꾼다
         SESSIONS[rec_id] = sess  # 이때부터 워커가 저절로 꺼지지 않는다
         if pair:

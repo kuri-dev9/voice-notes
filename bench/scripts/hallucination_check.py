@@ -4,6 +4,7 @@
 이전 결과(data/transcripts/<id>.json)를 주면 고치기 전 줄과 나란히 보여 준다.
 워커를 WORKER_HALLUCINATION_FILTER=0으로 띄우면 거르기 전 결과를 다시 만들 수 있다.
 """
+import model_guard  # noqa: F401  실제 모델은 BENCH_ALLOW_MODELS=1일 때만 (사용자 허락 뒤)
 import json
 import sys
 from pathlib import Path

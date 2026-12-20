@@ -7,6 +7,7 @@ CER은 사람이 만든 자막 기준이다. 자막은 말을 다듬어 적은 �
 사용법: python acoustic_table.py <이름,...> [흉내 낸 세트 폴더 이름=.]   (acoustic/<폴더>/<이름>.wav, clean/<이름>.wav)
 결과는 bench/results/acoustic/table_<이름>.json에 저장한다.
 """
+import model_guard  # noqa: F401  실제 모델은 BENCH_ALLOW_MODELS=1일 때만 (사용자 허락 뒤)
 import json
 import re
 import sys

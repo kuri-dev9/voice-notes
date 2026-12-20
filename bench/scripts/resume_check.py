@@ -10,6 +10,7 @@
 사용법: PLAYWRIGHT_BROWSERS_PATH=bench/.pw/browsers bench/.pw/venv/bin/python bench/scripts/resume_check.py <wav> <스크린샷 폴더>
 마지막 줄에 만든 녹음 id를 출력한다 (시험 뒤 지우기용).
 """
+import model_guard  # noqa: F401  실제 모델은 BENCH_ALLOW_MODELS=1일 때만 (사용자 허락 뒤)
 import json
 import sys
 import time

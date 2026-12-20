@@ -6,6 +6,7 @@
 
 사용법: python eval_diar.py <wav> <정답 json> [num_speakers=0] [spk_threshold=0] [--save 결과.json]
 """
+import model_guard  # noqa: F401  실제 모델은 BENCH_ALLOW_MODELS=1일 때만 (사용자 허락 뒤)
 import json
 import re
 import sys

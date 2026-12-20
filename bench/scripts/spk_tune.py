@@ -2,6 +2,7 @@
 기준값·자투리 군집 규칙별로 화자 수와 정확도(시간 가중)를 본다.
 사용법: python spk_tune.py <wav:정답json>...
 """
+import model_guard  # noqa: F401  실제 모델은 BENCH_ALLOW_MODELS=1일 때만 (사용자 허락 뒤)
 import sys
 from pathlib import Path
 

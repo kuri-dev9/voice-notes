@@ -984,6 +984,7 @@ function connect(params, first) {
         rec.tentative = m.tentative;
         if (m.lang) rec.lang = m.lang;
         rec.draft = m.draft || "";
+        if (m.names) rec.names = m.names;
         if (m.engine && (m.engine !== rec.engine || m.engine_note !== rec.engineNote)) {
           const changed = rec.engine && m.engine !== rec.engine;
           rec.engine = m.engine; rec.engineNote = m.engine_note;
@@ -1287,9 +1288,9 @@ const trLightChk = document.querySelector(".tr-light-chk");
 const trLightNote = document.querySelector(".tr-light-note");
 trLightChk.checked = localStorage.getItem("vn.trlight") === "1";
 const drawLight = () => {
-  const ja = trLangsSel.value.includes("ja");
-  document.querySelector(".tr-light").hidden = !ja;
-  trLightNote.hidden = !(ja && trLightChk.checked);
+  // 이제 번역 녹음은 늘 가볍게 돈다 (Whisper 다시 받아쓰기·말하는 중 초벌 없음). 단추는 숨긴다
+  document.querySelector(".tr-light").hidden = true;
+  trLightNote.hidden = true;
 };
 trLightChk.addEventListener("change", () => {
   localStorage.setItem("vn.trlight", trLightChk.checked ? "1" : "0");
@@ -1392,9 +1393,9 @@ const statusObserver = new MutationObserver(() => { trStatusEl.textContent = sta
 if (statusEls[0]) statusObserver.observe(statusEls[0], { childList: true, characterData: true, subtree: true });
 
 function trLineHtml(speaker, srcHtml, lang, dstHtml, cls) {
-  const color = speaker ? speakerColorByNum(speaker) : "#c7c7cc";
+  const color = speaker ? speakerColorByNum(speaker) : "#c7c7cc", named = speaker && rec && rec.names && rec.names[speaker];
   return `<div class="tr-line${cls ? " " + cls : ""}" style="--c:${color}">
-    <div class="tr-src"><b>${speaker ? `화자 ${speaker}` : "…"}</b>${lang ? `<span class="tr-lang">${LANG_TAG[lang] || lang}</span>` : ""}${srcHtml}</div>
+    <div class="tr-src"><b>${named ? escapeHtml(named) : speaker ? `화자 ${speaker}` : "…"}</b>${lang ? `<span class="tr-lang">${LANG_TAG[lang] || lang}</span>` : ""}${srcHtml}</div>
     ${dstHtml}</div>`;
 }
 
@@ -1408,18 +1409,21 @@ function renderTranslate() {
   // 말한 순서대로: 확정 번역이 온 곳은 확정을, 아직인 곳은 그 자리에 초벌을 (초벌도 없으면 …)
   const partsHtml = parts => parts.map(([t, wait], i) => !wait ? escapeHtml(t)
     : `<span class="draft${i && parts[i - 1][1] ? " cont" : ""}">${escapeHtml(t || "…")}</span>`).join(" ");
+  // 숨은 뜻 (⚠): 일본어 회의 표현의 속뜻. 앞의 두 개만
+  const nuanceHtml = l => (l.nuance || []).slice(0, 2).map(n => `<div class="tr-nuance">⚠ ${escapeHtml(n.term)}: ${escapeHtml(n.note)}</div>`).join("");
   let html = rec.lines.map(l => {
     const parts = l.tr_parts || (l.tr ? [[l.tr, false]] : []);
-    return trLineHtml(l.speaker, escapeHtml(l.text), l.lang, parts.some(p => p[0])
-      ? `<div class="tr-dst">${partsHtml(parts)}</div>${fixHtml(l)}`
-      : `<div class="tr-dst pending">${l.tr_pending ? "번역 중…" : "(번역 없음)"}</div>`);
+    // 한국어는 받아쓰기만 한다 (번역 칸 없음)
+    return trLineHtml(l.speaker, escapeHtml(l.text), l.lang, l.lang === "ko" && !parts.some(p => p[0]) ? ""
+      : parts.some(p => p[0]) ? `<div class="tr-dst">${partsHtml(parts)}</div>${fixHtml(l)}${nuanceHtml(l)}`
+      : `<div class="tr-dst pending">${l.tr_pending ? "번역 중…" : "(번역 없음)"}</div>${nuanceHtml(l)}`);
   }).join("");
   const openText = rec.open.text ? escapeHtml(rec.open.text) : "";
   const tent = rec.tentative ? `<span class="tentative">${openText ? " " : ""}${escapeHtml(rec.tentative)}</span>` : "";
   if (openText || tent) {
     const last = rec.lines[rec.lines.length - 1];
     html += trLineHtml(rec.open.speaker || (last && last.speaker), openText + tent, rec.lang,
-      rec.draft ? draftHtml(rec.draft) : `<div class="tr-dst pending">말하는 중…</div>`, "live");
+      rec.draft ? draftHtml(rec.draft) : rec.lang === "ko" ? "" : `<div class="tr-dst pending">말하는 중…</div>`, "live");
   }
   trViewEl.innerHTML = html || `<div class="tr-hint">듣는 중... 말을 시작하면 여기에 원문과 번역이 나와요.</div>`;
   if (atBottom) trViewEl.scrollTop = trViewEl.scrollHeight;

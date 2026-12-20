@@ -1,5 +1,6 @@
 """목소리 등록 효과: 화자마다 정답 20초를 등록했다고 치고, 나머지 말을 지금 방식(창 묶기)과 비교한다 (CAM++만, CPU, 약 2분).
 "빠른" = 남은 말을 1~3초로 잘라 화자가 자주 바뀌게 섞은 것. 사용법: worker/.venv/bin/python bench/scripts/spk_enroll_eval.py"""
+import model_guard  # noqa: F401  실제 모델은 BENCH_ALLOW_MODELS=1일 때만 (사용자 허락 뒤)
 import sys,json,time,numpy as np,soundfile as sf
 sys.path.insert(0,'.')
 from worker import diarize as dz

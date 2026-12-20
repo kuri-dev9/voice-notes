@@ -11,6 +11,7 @@
 가드: LLM이 고친 것 중 소리가 비슷한 단어 바꿈만 받아들인 결과도 같이 잰다 (guard 참고)
 사용법: worker/.venv/bin/python llm_fix.py <결과.json> <정답.json> <fix|tr|fixtr|fixtr2> [--ctx 4] [--out x.json] [--rescore 앞서 낸 x.json]
 """
+import model_guard  # noqa: F401  실제 모델은 BENCH_ALLOW_MODELS=1일 때만 (사용자 허락 뒤)
 import ast
 import json
 import os

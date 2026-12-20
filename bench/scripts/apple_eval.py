@@ -13,6 +13,7 @@ locale에 "ko-KR+en-US"처럼 둘을 주면 도우미 두 개를 동시에 돌�
 - 언어 판정은 앞뒤 1초 다수결이라 실제보다 조금 낙관적일 수 있다
   (임시 결과에는 조각별 시간·신뢰도가 없어서, 고르는 데는 확정 결과만 쓴다. 도우미의 --finalize-silence로 자주 확정시킨다)
 """
+import model_guard  # noqa: F401  실제 모델은 BENCH_ALLOW_MODELS=1일 때만 (사용자 허락 뒤)
 import json
 import os
 import resource

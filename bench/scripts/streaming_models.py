@@ -3,6 +3,7 @@
 오디오를 100ms씩 넣으며 디코딩해서(실제 스트리밍과 같은 방식) CER과 처리 속도/CPU를 기록한다.
 사용법: python streaming_models.py <testset 디렉터리> <모델 디렉터리...>
 """
+import model_guard  # noqa: F401  실제 모델은 BENCH_ALLOW_MODELS=1일 때만 (사용자 허락 뒤)
 import json
 import re
 import resource

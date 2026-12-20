@@ -2,6 +2,7 @@
 내려받은 원본은 data/worker/models/hf_cache에 두고, 바꾼 뒤 지워도 된다 (토크나이저 파일은 바꾼 폴더에 같이 복사한다).
 사용법: python mt_convert.py [이름...]   (없으면 전부, 이미 바꾼 것은 건너뜀)
 """
+import model_guard  # noqa: F401  실제 모델은 BENCH_ALLOW_MODELS=1일 때만 (사용자 허락 뒤)
 import os
 import shutil
 import sys

@@ -3,6 +3,7 @@ Whisper가 고르게 할지(auto, 후보 ko·en, Apple 언어를 직전 언어�
 입력: stream_sim 결과 json(translate.utterances: start, end, lang, text)과 wav, 정답 json. 워커 /transcribe를 부른다.
 사용법: worker/.venv/bin/python refine_lang.py <stream_sim 결과.json> <wav> <정답.json>
 """
+import model_guard  # noqa: F401  실제 모델은 BENCH_ALLOW_MODELS=1일 때만 (사용자 허락 뒤)
 import io
 import json
 import sys

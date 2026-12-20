@@ -5,6 +5,7 @@
 
 사용법: python regroup_check.py <wav> <정답 json> <화자 수 목록, 예: 3,2,0> [--pre 녹음 전 화자 수] [--keep]
 """
+import model_guard  # noqa: F401  실제 모델은 BENCH_ALLOW_MODELS=1일 때만 (사용자 허락 뒤)
 import json
 import sys
 import time

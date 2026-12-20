@@ -2,6 +2,7 @@
 # 워커(/transcribe)로 시험 음성을 전사해 결과를 JSON으로 저장한다. HTTP 경로까지 포함해 실제 사용과 같은 조건.
 # 사용법: run_worker.sh <testset 디렉터리> <출력 json> [워커 URL]
 set -euo pipefail
+[ "${BENCH_ALLOW_MODELS:-}" = 1 ] || { echo "실제 Whisper를 부르는 시험이라 돌리지 않았어요. 사용자가 허락했을 때만 BENCH_ALLOW_MODELS=1 을 붙여 실행하세요." >&2; exit 1; }
 testset="$1"; out="$2"; url="${3:-http://127.0.0.1:8096}"
 tmp=$(mktemp -d)
 

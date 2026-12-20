@@ -4,6 +4,7 @@ gemma4(Ollama)도 같은 줄로 재서 나란히 둔다. --whisper면 번역을 
 사용법: python mt_bench.py <출력.json> [모델 이름...] [--gemma] [--whisper] [--threads 4]
 모델은 mt_convert.py가 data/worker/models/mt/<이름>에 둔 것. 정답 번역: bench/scripts/mt_refs.json
 """
+import model_guard  # noqa: F401  실제 모델은 BENCH_ALLOW_MODELS=1일 때만 (사용자 허락 뒤)
 import io
 import json
 import re

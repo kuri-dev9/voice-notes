@@ -6,6 +6,7 @@
 
 사용법: python per_utt_gpu.py <wav> <정답 json> [GAP=0.5]
 """
+import model_guard  # noqa: F401  실제 모델은 BENCH_ALLOW_MODELS=1일 때만 (사용자 허락 뒤)
 import io
 import json
 import re

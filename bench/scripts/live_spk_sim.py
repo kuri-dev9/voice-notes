@@ -6,6 +6,7 @@
 방식(variant)을 바꿔 가며 마지막 화자 수와 화자 정확도를 본다.
 사용법: worker/.venv/bin/python bench/scripts/live_spk_sim.py <cache 폴더> <이름=wav=정답json(없으면 비움)=녹음전인원>...
 """
+import model_guard  # noqa: F401  실제 모델은 BENCH_ALLOW_MODELS=1일 때만 (사용자 허락 뒤)
 import json
 import sys
 from pathlib import Path

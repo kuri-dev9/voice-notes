@@ -3,6 +3,7 @@ apple_eval.py가 저장한 원본(raw: 언어마다 결과 줄과 나온 시각 
 서버가 받는 것과 같은 확정 구간을 만든다. 서버의 확정 시각을 흉내 내 stt_metrics로 잰다.
 사용법: worker/.venv/bin/python apple_live_replay.py <apple_eval 결과.json> <정답 json>
 """
+import model_guard  # noqa: F401  실제 모델은 BENCH_ALLOW_MODELS=1일 때만 (사용자 허락 뒤)
 import json
 import os
 import sys

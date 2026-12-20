@@ -4,6 +4,7 @@
 정확도뿐 아니라 작은 변화에 결과가 흔들리는지(안정성)도 본다.
 사용법: python cluster_explore.py   (프로젝트 루트에서, 워커 venv로)
 """
+import model_guard  # noqa: F401  실제 모델은 BENCH_ALLOW_MODELS=1일 때만 (사용자 허락 뒤)
 import json
 import sys
 from pathlib import Path

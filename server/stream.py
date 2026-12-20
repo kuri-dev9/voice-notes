@@ -9,7 +9,6 @@
   온라인 군집화로 [화자 N]을 붙인다. 녹음 종료 후에는 전체를 다시 정밀 처리해서 교체한다.
 """
 import asyncio
-import difflib
 import io
 import os
 import re
@@ -21,7 +20,7 @@ from pathlib import Path
 import httpx
 import numpy as np
 
-from server import glossary_fix, spk_split
+from server import glossary_fix, live_tr, spk_split, term_match, voices
 from server import translate as tr
 
 SR = 16000
@@ -90,20 +89,6 @@ PAUSE_COMMIT = 0.45  # 번역 녹음: 이만큼 쉰 곳 앞의 받아쓰기는 �
 # 확인은 EOS_CHECK_SEC마다 워커 /vad(Silero, CPU)로 최근 소리만 본다
 EOS_GAP = float(os.environ.get("STREAM_EOS_GAP", "0.6"))
 EOS_CHECK_SEC = 0.5
-# 번역 녹음의 초벌 번역: 말하는 도중의 회색 문장을 이만큼마다 워커 /mt(Apple 번역, 안 되면 NLLB)로 미리 번역해 흐리게 보여 주고,
-# 발화가 확정되면 그 발화도 바로 초벌 번역해 gemma4 확정 번역이 올 때까지 보여 준다
-DRAFT_SEC = float(os.environ.get("STREAM_DRAFT_SEC", "1.5"))
-# 초벌 번역을 띄우는 조건. 여럿이 같이 보는 화면에서 잘못 들은 조각의 번역이 크게 뜨면 민망하다
-# (영어 엔진이 한국어 말의 첫소리만 듣고 낸 "She kill you"가 "그녀는 널 죽였어"로 떴다)
-DRAFT_MIN_WORDS = 3      # 말하는 중인 글이 이만큼 단어 이상일 때만 (띄어쓰기 단위)
-DRAFT_MIN_CHARS = 6      # 한국어·일본어·중국어는 글자(문자·숫자) 수로
-DRAFT_MIN_CONF = 0.6     # Apple 신뢰도를 알 때 이보다 낮으면 건너뛴다 (한국어 엔진이 영어 말을 받아쓴 확정 조각이 0.5~0.7)
-DRAFT_CHANGE = 0.8       # 같은 발화의 앞 초벌 원문과 이만큼 이상 닮고(글자 비율)
-DRAFT_GROW = 12          # 늘어난 글자가 이보다 적으면(영어 3단어쯤, 한국어는 DRAFT_MIN_CHARS) 새로 번역하지 않는다
-# 한·일(+영어) 회의: 말하는 중 초벌을 더 자주. 글자가 이만큼만 늘어도, 이 간격마다 새로 번역한다 (초벌은 gemma4가 쓰는 GPU 차례를 기다리지 않는다)
-FAST_DRAFT_SEC = float(os.environ.get("STREAM_FAST_DRAFT_SEC", "0.7"))
-FAST_DRAFT_GROW = 2
-_CJK_LANGS = {"ko", "ja", "zh"}
 # 다시 받아쓰지 않은 짧은 Apple 조각(REFINE_MIN_SEC 미만)이 신뢰도가 이보다 낮으면 지운다. 다른 언어 말 끝을 억지로
 # 받아쓴 것이었다 ("…Thursday instead." 뒤의 "tad"). 진짜 짧은 말은 높았다 ("알겠습니다." 1.0, "One more thing." 0.91)
 FRAG_MIN_CONF = 0.5
@@ -112,11 +97,6 @@ FRAG_MIN_CONF = 0.5
 TRANSLATE_TICK_SEC = float(os.environ.get("STREAM_TRANSLATE_TICK_SEC", "2.0"))
 SCRIPT_SPLIT_GAP = 0.25  # 번역 녹음: 이만큼 쉬고 글자(한글/라틴)가 바뀌면 발화를 나눈다
 FINISH_DRAFT_SEC = 5.0  # 녹음을 멈출 때 번역이 없는 발화의 초벌(Apple 번역)을 기다리는 최대 시간(초). 정식 번역은 기다리지 않는다
-# 밀림 방지 (한·일(+영어)만): 정식 번역 차례가 말 끝보다 이만큼 넘게 밀렸고 뒤에 새 발화가 기다리면, 그 발화는 초벌을
-# 보여 둔 채 미뤄 두고 가장 최근 발화부터 정식 번역한다. 미룬 발화는 번역이 다시 빨라지면(최근 BACKLOG_OK_SEC 안쪽) 최근 것부터,
-# 녹음이 끝날 때까지 못 한 발화는 초벌로 남긴다
-BACKLOG_SEC = float(os.environ.get("STREAM_BACKLOG_SEC", "15"))
-BACKLOG_OK_SEC = 4.0
 # 받아쓰기 엔진: apple(워커의 Apple SpeechAnalyzer, Neural Engine) | whisper(rolling, GPU). 고르는 건 app.py.
 # 일반 녹음(녹음·요약 탭)도 apple을 쓸 수 있다: 한국어(ko-KR) 하나만 돌리고, 다시 받아쓰기(혼합 방식)는 하지 않는다
 # (녹음 뒤 정밀 처리가 whisper로 다시 받아쓰므로). 화자 판별(임베딩)과 말 끝 감지는 번역 녹음과 같다.
@@ -160,6 +140,12 @@ TR_LINE_SEC = 20.0
 SPLIT_MIN_SEC = 5.0
 SPLIT_WAIT = 3.0
 SPK_FINISH_WAIT = 2.0  # 번역 녹음을 멈출 때 남은 화자 붙이기를 기다리는 최대 시간(초)
+# 번역 녹음(TongHae 방식): Apple 중간 결과의 글자가 이만큼 그대로면 그 앞까지 확정시킨다. 말 끝(쉼)을 못 찾는 시끄러운 곳에서도
+# 번역이 늦지 않게. 짧은 글자(한국어·일본어 4글자 미만, 영어 2단어 미만)는 나중에 지워지는 일이 있어 SHORT_WAIT_SEC까지 기다린다
+STABLE_SEC = float(os.environ.get("STREAM_STABLE_MS", "1000")) / 1000
+SHORT_WAIT_SEC = 3.0
+# 번역 녹음: 말이 끝나고 이만큼 넘게 지난 발화는 화자를 붙이지 않는다 (밀리면 건너뛰고 녹음이 끝난 뒤 정리에 맡긴다)
+SPK_LATE_SEC = 10.0
 
 
 def norm_word(w: str) -> str:
@@ -262,7 +248,7 @@ class StreamSession:
     def __init__(self, rec_id: str, pcm_path: Path, worker_url: str, num_speakers: int = 0,
                  spk_sim: float = 0.0, glossary: str = "", terms: list[dict] | None = None, record_only: bool = False,
                  translate: list[str] | None = None, engine: str = "whisper", tr_glossary: bool = True,
-                 refine: bool | None = None):
+                 refine: bool | None = None, people: dict | None = None):
         self.glossary = glossary
         # 받아쓰기 엔진. apple이 실패하면 녹음 중에 whisper(rolling)로 바꾸고 engine_note에 까닭을 남긴다.
         # 저전력(녹음만)은 받아쓰기를 하지 않으니 언제나 whisper로 둔다 (정밀 처리만)
@@ -280,36 +266,39 @@ class StreamSession:
         self.apple_out_at = 0.0            # Apple이 마지막으로 글자를 낸 때 (오디오 초)
         self.apple_eos_checked = 0.0
         self.next_start: float | None = None  # 지금 닫는 발화 바로 뒤에 이어지는 단어의 시작 (알 때만)
-        self.refine = APPLE_REFINE if refine is None else refine  # 혼합 방식 (Apple일 때만)
+        # 혼합 방식 (Apple일 때만). 번역 녹음은 쓰지 않는다: Whisper가 GPU를 두고 번역 모델과 다퉈 번역이 늦었다
+        self.refine = False if translate else APPLE_REFINE if refine is None else refine
         # 실시간 번역 녹음: 언어 쌍(예: ["ko", "en"]). None이면 일반 녹음이고 아래 번역 관련 상태는 쓰지 않는다
         self.langs = translate
         self.lang_cur = translate[0] if translate else "ko"  # 직전 언어 (감지가 흔들리면 이어받는다)
         self.lang_span = -1.0                                 # rolling: 마지막으로 언어를 감지한 말소리 구간의 시작(초)
         self.eos_checked = 0                                  # 말 끝 확인을 마지막으로 한 지점 (절대 샘플 수)
         self.draft = {"src": "", "tr": ""}                    # 말하는 중인 문장과 그 초벌 번역
-        self.draft_at = -DRAFT_SEC                            # 마지막으로 초벌 번역을 맡긴 시각 (오디오 초)
-        self.draft_busy = False
         self.draft_off = not translate                        # 워커에 초벌 번역 모델이 없으면 끈다
         self.tick_sec = TRANSLATE_TICK_SEC if translate else TICK_SEC
-        self.translator = tr.make_backend(worker_url) if translate else None
-        # 번역에 넣는 용어집. Apple 받아쓰기는 보정+번역을 같이 해서, 녹음별로 켰을 때만 넣는다 (시험에서 상관없는 통신 용어를
-        # 끼워 넣었다: "시제품" → "PoC")
-        self.tr_terms = [t["term"] for t in (terms or []) if t.get("term")] if tr_glossary or self.engine != "apple" else []
+        # 번역은 TongHae 방식 (server/live_tr.py): 한국어로만, 한 줄씩, 이 맥의 번역 모델 하나로
+        self.translator = (None if tr.BACKEND == "off" else live_tr.LiveTranslator()) if translate else None
+        # 이번 문장에서 걸린 용어만 번역에 넣는다 (server/term_match.py). 용어집을 끈 녹음은 금액과 숨은 뜻만
+        self.matcher = term_match.Matcher((terms or []) if tr_glossary else []) if translate else None
+        # 등록한 목소리 (이름 → 평균 특징). 있으면 번역 녹음의 화자를 그 목소리와 견주어 붙인다. 번호 1..n이 이 사람들이다
+        self.people = people or {}
+        self.voice_names = list(self.people)
+        self.voice_mat = np.stack([voices.unit(v) for v in self.people.values()]) if self.people else None
+        self.names: dict[int, str] = {}     # 화면에 보일 이름 (번호 → 등록한 이름)
+        self.spk_off = False                # 워커의 화자 모델이 CPU가 아니면 실시간 화자를 붙이지 않는다
+        self.stable = {"text": "", "at": 0.0, "sent": False}  # Apple 중간 결과가 그대로인 동안
         self.tr_queue: asyncio.Queue | None = None
         self.tr_task: asyncio.Task | None = None
         self.tr_dirty = False  # 번역이 새로 붙어 화면에 보낼 것이 있다
         self.tr_stats = {"count": 0, "errors": 0, "lags": [], "secs": [], "waits": [], "runs": [], "lang_detects": 0}
         # 한·일(+영어): Apple 글을 믿을 만하면 Whisper로 다시 받아쓰지 않고 바로 번역한다 (_apple_sure). 한·영은 발화마다
         # 다시 받아쓴다
-        self.fast_tr = bool(translate) and "ja" in translate
         # 번역 녹음: 글과 초벌을 먼저 내보내고 화자는 따로, 발화 순서대로 붙인다 (_speaker_loop)
         self.spk_queue: asyncio.Queue | None = None
         self.spk_task: asyncio.Task | None = None
         self.peek_task: asyncio.Task | None = None
         self.refine_jobs: dict[str, asyncio.Task] = {}  # 워커에 맡긴 다시 받아쓰기 (이름 → 일). 종료하면 멈추게 한다
         self.closing = False  # 종료를 눌렀다: 새로 다시 받아쓰거나 정식 번역을 맡기지 않는다
-        self.draft_sec = FAST_DRAFT_SEC if self.fast_tr else DRAFT_SEC
-        self.deferred: list[dict] = []  # 밀려서 미룬 발화 (초벌을 보여 두고 나중에 정식 번역)
         # 가볍게(번역 속도 우선, 한·일(+영어)만, 녹음 중에도 켜고 끔): Whisper 다시 받아쓰기·빈 구간 채우기·늘어진 단어 떼기와
         # 말하는 중 초벌을 끄고 Apple 글만으로 번역한다. gemma가 GPU를 혼자 쓴다. 밀림 방지가 미룬 줄의 초벌만 만든다
         self.light = False
@@ -436,7 +425,7 @@ class StreamSession:
         self.wake_failed, self.last_error, self.activity = False, None, "listening"
         if self.translator is not None and self.warm_task is None:
             self.warm_task = asyncio.create_task(self.translator.warmup())
-        if self.langs and not self.light:
+        if self.langs and self.translator is None:  # 번역 모델이 꺼져 있으면 Apple 번역을 쓴다
             self.mt_task = asyncio.create_task(self._warm_mt())
 
     # ---------- 워커 호출 ----------
@@ -487,8 +476,10 @@ class StreamSession:
         r = await self.http.post(
             f"{self.worker_url}/embed",
             files={"audio": ("utt.wav", wav_bytes(samples), "audio/wav")},
-            data={"priority": "live"},
+            data={"priority": "live", **({"cpu_only": "true"} if self.langs else {})},  # 번역 녹음은 GPU 차례에 넣지 않는다
         )
+        if r.status_code == 409 and self.langs:
+            self.spk_off = True
         r.raise_for_status()
         self.stats["embeds"] += 1
         return np.asarray(r.json()["embedding"], dtype=np.float32)
@@ -710,7 +701,11 @@ class StreamSession:
         다시 묶기도 여기서만 해서 둘이 엇갈리지 않는다"""
         while (u := await self.spk_queue.get()) is not None:
             for v in await self._split_utterance(u):
-                if v["end"] - v["start"] < MIN_EMBED_SEC and self.speakers.centroids:
+                if v["end"] - v["start"] < MIN_EMBED_SEC and (self.speakers.centroids or self.people):
+                    continue
+                if self.spk_off or self.now - v["end"] > SPK_LATE_SEC:
+                    # 밀렸다: 앞 발화의 화자로 두고 녹음이 끝난 뒤 정리에 맡긴다
+                    self.stats["spk_late"] = self.stats.get("spk_late", 0) + 1
                     continue
                 try:
                     v["emb"] = await self._embed(self.read_range(v["start"], v["end"]))
@@ -718,8 +713,23 @@ class StreamSession:
                     print(f"[voice-notes] {self.id} 화자 판별 실패 (앞 발화의 화자로 둔다): {e}")
                     self.stats["errors"] += 1
                     continue
-                self._set_speaker(self._pos(v), self.speakers.assign(v["emb"]))
-            await self._recluster()
+                self._set_speaker(self._pos(v), self._voice_speaker(v["emb"]) or self.speakers.assign(v["emb"]) + len(self.voice_names))
+                v["spk_lag"] = round(self.now - v["end"], 2)
+                self.stats.setdefault("spk_lags", []).append(v["spk_lag"])
+            if not self.people:  # 등록한 목소리로 붙인 번호는 다시 묶지 않는다
+                await self._recluster()
+
+    def _voice_speaker(self, emb: np.ndarray) -> int | None:
+        """등록한 목소리 가운데 뚜렷이 가장 닮은 사람의 번호 (없거나 애매하면 None: 지금 방식으로 붙인다)"""
+        if self.voice_mat is None:
+            return None
+        sims = self.voice_mat @ voices.unit(emb)
+        k = int(np.argmax(sims))
+        second = float(np.max(np.delete(sims, k))) if len(sims) > 1 else -1.0
+        if float(sims[k]) < voices.UNKNOWN or float(sims[k]) - second < voices.GAP:
+            return None
+        self.names[k + 1] = self.voice_names[k]
+        return k + 1
 
     def _pos(self, u: dict) -> int:
         """발화의 지금 자리 (앞 발화를 나누면 뒤로 밀린다)"""
@@ -782,10 +792,13 @@ class StreamSession:
 
     async def _peek_speaker(self, utt: list[dict]) -> None:
         """번역 녹음: 길어지는 발화의 임시 화자 (받아쓰기를 기다리게 하지 않는다)"""
+        if self.spk_off:
+            return
         try:
-            speaker = self.speakers.peek(await self._embed(self.read_range(utt[0]["start"], utt[-1]["end"])))
+            emb = await self._embed(self.read_range(utt[0]["start"], utt[-1]["end"]))
         except httpx.HTTPError:
             return
+        speaker = self._voice_speaker(emb) or self.speakers.peek(emb) + len(self.voice_names)
         if self.open_utt is utt:  # 그사이 발화가 끝났으면 버린다
             self.open_speaker = speaker
             self.tr_dirty = True
@@ -805,150 +818,99 @@ class StreamSession:
 
     # ---------- 실시간 번역 ----------
     def _queue_translation(self, u: dict, words: list[dict]) -> None:
-        """발화의 언어를 정하고(글자 수가 많은 쪽) 번역 차례에 넣는다. 다음 발화는 언어를 새로 감지한다."""
+        """발화의 언어를 정하고(글자 수가 많은 쪽) 번역 차례에 넣는다. 한국어 발화는 받아쓰기만 한다 (번역 없음)"""
         by_script = script_lang(u["text"], self.langs) if set(self.langs) in SCRIPT_PAIRS else None
         count: dict[str, int] = {}
         for w in words:
             count[w.get("lang", self.lang_cur)] = count.get(w.get("lang", self.lang_cur), 0) + len(norm_word(w["word"]))
         u["lang"] = by_script or (max(count, key=count.get) if count else self.lang_cur)
         u["tr"] = None
-        fill = u["text"] == FILL_TEXT
-        if self.translator is None or (not norm_word(u["text"]) and not fill):
-            u["tr"] = ""
-            return
-        # 확정 발화도 Apple 신뢰도가 낮으면(다른 언어 말을 억지로 받아쓴 것 등) 초벌 없이 확정 번역을 기다린다
         confs = [(w["conf"], len(norm_word(w["word"]))) for w in words if "conf" in w]
         n = sum(k for _, k in confs)
         if n:
             u["conf"] = round(sum(c * k for c, k in confs) / n, 3)
-        if not self.draft_off and not self.light and u.get("conf", 1.0) >= DRAFT_MIN_CONF and not fill:
-            self._draft_utterance(u)
+        if self._sent_already(u):
+            # 중간 결과로 먼저 보낸 글을 Apple이 다시 확정해 준 것: 글자로 견주어 두 번 번역하지 않는다
+            u["dup_text"], u["text"], u["tr"] = u["text"], "", ""
+            self.tr_stats["dropped"] = self.tr_stats.get("dropped", 0) + 1
+            return
+        if u["lang"] == "ko" or self.translator is None or not norm_word(u["text"]):
+            u["tr"] = ""
+            if u["lang"] == "ko" and self.translator is not None and norm_word(u["text"]):
+                self.translator.remember(u["text"], u["text"])  # 문맥으로만 쓴다
+            self.draft = {"src": "", "tr": ""}
+            return
         if self.closing:
             return
-        if self.engine == "apple" and self.refine and not self.light and u["end"] - u["start"] >= REFINE_MIN_SEC \
-                and not (self.fast_tr and self._apple_sure(u)):
-            # 말이 끝나자마자 시작해서, 번역(gemma)보다 먼저 GPU를 쓰게 한다. 번역은 이 결과를 기다렸다가 한다
-            u["refine"], u["stt_task"] = True, asyncio.create_task(self._refine(u))
         self.draft = {"src": "", "tr": ""}
         if self.tr_queue is None:
             self.tr_queue = asyncio.Queue()
             self.tr_task = asyncio.create_task(self._translate_loop())
-        if self._may_split(u):
-            u["words"], u["gate"] = words, asyncio.Event()
         self.tr_queue.put_nowait(u)
 
+    def _sent_already(self, u: dict) -> bool:
+        a = norm_word(u["text"])
+        if len(a) < 2:
+            return False
+        for v in self.utts[-4:-1]:
+            b = norm_word(v.get("text") or v.get("dup_text") or "")
+            if b and u["start"] - v["end"] < 1.0 and (a == b or b.endswith(a)):
+                return True
+        return False
+
     async def _translate_loop(self) -> None:
-        # 한 번에 하나씩, 확정된 순서대로 번역한다. 받아쓰기(틱)와는 따로 돌아서 번역이 늦어도 받아쓰기는 밀리지 않는다
-        rest: list[dict] = []  # 목소리가 바뀌어 나눈 발화의 나머지 조각
+        # 한 번에 하나씩, 확정된 순서대로 번역한다. 받아쓰기(틱)와는 따로 돌아서 번역이 늦어도 받아쓰기는 밀리지 않는다.
+        # 모델 예열이 끝난 뒤에 시작한다 (모델에 요청이 둘 겹치지 않게)
+        if self.warm_task is not None:
+            await asyncio.gather(self.warm_task, return_exceptions=True)
         while True:
-            if rest:
-                u = rest.pop(0)
-            elif self.deferred and self.tr_queue.empty() and self._tr_fast():
-                # 미룬 발화: 녹음 중에는 번역이 다시 빨라졌고 기다리는 새 발화가 없을 때만, 최근 것부터
-                u = self.deferred.pop()
-                self.tr_stats["backlog_done"] = self.tr_stats.get("backlog_done", 0) + 1
-            elif self.deferred:
-                try:  # 미룬 발화가 있으면 가끔 깨어나 다시 볼 수 있게
-                    u = await asyncio.wait_for(self.tr_queue.get(), 1.0)
-                except asyncio.TimeoutError:
-                    continue
-            else:
-                u = await self.tr_queue.get()
-            if self._behind(u):
-                # 밀렸다: 이 발화는 초벌을 보여 둔 채 미루고 다음(더 최근) 발화로
-                self.deferred.append(u)
-                self.tr_stats["deferred"] = self.tr_stats.get("deferred", 0) + 1
-                if not u.get("draft") and not self.draft_off and u["text"] != FILL_TEXT and norm_word(u["text"]):
-                    self._draft_utterance(u)
-                continue
-            if u.get("stt_task") is not None:
-                try:
-                    await u.pop("stt_task")
-                except Exception as e:  # 다시 받아쓰기가 어떻게 실패하든 Apple 글로 번역은 한다
-                    print(f"[voice-notes] {self.id} 발화 다시 받아쓰기 오류: {e}")
+            u = await self.tr_queue.get()
             if self._drop_noise(self._pos(u)):
                 self._rebuild_lines()
                 self.tr_dirty = True
                 continue
-            if "gate" in u:
-                try:
-                    await asyncio.wait_for(u.pop("gate").wait(), SPLIT_WAIT)
-                except asyncio.TimeoutError:
-                    pass
-                rest[:0] = u.pop("rest", [])
             await self._do_translate(self._pos(u))
 
     def set_light(self, on) -> bool:
-        light = bool(on) and self.fast_tr
-        if light != self.light:
-            self.light = light
-            self.tr_stats["light_toggles"] = self.tr_stats.get("light_toggles", 0) + 1
-            if light and self.draft["src"]:
-                self.draft = {"src": "", "tr": ""}  # 말하는 중 초벌을 바로 지운다
-                self.tr_dirty = True
-        return self.light
-
-    def _behind(self, u: dict) -> bool:
-        """밀림 방지: 정식 번역이 말 끝보다 BACKLOG_SEC 넘게 밀렸고 뒤에 기다리는 발화가 있다 (한·일(+영어)만)"""
-        return self.fast_tr and not self.tr_queue.empty() and self.now - u["end"] > BACKLOG_SEC
-
-    def _tr_fast(self) -> bool:
-        """최근 정식 번역 셋이 모두 BACKLOG_OK_SEC 안에 끝났다 (미룬 발화를 녹음 중에 채워도 새 발화가 덜 밀린다)"""
-        secs = self.tr_stats["secs"][-3:]
-        return bool(secs) and max(secs) < BACKLOG_OK_SEC
-
-    def _apple_sure(self, u: dict) -> bool:
-        """Apple 글을 믿고 Whisper로 다시 받아쓰지 않아도 될까. 놓친 구간 채우기, 늘어진 단어로 뗀 조각, 영어, 글자가 언어와
-        안 맞는 글, 신뢰도가 낮은 글은 다시 받아쓴다"""
-        if u["text"] == FILL_TEXT or u.get("conf", 1.0) < DRAFT_MIN_CONF:
-            return False
-        if u["lang"] not in self.apple_langs:
-            return False  # 한·일+영어의 영어: Apple에 영어 엔진이 없다
-        if script_lang(u["text"], self.apple_langs) != u["lang"]:
-            return False  # 글자가 언어와 안 맞는다 (한국어 엔진이 일본어 말을 한글로 받아쓴 것 등)
-        return not self._stretched({"word": u["text"], "start": u["start"], "end": u["end"], "conf": u.get("conf", 1.0)})
+        """예전 "가볍게" 단추. 이제 번역 녹음은 늘 가볍게 돈다 (Whisper 다시 받아쓰기·말하는 중 초벌 없음)"""
+        return False
 
     async def _do_translate(self, i: int) -> None:
         u = self.utts[i]
-        u["busy"] = True  # 이제부터는 나누지 않는다 (글과 번역의 짝)
-        src = u["lang"]
-        dst = tr.other_lang(src, self.langs)
-        ctx = [{"speaker": c["speaker"], "text": c["text"], "tr": c.get("tr")}
-               for c in self.utts[max(0, i - tr.CONTEXT_LINES):i]]
+        u["busy"] = True
+        found = self.matcher.correct(u["text"]) if self.matcher is not None else {}
+        u["terms"] = [t["term"] for t in found.get("terms") or []]
+        u["nuance"] = found.get("nuance") or []
+        if u["nuance"] or found.get("amounts"):
+            self._rebuild_lines()
+            self.tr_dirty = True
 
         def on_text(part: str) -> None:
-            # 클라우드 번역이 흘러 들어오는 대로 초벌 자리에 보여 준다 (확정 번역이 오면 바뀐다)
+            # 흘려 받는 대로 번역 자리에 보여 준다 (다 오면 확정)
             if u.get("tr") is None and part:
                 u["draft"], u["draft_part"] = part, True
                 self._rebuild_lines()
                 self.tr_dirty = True
         try:
-            # 보정+번역은 Apple 글을 그대로 번역할 때만 (다시 받아쓰지 않았거나 실패한 발화). Whisper로 다시
-            # 받아쓴 글을 LLM이 또 고치면 실제 대화 시험에서 좋아짐 1, 나빠짐 3("위민관"→"위문관", "본보"→"본보일보")이었고
-            # 번역만 1초쯤 늦었다
-            text, info = await self.translator.translate(u["text"], src, dst, ctx, self.tr_terms,
-                                                         fix=self.engine == "apple" and "apple_text" not in u,
-                                                         on_text=on_text)
-            u.pop("fix", None)
-            u.pop("fixed", None)
-            if info.get("fix"):
-                u["fix"], u["fixed"] = info["fix"], info["fixed"]
-                self.tr_stats["fixes"] = self.tr_stats.get("fixes", 0) + 1
-            if info.get("fallback"):
-                self.tr_stats["fallbacks"] = self.tr_stats.get("fallbacks", 0) + 1
+            text, info = await self.translator.translate(u["text"], u["lang"], found, on_text=on_text)
             self.tr_stats["count"] += 1
             self.tr_stats["secs"].append(info["sec"])
             if info.get("first") is not None:
                 self.tr_stats.setdefault("firsts", []).append(info["first"])
-            if info.get("wait") is not None:
-                self.tr_stats["waits"].append(info["wait"])
-                self.tr_stats["runs"].append(info["run"])
+            if info.get("truncated"):
+                u["truncated"] = True
+                self.tr_stats["truncated"] = self.tr_stats.get("truncated", 0) + 1
         except Exception as e:
-            print(f"[voice-notes] {self.id} 번역 실패: {e}")
+            # 번역 모델이 꺼졌거나 실패했다: 이 발화만 Apple 번역으로 (그것도 안 되면 빈 번역)
+            print(f"[voice-notes] {self.id} 번역 실패, Apple 번역으로: {e}")
             self.tr_stats["errors"] += 1
-            text = ""
+            text = (await self._mt(u["text"], u["lang"])) or ""
             u["tr_error"] = True
-        u["tr"], u["tr_lang"] = text, dst
+            if text:
+                u["tr_from_draft"] = True
+                self.tr_stats["fallbacks"] = self.tr_stats.get("fallbacks", 0) + 1
+        u["tr"], u["tr_lang"] = text, "ko"
+        u.pop("draft_part", None)
         # 말이 끝난 뒤(오디오 시각) 번역이 붙기까지 걸린 시간
         lag = round(self.now - u["end"], 2)
         self.tr_stats["lags"].append(lag)
@@ -982,93 +944,25 @@ class StreamSession:
         a, b = norm_word(u["text"]), norm_word(prev["text"])
         return bool(a) and "apple_text" in prev and u["start"] - prev["end"] < 0.5 and b.endswith(a)
 
-    async def _refine(self, u: dict) -> None:
-        """혼합 방식: 끝난 발화 구간만 Whisper로 다시 받아써서 원문을 바꾼다. 실패하거나 비면 Apple 글을 그대로 둔다"""
-        t0 = time.perf_counter()
-        job = f"{self.id}-{u['start']}"
-        self.refine_jobs[job] = asyncio.current_task()
-        a = max(0.0, u["start"] - REFINE_PAD, min(u.get("pad_lo") or 0.0, u["start"]))
-        b = u["end"] + REFINE_PAD
-        if u.get("pad_hi") is not None:
-            b = max(u["end"], min(b, u["pad_hi"]))
-        try:
-            r = await self.http.post(
-                f"{self.worker_url}/transcribe",
-                files={"audio": ("utt.wav", wav_bytes(self.read_range(a, b)), "audio/wav")},
-                data={"language": "auto", "languages": ",".join(self.langs), "lang_prev": u["lang"],
-                      "lang_switch": str(REFINE_SWITCH), "priority": "live", "job": job, "vad_gain": f"{self.vad_gain():.4f}"},
-                timeout=30)
-            r.raise_for_status()
-            out = r.json()
-        except (httpx.HTTPError, ValueError) as e:
-            print(f"[voice-notes] {self.id} 발화 다시 받아쓰기 실패 (Apple 글로 번역): {e}")
-            self.stats["refine_errors"] = self.stats.get("refine_errors", 0) + 1
-            return
-        finally:
-            self.refine_jobs.pop(job, None)
-        text = " ".join(seg["text"].strip() for seg in out.get("segments", [])
-                        if not (seg.get("no_speech_prob", 0) > 0.6 and seg.get("avg_logprob", 0) < -1.0)).strip()
-        self.stats["refines"] = self.stats.get("refines", 0) + 1
-        self.stats["refine_sec"] = round(self.stats.get("refine_sec", 0.0) + time.perf_counter() - t0, 3)
-        if not norm_word(text):
-            return
-        u["apple_text"], u["text"] = u["text"], text
-        if out.get("language") in self.langs:
-            u["lang"] = out["language"]
-        self._rebuild_lines()
-        self.tr_dirty = True
-
     # ---------- 초벌 번역 (워커 /mt: Apple 번역, 안 되면 NLLB) ----------
     async def _warm_mt(self) -> None:
         """이 녹음에서 쓸 언어쌍의 초벌 번역을 미리 준비시킨다 (첫 문장이 1초쯤 더 걸린다)"""
         try:
             await self.http.post(f"{self.worker_url}/mt/warm", timeout=30,
-                                 data={"pairs": ",".join(f"{x}>{tr.other_lang(x, self.langs)}" for x in self.langs)})
+                                 data={"pairs": ",".join(f"{x}>ko" for x in self.langs if x != "ko")})
         except (httpx.HTTPError, RuntimeError):  # RuntimeError: 그 사이 녹음이 끝나 연결을 닫았다
             pass
 
     async def _mt(self, text: str, src: str) -> str | None:
         try:
             r = await self.http.post(f"{self.worker_url}/mt", data={"text": text, "src": src,
-                                                                  "dst": tr.other_lang(src, self.langs)}, timeout=10)
+                                                                  "dst": "ko"}, timeout=10)
         except httpx.HTTPError:
             return None
         if r.status_code == 503:
             self.draft_off = True  # 모델이 없다: 이번 녹음은 초벌 번역 없이
             return None
         return r.json()["text"] if r.status_code == 200 else None
-
-    def _maybe_draft(self) -> None:
-        tent = self.tentative
-        if self.engine == "apple" and tent and not re.search(r"[.?!,。？！]\s*$", tent):
-            # Apple 임시 글의 마지막 단어는 아직 듣는 중일 수 있다: "move the dead"(→ deadline)가 "죽은 놈들을 옮기자"로 떴다
-            tent = tent.rsplit(None, 1)[0] if len(tent.split()) > 1 else ""
-        text = " ".join(x for x in ("".join(w["word"] for w in self.open_utt).strip(), tent) if x).strip()
-        if not norm_word(text):
-            if self.draft["src"]:
-                self.draft = {"src": "", "tr": ""}
-                self.tr_dirty = True
-            return
-        if self.draft_busy or text == self.draft["src"] or self.now - self.draft_at < self.draft_sec:
-            return
-        src_lang = self._live_lang()
-        if not self._draft_ok(text, src_lang):
-            return
-        self.draft_busy, self.draft_at = True, self.now
-        n_utts = len(self.utts)
-
-        async def run(src_lang: str):
-            out = await self._mt(text, src_lang)
-            self.draft_busy = False
-            cur = " ".join(x for x in ("".join(w["word"] for w in self.open_utt).strip(), self.tentative) if x).strip()
-            # 그 사이 발화가 확정돼 회색 문장이 없어졌거나 다음 발화로 넘어갔으면 버린다 (넘어간 뒤에 붙이면 앞 발화의 초벌이
-            # 새 발화 밑에 떴다: 한국어로 말하는 중인데 앞 일본어 줄의 한국어 초벌이 보였다)
-            if out is not None and cur and len(self.utts) == n_utts:
-                self.draft = {"src": text, "tr": out}
-                self.tr_dirty = True
-                self.tr_stats["drafts"] = self.tr_stats.get("drafts", 0) + 1
-
-        asyncio.create_task(run(src_lang))
 
     def _live_lang(self) -> str:
         """말하는 중인 글의 언어: Apple은 워커가 임시 글을 고른 언어, 확정 조각만 있으면 그 조각들의 언어"""
@@ -1080,38 +974,6 @@ class StreamSession:
         for w in self.open_utt:
             count[w.get("lang", self.lang_cur)] = count.get(w.get("lang", self.lang_cur), 0) + len(norm_word(w["word"]))
         return max(count, key=count.get) if count else self.lang_cur
-
-    def _draft_ok(self, text: str, lang: str) -> bool:
-        """말하는 중인 글을 초벌 번역해도 될까: 충분히 길고, 신뢰도가 낮지 않고, 같은 발화의 앞 초벌보다 크게 바뀌었을 때만"""
-        if lang in _CJK_LANGS:
-            if len(norm_word(text)) < DRAFT_MIN_CHARS:
-                return False
-        elif sum(1 for x in text.split() if norm_word(x)) < DRAFT_MIN_WORDS:
-            return False
-        # 글자가 언어와 안 맞으면(한국어 엔진이 영어 말을 로마자로 받아쓴 "Great Pe") 잘못 들은 것이다. 끝 세 단어도 따로
-        # 본다: 같은 발화의 확정된 한국어 뒤에 영어 말이 로마자로 붙으면 전체로는 한글이 많았다 ("…목표예요. Shes may Sounds ti")
-        for part in (text, " ".join(text.split()[-3:])):
-            hangul = sum(1 for c in part if "\uac00" <= c <= "\ud7a3")
-            letters = sum(1 for c in part if c.isalpha())
-            # 일본어: 한국어 엔진이 일본어 말을 한글로 받아쓴 것도 같은 식으로 거른다 (한글이 30% 넘으면)
-            if letters >= 3 and (hangul < 0.3 * letters if lang == "ko" else lang in ("en", "ja") and hangul > 0.3 * letters):
-                return False
-        if self.engine == "apple":
-            if self.tentative and not self.tentative_sure:
-                return False
-            # 확정 조각은 신뢰도가 있고, 임시 결과(도우미의 volatile)에는 없다
-            confs = [w["conf"] for w in self.open_utt if "conf" in w]
-            if confs and sum(confs) / len(confs) < DRAFT_MIN_CONF:
-                return False
-            if self.tentative_conf is not None and self.tentative_conf < DRAFT_MIN_CONF:
-                return False
-        prev = self.draft["src"]
-        grow = len(norm_word(text)) - len(norm_word(prev))
-        min_grow = FAST_DRAFT_GROW if self.fast_tr else DRAFT_MIN_CHARS if lang in _CJK_LANGS else DRAFT_GROW
-        if prev and grow < min_grow \
-                and difflib.SequenceMatcher(None, prev, text, autojunk=False).ratio() >= DRAFT_CHANGE:
-            return False
-        return True
 
     def _draft_utterance(self, u: dict) -> None:
         """확정된 발화를 바로 초벌 번역한다 (gemma4 확정 번역이 오기 전까지 보여 줄 것)"""
@@ -1185,9 +1047,10 @@ class StreamSession:
                 "refine": self.engine == "apple" and self.refine, "refines": self.stats.get("refines", 0),
                 "refine_sec_avg": round(self.stats.get("refine_sec", 0.0) / max(1, self.stats.get("refines", 0)), 2),
                 "lag_median": med(s["lags"]), "lag_p90": p90(s["lags"]),
-                "fast": self.fast_tr,
+                "stable_commits": self.stats.get("stable_commits", 0), "spk_late": self.stats.get("spk_late", 0),
+                "spk_lag_median": med(self.stats.get("spk_lags", [])), "truncated": s.get("truncated", 0),
                 "fallbacks": s.get("fallbacks", 0), "first_token_median": med(s.get("firsts", [])),
-                "light": self.light, "light_toggles": s.get("light_toggles", 0), "deferred": s.get("deferred", 0), "backlog_done": s.get("backlog_done", 0), "draft_left": s.get("draft_left", 0),
+                "draft_left": s.get("draft_left", 0),
                 "sec_median": med(s["secs"]), "wait_median": med(s["waits"]),
                 "gpu_sec": round(sum(s["runs"]), 2),  # Ollama가 GPU를 쓴 시간 합
                 "backend": getattr(self.translator, "name", None), "model": getattr(self.translator, "model", None)}
@@ -1254,6 +1117,8 @@ class StreamSession:
                 last["tr_pending"] = last["tr_pending"] or wait
                 if u.get("fix"):
                     last["fix"] = last.get("fix", []) + u["fix"]
+                if u.get("nuance"):  # 숨은 뜻 (⚠)
+                    last["nuance"] = [*last.get("nuance", []), *(n for n in u["nuance"] if n["id"] not in {x["id"] for x in last.get("nuance", [])})]
                 # 화면용: 발화 순서대로 [번역, 확정 전인가]. 확정이 없으면 초벌, 초벌도 없으면 빈 글
                 if wait or u["tr"]:
                     last["tr_parts"].append([(u.get("draft") or "") if wait else u["tr"], wait])
@@ -1295,7 +1160,7 @@ class StreamSession:
     async def _commit(self, words: list[dict]) -> None:
         for w in words:
             # 단어마다 본다: 앞뒤 한국어가 같은 확정 묶음으로 오면 그 사이 빈 구간을 묶음 첫 단어로는 못 찾았다
-            await self._fill_gap(w["start"])
+            await self._fill_gap(w["start"])  # 혼합 방식일 때만 (번역 녹음은 하지 않는다)
             gap = w["start"] - self.open_utt[-1]["end"] if self.open_utt else 0.0
             stretched = self._stretched(w)
             if self.open_utt and (stretched or gap > CHUNK_GAP
@@ -1425,10 +1290,7 @@ class StreamSession:
         """새 오디오를 반영한다. 화면에 보낼 변화가 있으면 True."""
         if not self.ready:
             return False
-        changed = await self._tick(force)
-        if not force and not self.draft_off and not self.light:
-            self._maybe_draft()
-        return changed
+        return await self._tick(force)
 
     async def _tick(self, force: bool = False) -> bool:
         if self.record_only:
@@ -1733,10 +1595,14 @@ class StreamSession:
         eos = await self._apple_eos()
         if self.engine != "apple":
             return False
+        due = None if eos or not self.langs else self._stable_due()
+        if due is not None:  # 중간 결과가 그대로였다: 글자가 마지막으로 바뀐 때까지 확정시킨다
+            self.apple_eos_at = max(self.apple_eos_at, due)
+            self.stats["stable_commits"] = self.stats.get("stable_commits", 0) + 1
         body, self.apple_pending = bytes(self.apple_pending), bytearray()
         try:
             r = await self.http.post(f"{self.worker_url}/live/{self.id}/audio", content=body,
-                                     params={"finalize": round(self.apple_eos_at + APPLE_EOS_PAD, 3) if eos else 0},
+                                     params={"finalize": round(self.apple_eos_at + APPLE_EOS_PAD, 3) if eos else round(due, 3) if due else 0},
                                      timeout=10)
         except httpx.HTTPError as e:
             await self._apple_fallback(f"Apple 받아쓰기 연결이 끊겼어요: {e}")
@@ -1744,9 +1610,10 @@ class StreamSession:
         if r.status_code != 200 or r.json().get("error"):
             await self._apple_fallback(f"Apple 받아쓰기 오류: {(r.json().get('error') if r.status_code == 200 else r.text)[:120]}")
             return False
-        if eos:
-            self.apple_close_at = self.apple_eos_at
-            self.stats["eos_commits"] = self.stats.get("eos_commits", 0) + 1
+        if eos or due is not None:
+            self.apple_close_at = self.apple_eos_at if eos else due
+            if eos:
+                self.stats["eos_commits"] = self.stats.get("eos_commits", 0) + 1
         res = r.json()
         self.stats["ticks"] += 1
         changed = await self._apple_commit(res["segments"])
@@ -1773,6 +1640,22 @@ class StreamSession:
             self.buf_start += keep / SR
         return changed
 
+    def _stable_due(self) -> float | None:
+        """번역 녹음: Apple 중간 결과의 글자가 STABLE_SEC(짧으면 SHORT_WAIT_SEC) 동안 그대로였으면 글자가 마지막으로 바뀐 때(오디오 초).
+        한 번 보낸 글자는 다시 보내지 않는다 (글자가 바뀔 때까지)"""
+        t = self.tentative.strip()
+        if t != self.stable["text"]:
+            self.stable = {"text": t, "at": self.now, "sent": False}
+            return None
+        if not norm_word(t) or self.stable["sent"]:
+            return None
+        lang = self.tentative_lang or self.lang_cur
+        short = len(t.split()) < 2 if lang == "en" else len(norm_word(t)) < 4
+        if self.now - self.stable["at"] < (SHORT_WAIT_SEC if short else STABLE_SEC):
+            return None
+        self.stable["sent"] = True
+        return self.stable["at"]
+
     async def _apple_commit(self, segments: list[dict]) -> bool:
         # 같은 소리를 두 번 주지 않는 건 워커가 맡는다. 여기서 확정 끝 시각으로 거르면, 한국어 쪽 단어가 영어 말소리까지
         # 길게 걸쳐 끝 시각이 뒤로 밀렸을 때 뒤이은 영어 단어가 버려졌다
@@ -1797,7 +1680,7 @@ class StreamSession:
             "open": {"speaker": self.open_speaker, "text": "".join(w["word"] for w in self.open_utt).strip()},
             "tentative": self.tentative,
             "engine": self.engine, "engine_note": self.engine_note,
-            **({"lang": self._live_lang(), "draft": self.draft["tr"], "light": self.light} if self.langs else {}),
+            **({"lang": self._live_lang(), "draft": self.draft["tr"], "names": self.names} if self.langs else {}),
             "audio_sec": round(self.now, 2),
             "committed_end": round(self.committed_end, 2),
         }

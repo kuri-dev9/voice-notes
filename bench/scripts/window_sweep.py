@@ -2,6 +2,7 @@
 
 사용법: python window_sweep.py   (프로젝트 루트에서, 워커 venv로)
 """
+import model_guard  # noqa: F401  실제 모델은 BENCH_ALLOW_MODELS=1일 때만 (사용자 허락 뒤)
 import json
 import sys
 from pathlib import Path

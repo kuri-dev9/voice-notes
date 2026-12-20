@@ -7,6 +7,7 @@ AudioContext.resume()이 끝나지 않게 바꿔 흉내 낸다.
 사용법: PLAYWRIGHT_BROWSERS_PATH=bench/.pw/browsers bench/.pw/venv/bin/python bench/scripts/mobile_ui_check.py <가짜 마이크 wav> <스크린샷 폴더>
 만든 녹음 id를 마지막 줄에 출력한다 (시험 뒤 지우기용).
 """
+import model_guard  # noqa: F401  실제 모델은 BENCH_ALLOW_MODELS=1일 때만 (사용자 허락 뒤)
 import json
 import sys
 import time

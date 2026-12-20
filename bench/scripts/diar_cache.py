@@ -1,6 +1,7 @@
 """화자 분리 비교용: 시험 음성마다 워커 정밀 처리(diarize=true)를 한 번 돌려 결과(단어 시각·현재 화자)를 저장한다.
 사용법: python diar_cache.py <출력 폴더> <wav>...   (이미 있는 결과는 건너뜀)
 """
+import model_guard  # noqa: F401  실제 모델은 BENCH_ALLOW_MODELS=1일 때만 (사용자 허락 뒤)
 import json
 import sys
 import time

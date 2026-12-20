@@ -12,6 +12,7 @@ sensevoice, qwen3asr (뒤의 둘은 소리 크기로 발화를 나눠 말이 끝
 사용법: bench/.venv-stt/bin/python stt_race.py <wav> <정답 json> <엔진...> [--out 결과.json]
 모델은 data/worker/models/hf(HF_HOME)에 받는다
 """
+import model_guard  # noqa: F401  실제 모델은 BENCH_ALLOW_MODELS=1일 때만 (사용자 허락 뒤)
 import os
 import sys
 
