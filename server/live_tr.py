@@ -59,6 +59,7 @@ class LiveTranslator:
         self.model, self.url = settings.translate_model(), settings.ollama_url()  # 이 녹음이 끝날 때까지 이 값으로
         self.http = client or httpx.AsyncClient(timeout=TIMEOUT)
         self.history: list[tuple[str, str]] = []  # (원문, 번역). 한국어 발화는 (원문, 원문)
+        self.last_done: dict = {}  # 마지막 번역의 Ollama 끝 응답 (eval_count 등, 기록용)
 
     def remember(self, src: str, ko: str) -> None:
         self.history = (self.history + [(src, ko)])[-CONTEXT_TURNS:]
@@ -80,6 +81,7 @@ class LiveTranslator:
                 if piece:
                     yield piece, False
                 if obj.get("done"):
+                    self.last_done = {k: obj.get(k) for k in ("eval_count", "eval_duration", "prompt_eval_count", "prompt_eval_duration", "load_duration", "total_duration")}
                     yield "", obj.get("done_reason") == "length"
 
     async def translate(self, text: str, lang: str, found: dict, on_text=None) -> tuple[str, dict]:
