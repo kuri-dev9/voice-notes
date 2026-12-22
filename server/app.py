@@ -144,7 +144,8 @@ def mark_interrupted():
         elif item.get("status") == "summarizing":
             # 받아쓰기는 끝났고 요약만 중단됨: 결과는 그대로 두고 요약만 다시 만들 수 있게 한다
             item["status"] = "done"
-            item["summary_error"] = "서버 재시작으로 요약이 중단됐어요. 요약 만들기를 다시 눌러 주세요."
+            if not item.pop("voice_step", None):  # 회의 녹음 뒤 목소리 맞추기 중이었으면 실시간 화자 그대로 둔다
+                item["summary_error"] = "서버 재시작으로 요약이 중단됐어요. 요약 만들기를 다시 눌러 주세요."
             for k in ("summary_wait", "summary_step", "summary_run"):
                 item.pop(k, None)
             changed = True
@@ -725,7 +726,7 @@ def get_recording(rec_id: str):
     entry["waking"] = bool(job and job.waking and not entry["stopping"])
     if job and entry.get("status") in BUSY_STATUSES:
         entry["running_sec"] = round(time.monotonic() - job.at)
-    if entry.get("status") == "transcribing" and job and not job.waking:
+    if (entry.get("status") == "transcribing" or entry.get("voice_step")) and job and not job.waking:
         # 정밀 처리 진행 막대용 (워커가 받아쓴 초 / 받아쓸 초). 워커가 모르면 없음
         p = worker_progress(job)
         if p:
@@ -1183,6 +1184,8 @@ def make_transcript(rec_id: str, background_tasks: BackgroundTasks, langs: str =
         entry = _must_meta(rec_id)
         if entry.get("status") != "recorded":
             raise HTTPException(409, "이미 텍스트로 만들었거나 처리하는 중이에요")
+        if live_recording_active():
+            raise HTTPException(409, "녹음이 끝난 뒤에 해 주세요")
         audio_path = find_audio_path(rec_id)
         if audio_path is None:
             raise HTTPException(404, "원본 음성 파일을 찾을 수 없어요")
@@ -1337,6 +1340,8 @@ def reprocess_recording(rec_id: str, background_tasks: BackgroundTasks, langs: s
         entry = _must_meta(rec_id)
         if entry.get("status") not in ("done", "error"):
             raise HTTPException(409, "처리가 끝난 녹음만 다시 처리할 수 있어요")
+        if live_recording_active():
+            raise HTTPException(409, "녹음이 끝난 뒤에 해 주세요")
         if entry.get("mode") == "translate":
             # 다시 처리는 한국어 정밀 처리라 번역 녹음의 영어 줄과 번역을 덮어쓴다 (언어 감지 정밀 처리는 아직 없음)
             raise HTTPException(409, "실시간 번역 녹음은 아직 다시 처리할 수 없어요")
@@ -2575,7 +2580,7 @@ async def finalize_stream(sess: StreamSession) -> None:
     await asyncio.to_thread(pcm_to_wav, sess.pcm_path, wav)
     sess.pcm_path.unlink(missing_ok=True)
 
-    if sess.langs:
+    if getattr(sess, "ollama_on", False):
         power.ollama_end()
     if not sess.record_only and sess.worked:
         live_text = sess.transcript_text()
@@ -2585,12 +2590,15 @@ async def finalize_stream(sess: StreamSession) -> None:
         # 텍스트로 만들 때까지는 실시간 결과를 임시 글로 보여준다 (정밀 처리가 끝나면 덮어씀)
         (TRANSCRIPTS_DIR / f"{sess.id}.txt").write_text(live_text, encoding="utf-8")
 
+    if sess.notes and sess.worked:
+        await finalize_notes(sess)
+        return
     if sess.langs and sess.worked:
         await finalize_translate(sess)
         return
 
     entry = dict(get_meta(sess.id) or {"id": sess.id, "created_at": utc_now()})
-    if sess.langs:  # 번역 녹음인데 워커가 끝내 안 켜졌다: 글이 없으니 보통 녹음처럼 나중에 텍스트로 만들게 한다
+    if sess.langs and not sess.notes:  # 번역 녹음인데 워커가 끝내 안 켜졌다: 글이 없으니 보통 녹음처럼 나중에 텍스트로 만들게 한다
         as_plain_recording(entry)
     entry.update(status="recorded", duration=round(sess.now, 3))
     sess._close_zero()
@@ -2633,6 +2641,89 @@ async def finalize_translate(sess: StreamSession) -> None:
                              "recluster_sec": round(sess.stats["recluster_sec"], 2),
                              "recluster_max_sec": round(sess.stats["recluster_max_sec"], 3), "speakers": speakers})
     upsert_meta(entry)
+
+
+async def finalize_notes(sess: StreamSession) -> None:
+    """회의 녹음: 실시간 결과를 그대로 글로 저장한다 (Whisper 다시 받아쓰기·화자 나누기는 하지 않는다. '정확하게 다시 만들기'로만).
+    이어서 등록한 목소리로 다시 맞추고(CPU) 요약 순위대로 요약한다 (after_notes)"""
+    sess._close_zero()
+    result = sess.notes_result()
+    entry = dict(get_meta(sess.id) or {"id": sess.id, "created_at": utc_now()})
+    if sess.names:  # 녹음 중에 등록한 목소리로 붙인 이름 (이미 정한 이름은 그대로 둔다)
+        entry["speaker_names"] = {str(k): v for k, v in sess.names.items()} | (entry.get("speaker_names") or {})
+    people = VOICES.ready(entry.get("voice_people")) if result["words"] else {}
+    if not people:
+        fix_terms(result)  # 목소리로 다시 맞추면 줄을 새로 만드니 그 뒤에 고친다
+    (TRANSCRIPTS_DIR / f"{sess.id}.txt").write_text(format_transcript(result, entry.get("speaker_names") or {}), encoding="utf-8")
+    (TRANSCRIPTS_DIR / f"{sess.id}.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+    summarize = bool(settings.engines()) and bool(result["text"].strip())
+    left = untranslated(sess.id)
+    after = bool(people) or summarize or bool(left)
+    entry.update(status="summarizing" if after else "done", processed_at=utc_now(), duration=round(sess.now, 3),
+                 speakers=result["speakers"], stt_engine=sess.engine, muted=sess.muted or None, gaps=sess.gaps or None,
+                 live_stats={**sess.stats, "stt_sec": round(sess.stats["stt_sec"], 2),
+                             "recluster_sec": round(sess.stats["recluster_sec"], 2),
+                             "recluster_max_sec": round(sess.stats["recluster_max_sec"], 3), "speakers": result["speakers"]},
+                 **({"translation": sess.translation_summary()} if sess.translator is not None else {}))
+    if people:
+        entry["voice_step"] = True
+    upsert_meta(entry)
+    if after:
+        asyncio.create_task(asyncio.to_thread(after_notes, sess.id, bool(people)))
+
+
+def after_notes(rec_id: str, match: bool) -> None:
+    """회의 녹음이 끝난 뒤: 등록한 목소리로 다시 맞추기 → 빠진 번역 → 요약 (요약 순위대로. 순위에 넣을 때 보내기를 허락받았다).
+    [중지]를 누르면 거기서 멈추고 실시간 글은 그대로 둔다"""
+    try:
+        if match:
+            job = start_job(rec_id)
+            try:
+                auto_match(rec_id, job)
+            except settings.Stopped:
+                patch_meta(rec_id, status="done", voice_step=None)
+                return
+            except Exception as e:
+                print(f"[voice-notes] {rec_id} 등록한 목소리로 맞추지 못함 (실시간 화자 그대로): {type(e).__name__}: {e}")
+                patch_meta(rec_id, voice_match={"error": True})
+            finally:
+                end_job(rec_id, job)
+            patch_meta(rec_id, voice_step=None)
+        engs = settings.engines()
+        if not engs or not summary_source(rec_id).strip():
+            if untranslated(rec_id):
+                translate_new_lines(rec_id)  # 끝나면 done
+            else:
+                patch_meta(rec_id, status="done")
+            return
+        with _meta_lock:
+            patch_meta(rec_id, status="summarizing", summary_error=None, summary_fail=None, summary_run=engs[0].public())
+            job = start_job(rec_id, engs)
+        resummarize(rec_id, "both", -540, job)
+    except Exception as e:
+        print(f"[voice-notes] {rec_id} 녹음 뒤 처리 실패: {type(e).__name__}: {e}")
+        patch_meta(rec_id, status="done", voice_step=None)
+
+
+def auto_match(rec_id: str, job: Job) -> None:
+    """방금 끝난 회의 녹음의 화자를 등록한 목소리로 다시 정한다 (voices/match와 같은 방식, 워커 CPU). data/voices.json은 읽기만 한다"""
+    path, json_path = find_audio_path(rec_id), TRANSCRIPTS_DIR / f"{rec_id}.json"
+    entry, result = _must_meta(rec_id), json.loads(json_path.read_text(encoding="utf-8"))
+    people = VOICES.ready(entry.get("voice_people"))
+    if path is None or not people or not result.get("words"):
+        return
+    spans = [[w["start"], w["end"]] for w in result["words"]]
+    wins, embs = embed_spans(path, spans, voices.WIN, voices.HOP, join=True, run=job, timeout=90)
+    job.begin_save()
+    with _edit_lock:
+        entry = _must_meta(rec_id)
+        cache = {(ln.get("lang"), ln["text"]): ln["tr"] for ln in result["lines"] if ln.get("tr")}
+        fields, count = voices.apply(entry, result, result, people, wins, embs)
+        fix_terms(result)
+        translate_foreign(result, cache, local_only=True)
+        _write_result(rec_id, result, json_path, fields.get("speaker_names") or {})
+        patch_meta(rec_id, speakers=result.get("speakers"), **fields)
+    print(f"[voice-notes] {rec_id} 등록한 목소리로 맞춤: {count}")
 
 
 async def expire_if_abandoned(sess: StreamSession, seq: int) -> None:
@@ -2727,21 +2818,24 @@ async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_
             await ws.close()
             return
         # 받아쓰기 엔진. engine=apple|whisper, refine=0|1(혼합 방식)로 이번 녹음만 정할 수 있다 (시험용)
+        # 회의 녹음도 번역 녹음과 같은 길로 받아쓴다 (Apple 기본, 고장 나면 Whisper). 회의 언어에 ja/en이 있으면 그 발화만 번역한다
+        notes = None if pair is not None or record_only else (picked or ["ko"])
         eng = "whisper"
         if engine in ("apple", "whisper"):
             eng = engine
         elif pair:
             eng = (await asyncio.to_thread(stt_status, pair[:2]))["engine"]  # Apple은 앞 두 언어만 띄운다
-        elif not record_only:
-            eng = (await asyncio.to_thread(stt_status, ["ko"], True))["engine"]
+        elif notes:
+            eng = (await asyncio.to_thread(stt_status, notes[:2], True))["engine"]
         sess = StreamSession(rec_id, RECORDINGS_DIR / f"{rec_id}.pcm", WORKER_URL, num_speakers, spk_sim,
                              glossary=glossary(), terms=GLOSSARY.load()["terms"], record_only=record_only,
-                             translate=pair, engine=eng, tr_glossary=bool(glossary_on),
+                             translate=pair or notes, engine=eng, tr_glossary=bool(glossary_on) if pair else True,
                              refine=None if refine < 0 else bool(refine),
-                             people=VOICES.ready() if pair else None)
+                             people=VOICES.ready() if pair or notes else None, notes=bool(notes))
         sess.set_light(light)  # 가볍게 (번역 속도 우선): 한·일(+영어)만, 녹음 중에도 {"type": "light"}로 바꾼다
         SESSIONS[rec_id] = sess  # 이때부터 워커가 저절로 꺼지지 않는다
-        if pair:
+        sess.ollama_on = bool(pair or sess.translator is not None)
+        if sess.ollama_on:
             power.ollama_begin()
         upsert_meta({"id": rec_id, "created_at": utc_now(), "status": "recording",
                      "live": not record_only, "record_only": record_only or None,
@@ -2797,7 +2891,7 @@ def stream_status(rec_id: str):
     left = resume_sec(sess) - (time.time() - sess.disc_at) if sess.ws is None and getattr(sess, "disc_at", None) else None
     return {"alive": True, "connected": sess.ws is not None, "received": sess.total, "seconds": round(sess.now, 1),
             "record_only": sess.record_only, "seconds_left": round(left) if left is not None else None,
-            "translate": sess.langs}
+            "translate": None if sess.notes else sess.langs}
 
 
 # ---------- 휴대폰 진단 기록 ----------

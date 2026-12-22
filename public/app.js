@@ -1205,8 +1205,13 @@ async function stopStream() {
 
 function lineHtml(speaker, html) {
   const color = speaker ? speakerColorByNum(speaker) : "#c7c7cc";
-  return `<div class="transcript-line plain"><span class="who" style="--c:${color}">${speaker ? `화자 ${speaker}` : "…"}</span><div class="text">${html}</div></div>`;
+  // 등록한 목소리로 붙인 이름 (녹음 중): 없으면 번호
+  const name = speaker && rec && rec.names && rec.names[speaker];
+  return `<div class="transcript-line plain"><span class="who" style="--c:${color}">${speaker ? escapeHtml(name || `화자 ${speaker}`) : "…"}</span><div class="text">${html}</div></div>`;
 }
+// 녹음 중 외국어 줄 아래의 한국어 번역 (번역을 기다리면 "번역 중…")
+const liveTrHtml = l => !l.lang || l.lang === "ko" ? "" : l.tr ? `<span class="tr-under">${escapeHtml(l.tr)}</span>`
+  : l.tr_pending ? `<span class="tr-under tentative">번역 중…</span>` : "";
 
 function renderLive() {
   if (!rec || rec.recordOnly) return;
@@ -1217,7 +1222,7 @@ function renderLive() {
     return;
   }
   const atBottom = transcriptCard.scrollHeight - transcriptCard.scrollTop - transcriptCard.clientHeight < 80;
-  let html = rec.lines.map(l => lineHtml(l.speaker, escapeHtml(l.text))).join("");
+  let html = rec.lines.map(l => lineHtml(l.speaker, escapeHtml(l.text) + liveTrHtml(l))).join("");
   const openText = rec.open.text ? escapeHtml(rec.open.text) : "";
   const tent = rec.tentative ? `<span class="tentative">${openText ? " " : ""}${escapeHtml(rec.tentative)}</span>` : "";
   if (openText || tent) {
@@ -1226,7 +1231,7 @@ function renderLive() {
     html += lineHtml(rec.open.speaker || (openText ? null : last && last.speaker), openText + tent);
   }
   transcriptEl.innerHTML = html || `<div class="empty-hint">듣는 중...</div>`;
-  summaryEl.innerHTML = `<div class="empty-hint">요약은 녹음을 마친 뒤 버튼을 눌러 만들어요.</div>`;
+  summaryEl.innerHTML = `<div class="empty-hint">녹음을 마치면 등록한 목소리로 화자를 맞추고 요약을 만들어요.</div>`;
   if (atBottom) transcriptCard.scrollTop = transcriptCard.scrollHeight;
 }
 
@@ -2197,6 +2202,7 @@ function drawStep(data, opened) {
         : data.translating ? "외국어로 말한 줄을 한국어로 번역하는 중" : (tries.length ? `${escapeHtml(tries.map(t => t.name).join(", "))}가 안 돼서 ${escapeHtml(run.name)}로 만들고 있어요` : cli ? `${cli}로 요약하는 중` : "요약하는 중") + (data.summary_step ? ` (${data.summary_step.join("/")}단계)` : "")) : "";
     const stopping = data.stopping || stopNow === data.id;
     stepBar.innerHTML = `<div class="nx">${stopping ? `${barHtml("멈추는 중")}<div class="progress-text">멈추는 중...</div>` : st === "transcribing" ? `<b>녹음 전체를 들으며 글로 만드는 중이에요.</b>${progressHtml(data)}`
+      : st === "summarizing" && data.voice_step ? `<b>등록한 목소리로 화자를 맞추는 중이에요.</b> <span class="step-sub">끝나면 요약을 만들어요. 중지하면 녹음 중에 붙인 화자 그대로 둬요.</span>${progressHtml({ ...data, progress: data.progress || { stage: "voices" } })}`
       : `${barHtml(STEP_BAR[st] || "처리하는 중")}<div class="progress-text">${why}${stepSince(data)}</div>${st === "summarizing" && failed ? `<span class="step-sub">${escapeHtml(failed)}</span>` : ""}`}</div>${st === "converting" || st === "finishing" ? "" : `<button class="btn job-stop"${stopping ? " disabled" : ""}>${stopping ? "멈추는 중..." : "중지"}</button>`}`;
     const sb = stepBar.querySelector(".job-stop");
     if (sb) sb.addEventListener("click", () => stopJob(data));
@@ -2295,7 +2301,8 @@ function toggleReprocPanel(data, preset) {
   const edited = (data.lines || []).filter(l => l.orig != null).length, pins = data.pins || 0;
   const named = Object.keys(data.speaker_names || {}).length;
   taskHost.insertAdjacentHTML("beforeend", `<div class="reproc-panel">
-    <b>저장된 녹음을 처음부터 다시 받아써요</b>
+    <b>정확하게 다시 만들기: 저장된 녹음을 Whisper로 처음부터 다시 받아쓰고 화자를 나눠요</b>
+    <div class="reproc-hint">녹음 길이만큼 오래 걸리고 노트북이 뜨거워질 수 있어요. 녹음 중에는 할 수 없어요.</div>
     <label>말한 언어 <select class="reproc-langs">${STT_LANG_OPTS.map(([v, t]) => `<option value="${v}"${v === cur ? " selected" : ""}>${t}</option>`).join("")}</select></label>
     <div class="reproc-lang-note"></div>
     ${edited ? `<div class="reproc-warn">직접 고친 줄 ${edited}개의 고친 내용이 사라져요.</div>` : ""}
@@ -2310,7 +2317,7 @@ function toggleReprocPanel(data, preset) {
   sel.addEventListener("change", note);
   note();
   panel.querySelector(".reproc-cancel").addEventListener("click", () => panel.remove());
-  const go = panel.querySelector(".reproc-go"), start = () => { panel.querySelectorAll(".reproc-row button").forEach(b => { b.disabled = true; }); reprocessRecording(data.id, sel.value); };
+  const go = panel.querySelector(".reproc-go"), start = () => { if (rec) { setStatus("녹음이 끝난 뒤에 할 수 있어요."); return; } panel.querySelectorAll(".reproc-row button").forEach(b => { b.disabled = true; }); reprocessRecording(data.id, sel.value); };
   go.addEventListener("click", () => {
     if (!hasSound() || !fewVoices() || panel.querySelector(".reproc-voice")) { start(); return; }
     // 등록한 목소리가 없으면 화자는 지금과 비슷하게 나온다: 시작하기 전에 한 번 묻는다
@@ -2366,7 +2373,7 @@ async function reprocessRecording(id, langs) {
     loadHistory();
     pollRecording(id);
   } catch (e) {
-    setStatus("텍스트 다시 만들기 실패: " + e.message);
+    setStatus("정확하게 다시 만들기 실패: " + e.message);
     taskHost.querySelectorAll(".reproc-row button").forEach(b => { b.disabled = false; });
   }
 }
@@ -2544,7 +2551,7 @@ function noteMenu(anchor) {
       { label: "여러 줄 골라 화자 바꾸기", run: () => { setResultView("transcript"); startPick(d); } }] : [],
     [...(lines && hasSound() && d.mode !== "translate" ? [{ label: "등록한 목소리로 다시 맞추기", run: () => openMatch(d.id, voiceTitle(d)) }, { label: "이 회의에서 목소리 등록하기", run: () => openEnroll(d.id, voiceTitle(d)) }] : []),
       ...(done && d.voices ? [{ label: "화자 수 다시 맞추기", run: () => { spkOpen = d.id; renderSpeakerPicker(d); } }] : [])],
-    [...((done || d.status === "error") && d.mode !== "translate" && !d.audio_deleted ? [{ label: "텍스트 다시 만들기", run: () => toggleReprocPanel(d) }] : []),
+    [...((done || d.status === "error") && d.mode !== "translate" && !d.audio_deleted ? [{ label: "정확하게 다시 만들기 (Whisper + 화자 나누기)", run: () => rec ? setStatus("녹음이 끝난 뒤에 할 수 있어요.") : toggleReprocPanel(d) }] : []),
       ...(done && d.prev ? [{ label: "다시 만들기 전 텍스트로 되돌리기", run: () => restoreRecording(d.id) }] : []),
       ...(text && s ? [{ label: `요약 다시 만들기${engineNow ? ` (${orderText(engineNow.order || [engineNow])})` : ""}`, run: () => askSummary(d) }] : []),
       ...(sum.length ? [{ label: "요약 되돌리기 ›", keep: true, run: () => openMenu(anchor, [{ label: "‹ 뒤로", keep: true, run: back }, { head: SUM_NAMES[sumTab.kind] }, ...sum]) }] : [])],

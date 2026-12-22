@@ -185,7 +185,7 @@ function ollamaOpts(ol, cur) {
 }
 // 받아쓰기: Apple이 먼저면 안 될 때 Whisper로 넘어가고, Whisper를 먼저 쓰면 Whisper만 쓴다 (server/app.py stt_status)
 const STT_JOBS = {
-  notes: { title: "녹음 중 받아쓰기", text: "녹음하는 동안 화면에 글을 보여 줘요." },
+  notes: { title: "녹음 중 받아쓰기", text: "녹음하는 동안 글과 화자를 보여 주고, 그 글이 그대로 회의 글이 돼요." },
   translate: { title: "실시간 번역의 받아쓰기", text: "실시간 번역에서 말을 글로 바꿔요. 애플을 먼저 써도 말이 끝나면 Whisper로 한 번 더 확인해요(한·영은 거의 모든 말, 일본어가 있으면 애플이 알아듣기 어려워한 말만).", only: "실시간 번역에서 말을 글로 바꿔요." },
 };
 const APPLE_STT = "Apple 받아쓰기", DRAFT_NAMES = { nllb600m: "NLLB 600M", m2m418m: "M2M 418M" }, HERE = "이 맥 안에서만";
@@ -226,7 +226,7 @@ function pickCard(now, ai, ol, r) {
     : `<div class="set-form"><label>Ollama 모델 · ${ol.this_mac ? HERE : "다른 컴퓨터로 글이 가요"} <select class="pk-tr">${ollamaOpts(ol, now.translate_model)}</select></label></div>`}`;
   return `<div class="set-card pick"><h2>어떤 AI를 먼저 쓸까요</h2><p class="sub">1순위부터 쓰고, 안 될 때만 다음 것을 써요.</p>
     <h3>받아쓰기</h3>${sttRows("notes", r)}${sttRows("translate", r)}
-    <h4>녹음 후 텍스트로 만들기</h4><p class="sub">이 일은 Whisper로만 할 수 있어서 바꿀 수 없어요.</p><ol class="pk-list">${pkRow(1, whisperName(r), HERE)}</ol>
+    <h4>정확하게 다시 만들기</h4><p class="sub">버튼을 눌렀을 때만 해요. 이 일은 Whisper로만 할 수 있어서 바꿀 수 없어요.</p><ol class="pk-list">${pkRow(1, whisperName(r), HERE)}</ol>
     <h3>번역</h3>
     <h4>흐린 번역</h4><p class="sub">실시간 번역에서 다듬은 번역이 나오기 전에 먼저 보이는 번역이에요. ${draft.length > 1 ? "NLLB는 더 부정확해서 애플이 안 될 때만 쓰고, 순서는 바꿀 수 없어요." : ".env의 WORKER_DRAFT_MT로 정해요."}</p>
     <ol class="pk-list">${draft.map((n, i) => pkRow(i + 1, n, i ? `${HERE} · 애플이 안 될 때` : HERE + (r.draft.note && draft.length > 1 ? ` · <span class="error-text">${draftDown(r.draft)}</span>` : ""))).join("")}</ol>
@@ -377,7 +377,7 @@ async function drawModels() {
   const rows = [
     sttRow("notes", "녹음하면서 화면에 글을 보여 줄 때"),
     sttRow("translate", "실시간 번역에서 말을 글로 바꿀 때"),
-    ["녹음 후 텍스트로 만들기", wh, "이 맥 (GPU)", "[텍스트로 만들기]를 눌러 녹음 전체를 다시 들을 때. 실시간 번역에서 외국어를 한 번 더 확인할 때", "이 일은 Whisper로만 할 수 있어서 바꿀 수 없어요"],
+    ["정확하게 다시 만들기", wh, "이 맥 (GPU)", "[정확하게 다시 만들기]나 [텍스트로 만들기]를 눌러 녹음 전체를 다시 들을 때만", "이 일은 Whisper로만 할 수 있어서 바꿀 수 없어요"],
     ["말소리 찾기", "Silero VAD", "이 맥 (CPU)", "조용한 곳을 건너뛰고, 없는 말을 지어낸 줄을 걸러 낼 때", "바꿀 수 없어요"],
     ["화자 구분", r.speaker === "ecapa" ? "ECAPA" : "CAM++", "이 맥 (CPU)", "누가 말했는지 목소리로 나눌 때", "바꿀 수 없어요"],
     ["흐린 번역", ranked(draft), draft.length > 1 ? "이 맥" : "이 맥 (CPU)", "실시간 번역에서 다듬은 번역이 나오기 전 흐리게 보이는 번역", draft.length > 1 ? `${r.draft.note ? `${draftDown(r.draft)}. ` : ""}NLLB는 더 부정확해서 애플이 안 될 때만 쓰고, 순서는 바꿀 수 없어요.` : ".env의 WORKER_DRAFT_MT로 정해요"],

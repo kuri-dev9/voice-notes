@@ -20,7 +20,7 @@ from pathlib import Path
 import httpx
 import numpy as np
 
-from server import glossary_fix, live_tr, spk_split, term_match, voices
+from server import glossary_fix, live_tr, speakers, spk_split, term_match, voices
 from server import translate as tr
 
 SR = 16000
@@ -248,8 +248,12 @@ class StreamSession:
     def __init__(self, rec_id: str, pcm_path: Path, worker_url: str, num_speakers: int = 0,
                  spk_sim: float = 0.0, glossary: str = "", terms: list[dict] | None = None, record_only: bool = False,
                  translate: list[str] | None = None, engine: str = "whisper", tr_glossary: bool = True,
-                 refine: bool | None = None, people: dict | None = None):
+                 refine: bool | None = None, people: dict | None = None, notes: bool = False):
         self.glossary = glossary
+        # notes: 회의 녹음. 번역 녹음과 같은 길(Apple 받아쓰기, 1초 그대로면 확정, 화자는 확정 뒤 CPU로)로 받아쓰고,
+        # translate에는 회의 언어(["ko"], ["ko", "ja"] …)를 준다. 한국어 발화는 받아쓰기만, ja/en 발화만 한국어로 번역한다
+        self.notes = notes
+        foreign = bool(translate) and any(x != "ko" for x in translate)
         # 받아쓰기 엔진. apple이 실패하면 녹음 중에 whisper(rolling)로 바꾸고 engine_note에 까닭을 남긴다.
         # 저전력(녹음만)은 받아쓰기를 하지 않으니 언제나 whisper로 둔다 (정밀 처리만)
         self.engine = "whisper" if record_only else engine
@@ -274,12 +278,13 @@ class StreamSession:
         self.lang_span = -1.0                                 # rolling: 마지막으로 언어를 감지한 말소리 구간의 시작(초)
         self.eos_checked = 0                                  # 말 끝 확인을 마지막으로 한 지점 (절대 샘플 수)
         self.draft = {"src": "", "tr": ""}                    # 말하는 중인 문장과 그 초벌 번역
-        self.draft_off = not translate                        # 워커에 초벌 번역 모델이 없으면 끈다
+        self.draft_off = not foreign                          # 워커에 초벌 번역 모델이 없으면 끈다
         self.tick_sec = TRANSLATE_TICK_SEC if translate else TICK_SEC
         # 번역은 TongHae 방식 (server/live_tr.py): 한국어로만, 한 줄씩, 이 맥의 번역 모델 하나로
-        self.translator = (None if tr.BACKEND == "off" else live_tr.LiveTranslator()) if translate else None
+        self.translator = (None if tr.BACKEND == "off" else live_tr.LiveTranslator()) if foreign else None
         # 이번 문장에서 걸린 용어만 번역에 넣는다 (server/term_match.py). 용어집을 끈 녹음은 금액과 숨은 뜻만
-        self.matcher = term_match.Matcher((terms or []) if tr_glossary else []) if translate else None
+        self.matcher = term_match.Matcher((terms or []) if tr_glossary else []) if foreign else None
+        self.foreign = foreign
         # 등록한 목소리 (이름 → 평균 특징). 있으면 번역 녹음의 화자를 그 목소리와 견주어 붙인다. 번호 1..n이 이 사람들이다
         self.people = people or {}
         self.voice_names = list(self.people)
@@ -425,7 +430,7 @@ class StreamSession:
         self.wake_failed, self.last_error, self.activity = False, None, "listening"
         if self.translator is not None and self.warm_task is None:
             self.warm_task = asyncio.create_task(self.translator.warmup())
-        if self.langs and self.translator is None:  # 번역 모델이 꺼져 있으면 Apple 번역을 쓴다
+        if self.foreign and self.translator is None:  # 번역 모델이 꺼져 있으면 Apple 번역을 쓴다
             self.mt_task = asyncio.create_task(self._warm_mt())
 
     # ---------- 워커 호출 ----------
@@ -677,6 +682,9 @@ class StreamSession:
             speaker = self.last_speaker
         u = {"start": round(start, 3), "end": round(end, 3),
              "text": "".join(w["word"] for w in utt).strip(), "emb": emb, "speaker": speaker}
+        if self.notes:  # 낱말 시각: 녹음이 끝난 뒤 transcript json의 words (목소리 맞추기·줄 기능이 쓴다)
+            u["ws"] = [{"start": round(w["start"], 3), "end": round(w["end"], 3), "word": w["word"],
+                        **({"lang": w["lang"]} if w.get("lang") else {})} for w in utt]
         if self.engine == "apple":
             # 혼합 방식의 다시 받아쓰기 범위: 앞뒤 REFINE_PAD를 넓히되 앞 발화 끝·다음 발화 시작을 넘지 않는다
             # (넘으면 이웃 발화의 단어가 두 번 나왔다: "Tuesday sound tight, do" + "Do we already ...")
@@ -726,6 +734,14 @@ class StreamSession:
         sims = self.voice_mat @ voices.unit(emb)
         k = int(np.argmax(sims))
         second = float(np.max(np.delete(sims, k))) if len(sims) > 1 else -1.0
+        if self.notes:
+            # 회의 녹음: 누구와도 닮지 않았으면 "모르는 목소리"(마지막 번호) 하나로 묶고, 애매하면 가장 닮은 사람으로 둔다.
+            # 녹음이 끝나면 등록한 목소리로 다시 맞추기(voices.apply)가 녹음 전체로 다시 정한다
+            if float(sims[k]) < voices.UNKNOWN:
+                self.names[len(self.voice_names) + 1] = speakers.UNKNOWN
+                return len(self.voice_names) + 1
+            self.names[k + 1] = self.voice_names[k]
+            return k + 1
         if float(sims[k]) < voices.UNKNOWN or float(sims[k]) - second < voices.GAP:
             return None
         self.names[k + 1] = self.voice_names[k]
@@ -1595,7 +1611,7 @@ class StreamSession:
         eos = await self._apple_eos()
         if self.engine != "apple":
             return False
-        due = None if eos or not self.langs else self._stable_due()
+        due = None if eos or not self.langs else self._stable_due()  # 회의 녹음도 langs(회의 언어)가 있다
         if due is not None:  # 중간 결과가 그대로였다: 글자가 마지막으로 바뀐 때까지 확정시킨다
             self.apple_eos_at = max(self.apple_eos_at, due)
             self.stats["stable_commits"] = self.stats.get("stable_commits", 0) + 1
@@ -1689,3 +1705,28 @@ class StreamSession:
         if len({ln["speaker"] for ln in self.lines}) >= 2:
             return "\n".join(f"[화자 {ln['speaker']}] {ln['text']}" for ln in self.lines)
         return " ".join(ln["text"] for ln in self.lines).strip()
+
+    def notes_result(self) -> dict:
+        """회의 녹음이 끝난 뒤의 transcript json. 텍스트 만들기(Whisper + 화자 나누기) 결과와 같은 꼴(lines, words, speakers …)이라
+        화자 바꾸기·줄 고치기·목소리 등록·다시 맞추기·요약이 그대로 쓴다. 한국어 줄에는 번역(tr)이 없다"""
+        lines = []
+        for ln in self.lines:
+            d = {k: ln[k] for k in ("speaker", "start", "end", "text", "lang", "tr", "fix", "nuance") if k in ln}
+            if d.get("lang", "ko") == "ko":
+                for k in ("tr", "fix", "nuance"):
+                    d.pop(k, None)
+                if len(self.langs or []) < 2:
+                    d.pop("lang", None)
+            else:
+                d["tr_lang"] = "ko"
+            lines.append(d)
+        words: list[dict] = []
+        for u in self.utts:
+            ws = [dict(w) for w in u.get("ws") or []] if u["text"] else []
+            if ws and words and not ws[0]["word"][:1].isspace():
+                ws[0]["word"] = " " + ws[0]["word"]  # 발화 사이 띄어쓰기 (줄 글 = 낱말을 이은 것)
+            words += ws
+        return {"text": " ".join(ln["text"] for ln in lines), "lines": lines, "words": words,
+                "speakers": len({ln["speaker"] for ln in lines}), "duration": round(self.now, 3),
+                "live": {"engine": self.engine, **({"engine_note": self.engine_note} if self.engine_note else {})},
+                **({"stt_langs": self.langs} if len(self.langs or []) > 1 else {})}
