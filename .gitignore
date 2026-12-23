@@ -10,3 +10,4 @@ bench/downloads/
 bench/results/
 bench/.venv/
 bench/.pw/
+bench/data/tonghae/

@@ -2,6 +2,7 @@
 이 맥 Ollama의 번역 모델(gemma4:12b)에 차례로 넣어 시간과 번역을 기록한다.
 
 사용: BENCH_ALLOW_MODELS=1 python3 live12b_bench.py <TongHae 폴더> <결과 jsonl> <결과 md>
+  인자를 빼면 bench/data/tonghae/(이 맥에만 둔 시험 재료, git에 없음)를 읽고 bench/results/live12b.jsonl·.md에 쓴다
 - 입력: sentences.jsonl·sentences_biz.jsonl의 ko가 아닌 문장(문장마다 문맥 없이), dialogue.jsonl 전체(순서대로, 직전 2턴 문맥이 쌓인다.
   한국어 턴은 번역하지 않고 문맥으로만 쓴다 — 실시간 세션과 같다)
 - 용어집: TongHae glossary_lte.csv·glossary_biz.csv를 우리 용어집 형식으로 바꿔 Matcher에 넣는다 (term = 지정 번역, misheard_as = 표기·읽기들)
@@ -167,4 +168,9 @@ async def main(folder: Path, out_jsonl: Path, out_md: Path):
 
 
 if __name__ == "__main__":
-    asyncio.run(main(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])))
+    args = sys.argv[1:]
+    folder = Path(args[0]) if args else ROOT / "bench" / "data" / "tonghae"
+    if not (folder / "sentences.jsonl").exists():
+        sys.exit(f"시험 재료가 없어요: {folder} (bench/data/tonghae/README.md를 보고 받아 두세요)")
+    asyncio.run(main(folder, Path(args[1]) if len(args) > 1 else ROOT / "bench" / "results" / "live12b.jsonl",
+                     Path(args[2]) if len(args) > 2 else ROOT / "bench" / "results" / "live12b.md"))
