@@ -251,36 +251,48 @@ Docker 컨테이너는 Mac GPU에 접근할 수 없어서 추론만 워커로 �
 5분 녹음 처리 약 17초 (실시간의 약 18배), 글자 오류율(CER) 약 7~9%, 화자 구분 정확도 95~99%.
 처리 중 GPU 사용률 약 90%, 워커 메모리 약 2.4GB. 측정 스크립트는 `bench/scripts/` 참고.
 
-## 요구 사항
+## 설치
 
-- **Apple Silicon Mac** (추론 워커가 Metal/MPS를 사용)
-- Docker Desktop
-- Python 3.11 이상 (`python3`), `ffmpeg` (`brew install ffmpeg`) — 워커가 사용
-- `cloudflared` (폰 접속용 HTTPS 터널에 필요. `brew install cloudflared`)
-- Ollama와 `gemma4:12b` 모델 — 요약에 씀 (`ollama pull gemma4:12b`, 없으면 요약만 빠짐)
+### 1. 한 줄 설치
 
-## 설치 / 시작하기
+맥의 **터미널** 앱을 열고 아래 한 줄을 붙여 넣은 뒤 Enter를 누릅니다.
 
 ```bash
-git clone https://github.com/kuri-dev9/voice-notes.git
-cd voice-notes
-cp .env.example .env
+curl -fsSL https://raw.githubusercontent.com/kuri-dev9/voice-notes/gpu-worker/install.sh | bash
 ```
 
-`.env`를 열어서 필요한 값을 채웁니다 (자세한 설명은 아래 "환경 변수" 참고).
-요약 없이 전사만 쓰고 싶다면 `SUMMARY_BACKEND=off`로 둡니다.
+없는 것과 받을 크기를 보여 주고 한 번 물은 뒤 설치합니다. 끝나면 브라우저에 `http://localhost:8095`가 열립니다(이 맥에서는 비밀번호를 묻지 않음).
+`~/voice-notes`에 설치하고(다른 곳이면 `| VN_DIR=~/다른폴더 bash`), 이미 받은 폴더에서는 `./install.sh`를 실행하면 됩니다.
 
-```bash
-./vn.sh start
-```
+- **켜기·끄기**: `voice-notes` 폴더의 `시작.command`, `종료.command`를 더블클릭합니다. 맥을 다시 켠 뒤에도 `시작.command`를 한 번 눌러 주세요.
+- **준비 상태만 보기**: `./install.sh --check` (아무것도 바꾸지 않음)
+- **새 버전으로**: `git pull && ./vn.sh rebuild --local`
 
-- 워커용 가상환경(`worker/.venv`)을 만들어 패키지를 설치하고 관리 프로그램을 띄운 뒤(워커는 쓸 때 저절로 켜집니다), 이미지를 빌드해
-  컨테이너를 띄우고, cloudflared로 HTTPS 임시 주소를 만들어 출력합니다.
-- 최초 실행 시 Whisper 모델(약 1.6GB)과 화자 임베딩 모델(약 80MB)을 내려받습니다. Whisper는
-  Hugging Face 기본 캐시(`~/.cache/huggingface`, `.env`의 `WORKER_HF_HOME`으로 변경 가능),
-  화자 모델은 `./data/worker/models`에 캐시됩니다.
-- 이 PC에서만 쓴다면 `./vn.sh start --local` — 터널 없이 `http://localhost:8095`로만 띄웁니다.
-- 이 노트북에서는 `http://localhost:8095`로 엽니다. 비밀번호를 묻지 않습니다.
+### 2. 필요한 사양
+
+| | |
+|---|---|
+| 컴퓨터 | **Apple Silicon 맥(M1 이후)만**. Intel 맥에는 설치할 수 없음 |
+| macOS | 14 이상. 26 이상이면 Apple 받아쓰기, 그 아래는 Whisper로 받아씀 |
+| 메모리 | 24GB 권장. 16GB 이하면 `gemma4:12b`(실행할 때 약 8GB)를 받을지 물어봄 (안 받으면 이 맥에서 요약·번역만 안 됨) |
+| 빈 공간 | 아무것도 없는 맥이면 약 20GB (받는 크기 약 12GB: `gemma4:12b` 7.7GB, Whisper 1.6GB, 나머지는 프로그램) |
+
+**Windows PC와 휴대폰에는 설치하지 않습니다.** 설치한 맥의 외부 주소와 비밀번호로 접속해서 씁니다(아래 "휴대폰에서 열기").
+
+없으면 설치하는 것: 개발 도구(Command Line Tools), Homebrew, OrbStack(Docker가 없을 때만. 회사에서 쓰면 유료 라이선스가 필요할 수 있음), Python 3.13, ffmpeg, cloudflared, Ollama.
+이미 있는 프로그램, `.env`, `data/`는 바꾸지 않습니다.
+
+### 3. 안 될 때
+
+- **중간에 끊겼거나 오류가 났을 때**: 같은 명령을 다시 실행하면 이어서 합니다.
+- **개발 도구 창이 안 보일 때**: 다른 창 뒤에 있을 수 있습니다. 터미널에서 `xcode-select --install`을 실행해도 됩니다.
+- **OrbStack에서 멈춰 있을 때**: OrbStack 창에서 Docker를 고르고 처음 설정을 마친 뒤 다시 실행합니다.
+- **포트를 다른 프로그램이 쓴다고 나올 때**: 나온 프로그램을 끄고 다시 실행합니다 (8094~8096을 씀).
+- **받아쓰기가 Apple이 아니라 Whisper로 나올 때**: `./install.sh`를 다시 실행하면 까닭을 알려 줍니다. 일본어·영어 언어 파일은 실시간 번역 화면의 [언어팩 받기]로 받습니다.
+- **`시작.command`가 "확인되지 않은 개발자"로 막힐 때**: ZIP으로 받은 폴더라서 그렇습니다. 위 한 줄로 설치하면 막히지 않습니다.
+- **그래도 안 될 때**: `./vn.sh status`와 `./vn.sh logs`, 받아쓰기는 `data/worker/worker.log`를 봅니다.
+
+설정은 바꾸지 않아도 됩니다. 바꾸려면 아래 "환경 변수"를 보고 `.env`를 고칩니다. 휴대폰까지 쓰려면 `./vn.sh start`가 터널도 함께 켭니다.
 
 ### 휴대폰에서 열기
 
@@ -366,7 +378,9 @@ cp .env.example .env
 ./vn.sh tunnel start|stop|restart|status|logs
                        터널만 관리. start는 죽어 있으면 새로 띄우고 감시를 켬, restart는 새 주소를 받음
 ./vn.sh url            현재 터널 HTTPS 주소만 출력
-./vn.sh worker start|stop|restart|logs
+./vn.sh worker start|stop|restart|logs|setup   setup은 켜지 않고 패키지·도우미만 준비
+./vn.sh docker         Docker가 꺼져 있으면 켜고 기다림 (start·restart·rebuild도 먼저 함)
+./vn.sh busy           지금 끄면 끊기는 일이 있으면 출력
 ./vn.sh manager start|stop|restart   설정 화면의 켜기·끄기를 맡는 관리 프로그램 (start·restart·rebuild가 함께 켬)
                        워커만 관리 (worker/ 코드 변경 시 restart)
 ```
@@ -408,6 +422,8 @@ cp .env.example .env
 ```
 voice-notes/
 ├── manager.py                # 설정 화면의 켜기·끄기를 맡는 관리 프로그램 (macOS에서 실행)
+├── install.sh                # 설치 (없는 것만 설치, --check는 살펴보기만)
+├── 시작.command, 종료.command  # 더블클릭으로 켜기·끄기
 ├── vn.sh                     # 운영 스크립트 (워커 + docker compose + cloudflared)
 ├── docker-compose.yml
 ├── Dockerfile

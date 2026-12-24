@@ -4,6 +4,8 @@ set -euo pipefail
 
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SELF="$(pwd)/$(basename "${BASH_SOURCE[0]}")"
+# 더블클릭(시작.command)이나 새로 설치한 직후에는 Homebrew와 OrbStack의 명령이 PATH에 없을 수 있다. 뒤에 붙여 쓰던 것이 먼저다
+export PATH="$PATH:${VN_PATHS:-/opt/homebrew/bin:/usr/local/bin:$HOME/.orbstack/bin}"
 
 PORT="$(grep -E '^VOICE_NOTES_PORT=' .env 2>/dev/null | cut -d= -f2 || true)"
 PORT="${PORT:-8095}"
@@ -26,6 +28,7 @@ WORKER_DIR=data/worker
 WORKER_LOG="$WORKER_DIR/worker.log"
 WORKER_PID_FILE="$WORKER_DIR/worker.pid"
 WORKER_VENV=worker/.venv
+PY_WANT=3.13  # worker/requirements.txt의 버전들이 실제로 도는 Python. 바꾸면 install.sh도 함께
 
 # 관리 프로그램(manager.py): 설정 화면의 [켜기]·[끄기]를 받아 워커와 터널을 이 스크립트로 켜고 끈다
 MANAGER_PORT="$(grep -E '^MANAGER_PORT=' .env 2>/dev/null | cut -d= -f2 || true)"
@@ -78,11 +81,27 @@ warn_nice() {
   [ "${n:-0}" -le 0 ] || echo "주의: 낮은 우선순위(nice $n)로 실행했어요. 받아쓰기가 느려질 수 있으니 nice 없이 다시 켜 주세요." >&2
 }
 
+# 맞는 버전의 Python을 찾는다. /usr/bin/python3은 3.9이고, 개발 도구가 없으면 설치 창을 띄우므로 부르지 않는다
+find_python() {
+  local p
+  for p in "python$PY_WANT" /opt/homebrew/opt/python@$PY_WANT/bin/python$PY_WANT python3; do
+    p=$(command -v "$p" 2>/dev/null) || continue
+    [ "$p" != /usr/bin/python3 ] || continue
+    if "$p" -c "import sys; sys.exit('%d.%d' % sys.version_info[:2] != '$PY_WANT')" 2>/dev/null; then
+      echo "$p"
+      return 0
+    fi
+  done
+  echo "Python $PY_WANT 이 없어요. ./install.sh 를 실행하거나 brew install python@$PY_WANT 로 설치해 주세요." >&2
+  return 1
+}
+
 setup_worker() {
-  # 가상환경이 없거나 requirements.txt가 바뀌었으면 설치한다.
-  local stamp="$WORKER_VENV/.installed"
-  if [ ! -x "$WORKER_VENV/bin/python" ]; then
-    python3 -m venv "$WORKER_VENV"
+  # 가상환경이 없거나(만들다 끊긴 것 포함) requirements.txt가 바뀌었으면 설치한다.
+  local stamp="$WORKER_VENV/.installed" py
+  if [ ! -x "$WORKER_VENV/bin/python" ] || [ ! -x "$WORKER_VENV/bin/pip" ]; then
+    py=$(find_python) || return 1
+    "$py" -m venv "$WORKER_VENV"
   fi
   if [ ! -f "$stamp" ] || [ worker/requirements.txt -nt "$stamp" ]; then
     echo "워커 패키지 설치..."
@@ -98,8 +117,14 @@ setup_worker() {
 # build_helper <이름> <소스> <실행 파일 이름> <실패하면 어떻게 되나>: 소스가 바뀌었을 때만 빌드한다 (swiftc 필요)
 build_helper() {
   local src="$2" bin="$WORKER_DIR/bin/$3"
-  [ "$(uname)" = "Darwin" ] && command -v swiftc >/dev/null 2>&1 || return 0
+  [ "$(uname)" = "Darwin" ] || return 0
   if [ ! -x "$bin" ] || [ "$src" -nt "$bin" ]; then
+    # /usr/bin/swiftc는 개발 도구가 없어도 있다 (부르면 설치 창만 뜬다)
+    if ! xcode-select -p >/dev/null 2>&1 || ! command -v swiftc >/dev/null 2>&1; then
+      echo "$1 도우미를 만들지 못했어요: 개발 도구(Command Line Tools)가 없어요. $4"
+      echo "  xcode-select --install 로 설치한 뒤 다시 켜면 만들어요."
+      return 0
+    fi
     echo "$1 도우미 빌드..."
     mkdir -p "$WORKER_DIR/bin"
     swiftc -parse-as-library -O "$src" -o "$bin" 2>>"$WORKER_LOG" \
@@ -169,9 +194,11 @@ start_manager() {
   if manager_running; then
     return 0
   fi
+  local py="$WORKER_VENV/bin/python"
+  [ -x "$py" ] || py=$(find_python) || return 0
   warn_nice
   mkdir -p "$WORKER_DIR"
-  MANAGER_PORT="$MANAGER_PORT" WORKER_PORT="$WORKER_PORT" nohup python3 "$(pwd)/manager.py" >> "$MANAGER_LOG" 2>&1 &
+  MANAGER_PORT="$MANAGER_PORT" WORKER_PORT="$WORKER_PORT" nohup "$py" "$(pwd)/manager.py" >> "$MANAGER_LOG" 2>&1 &
   echo $! > "$MANAGER_PID_FILE"
   sleep 1
   if manager_running; then
@@ -188,6 +215,49 @@ stop_manager() {
   rm -f "$MANAGER_PID_FILE"
 }
 
+docker_ok() {
+  docker info >/dev/null 2>&1
+}
+
+# Docker가 꺼져 있으면 켜고 기다린다 (최대 5분. OrbStack은 처음 켤 때 화면에서 몇 번 눌러 줘야 할 수 있다)
+start_docker() {
+  local apps="${VN_APPS:-/Applications}" app="" i
+  docker_ok && return 0
+  if [ -d "$apps/OrbStack.app" ]; then app=OrbStack
+  elif [ -d "$apps/Docker.app" ]; then app=Docker
+  else
+    echo "Docker가 꺼져 있거나 없어요. 쓰던 Docker를 켜거나, 없으면 ./install.sh 를 실행해 주세요." >&2
+    return 1
+  fi
+  echo "$app 을(를) 켜는 중... 창이 뜨면 안내대로 눌러 주세요 (OrbStack은 Docker를 고르면 돼요)"
+  open -a "$app" || true
+  for i in $(seq 1 "${VN_DOCKER_WAIT:-150}"); do
+    docker_ok && return 0
+    sleep 2
+  done
+  echo "$app 이(가) 아직 준비되지 않았어요. 창에서 처음 설정을 마친 뒤 다시 실행해 주세요." >&2
+  return 1
+}
+
+# 이미지를 새로 만들지 못해도(인터넷 끊김 등) 앞서 만든 이미지가 있으면 그것으로 켠다
+compose_up() {
+  docker compose up -d --build && return 0
+  echo "이미지를 새로 만들지 못해 앞서 만든 것으로 켜 볼게요." >&2
+  docker compose up -d --no-build
+}
+
+# 지금 끄면 끊기는 일이 있으면 무엇인지 출력한다 (없거나 웹 서버가 꺼져 있으면 아무것도 출력하지 않는다)
+busy_with() {
+  local now
+  now=$(curl -s -m 5 "http://127.0.0.1:${PORT}/api/recordings" 2>/dev/null \
+    | grep -oE '"status": *"(recording|finishing|queued|transcribing|converting|summarizing)"' || true)
+  case "$now" in
+    *recording*|*finishing*) echo "녹음하거나 마무리하는 중" ;;
+    *summarizing*) echo "요약하거나 번역하는 중" ;;
+    ?*) echo "글을 만드는 중" ;;
+  esac
+}
+
 usage() {
   cat <<'USAGE'
 사용법: ./vn.sh <command>
@@ -195,6 +265,7 @@ usage() {
   start     워커 준비(설치) -> 관리 프로그램 -> 이미지 빌드 -> 컨테이너 기동 -> cloudflared 터널 + 터널 감시 시작 (전체 스택)
             워커는 미리 켜지 않는다: 녹음하거나 글을 만들 때 저절로 켜지고, 다 쓰면 바로 꺼진다
             --local 을 붙이면 터널 없이 로컬(http://localhost:포트)에서만 띄운다
+            Docker가 꺼져 있으면 켜고 기다린다. 시작.command를 더블클릭해도 --local로 켠다
   stop      터널 감시·터널 종료 + 컨테이너 정지 + 워커 종료 (데이터 볼륨은 유지)
   restart   설정(.env) 변경 반영 후 재기동 (컨테이너 재생성) + 터널 확인·감시
   rebuild   소스 변경 반영 후 재빌드 + 재기동 + 터널 확인·감시
@@ -202,7 +273,9 @@ usage() {
   status    워커 + 컨테이너 + 접속 주소(로컬·터널) + 터널 감시 상태
   logs      voice-notes 로그 팔로우
   health    워커/웹 /health 확인 (로컬)
-  worker    워커만 관리: worker start|stop|restart|logs
+  worker    워커만 관리: worker start|stop|restart|logs|setup (setup은 켜지 않고 패키지·도우미만 준비)
+  docker    Docker가 꺼져 있으면 켜고 기다린다
+  busy      지금 끄면 끊기는 일(녹음·글 만들기·요약)이 있으면 출력
   manager   관리 프로그램(설정 화면의 켜기·끄기)만 관리: manager start|stop|restart. start·restart·rebuild가 함께 켠다
   tunnel    터널만 관리: tunnel start|stop|restart|status|logs (그냥 tunnel 은 start)
             start   죽어 있으면 새로 띄우고 감시를 켠다 (살아 있으면 주소 유지)
@@ -420,11 +493,12 @@ watch_loop() {
 
 case "${1:-}" in
   start|up)
+    start_docker
     echo "[1/3] 추론 워커 준비, 관리 프로그램 기동..."
     prepare_worker
     start_manager
     echo "[2/3] 컨테이너 기동..."
-    docker compose up -d --build
+    compose_up
     if [ "${2:-}" = "--local" ]; then
       echo "[3/3] 터널 생략 (--local)"
     else
@@ -438,18 +512,20 @@ case "${1:-}" in
     stop_watch
     stop_tunnel
     echo "[2/3] 컨테이너 정지..."
-    docker compose down
+    if docker_ok; then docker compose down; else echo "Docker가 이미 꺼져 있어요"; fi
     echo "[3/3] 워커와 관리 프로그램 종료..."
     stop_worker
     stop_manager
     ;;
   restart)
+    start_docker
     prepare_worker
     start_manager
     docker compose up -d --force-recreate voice-notes
     after_restart "${2:-}"
     ;;
   rebuild)
+    start_docker
     prepare_worker
     start_manager
     docker compose build voice-notes
@@ -484,7 +560,8 @@ case "${1:-}" in
       stop) stop_worker; echo "워커 종료" ;;
       restart) stop_worker; sleep 1; start_worker ;;
       logs) tail -f "$WORKER_LOG" ;;
-      *) echo "사용법: ./vn.sh worker start|stop|restart|logs"; exit 1 ;;
+      setup) mkdir -p "$WORKER_DIR"; setup_worker ;;
+      *) echo "사용법: ./vn.sh worker start|stop|restart|logs|setup"; exit 1 ;;
     esac
     ;;
   manager)
@@ -512,6 +589,8 @@ case "${1:-}" in
       *) echo "사용법: ./vn.sh tunnel start|stop|restart|status|logs"; exit 1 ;;
     esac
     ;;
+  docker) start_docker ;;
+  busy) busy_with ;;
   _watch) watch_loop ;;
   url) tunnel_url ;;
   *) usage; exit 1 ;;
