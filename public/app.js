@@ -431,6 +431,7 @@ function setRecordingUi(isRecording) {
     closeTmp();
     showTab(rec && rec.translate ? "translate" : "notes");
   }
+  drawTrStart();
 }
 
 const numSpeakers = () => Number(spkSelects[0]?.value || 0);
@@ -1114,9 +1115,12 @@ function afterStop(id, translated) {
   refreshSttStatus();
   if (!id) { if (page === "notes") showTab("new"); return; }
   pollRecording(id);
+  if (!translated) trViewEl.innerHTML = "";  // 앞서 번역한 다른 회의의 줄이 남지 않게
+  drawTrStart();
   if (!translated) { if (page === "new" || page === "translate") showTab("notes"); return; }
   trViewEl.insertAdjacentHTML("beforeend", `<button class="btn tr-open">저장된 회의 열기 →</button>`);
   trViewEl.lastElementChild.addEventListener("click", () => (viewedId === id ? showTab("notes") : openRecording(id)));
+  drawTrStart();
   trViewEl.scrollTop = trViewEl.scrollHeight;
 }
 
@@ -1299,6 +1303,22 @@ const trStatusEl = document.querySelector(".tr-status");
 const trGlChk = document.querySelector(".tr-gl-chk");
 const trEngineEl = document.querySelector(".tr-engine");
 const trInstallBtn = document.querySelector(".tr-install");
+const trPage = document.querySelector(".tr-page");
+const trNeedEl = document.querySelector(".tr-need");
+const trSetEl = document.querySelector(".tr-set");
+const trEngineBar = document.querySelector(".tr-engine-bar");
+const trNewBtn = document.querySelector(".tr-new");
+// 시작 화면(가운데 틀)과 넓은 줄 보기를 가른다: 녹음 중이거나 번역한 줄이 남아 있으면 넓게
+function drawTrStart() {
+  const on = document.body.classList.contains("recording");
+  trPage.classList.toggle("idle", !on && !trViewEl.querySelector(".tr-line, .tr-open"));
+  trNewBtn.hidden = on;
+}
+trNewBtn.addEventListener("click", () => { if (recBtns[0].disabled) return; setTrFull(false); if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); trViewEl.innerHTML = ""; setStatus(""); drawTrStart(); });
+// 접어 둔 "번역 설정" 줄에 지금 고른 값을 보여 준다
+function drawTrSet() {
+  document.querySelector(".tr-set-now").textContent = [`용어집 ${trGlChk.checked ? "참고" : "참고 안 함"}`, trTabChk.checked && "화상 회의 소리 함께"].filter(Boolean).join(", ");
+}
 const LANG_NAME = { ko: "한국어", en: "영어", ja: "일본어" };
 let nextTranslate = null;  // 다음에 시작할 녹음이 번역 녹음이면 언어 쌍
 const LANG_TAG = { ko: "KO", en: "EN", ja: "JA" };
@@ -1318,7 +1338,6 @@ trRecBtn.addEventListener("click", async () => {
   }
   if (recBtns[0].disabled || !dropSumEdit()) return;
   nextTranslate = trLangsSel.value.split(",");
-  trViewEl.innerHTML = `<div class="tr-hint">마이크를 준비하는 중...</div>`;
   // 화상 회의 소리: 공유 창은 버튼을 누른 그 순간에 열어야 한다 (await 뒤에 부르면 브라우저가 막는다)
   tabAudioWait = trTabChk.checked ? askTabAudio() : null;
   startRecording(null);
@@ -1333,7 +1352,8 @@ const trTabNote = document.querySelector(".tr-tab-note");
 let tabAudioWait = null;   // 공유 창 응답(Promise<MediaStream|null>)
 let tabStream = null;      // 지금 섞고 있는 탭 소리
 trTabChk.checked = localStorage.getItem("vn.tabaudio") === "1";
-const drawTabNote = () => { trTabNote.hidden = !trTabChk.checked; };
+const drawTabNote = () => { trTabNote.hidden = !trTabChk.checked; drawTrSet(); };
+trGlChk.addEventListener("change", drawTrSet);
 trTabChk.addEventListener("change", () => { localStorage.setItem("vn.tabaudio", trTabChk.checked ? "1" : "0"); drawTabNote(); });
 if (!navigator.mediaDevices?.getDisplayMedia) { trTabChk.checked = false; trTabChk.parentElement.hidden = true; }  // 휴대폰 브라우저에는 없다
 drawTabNote();
@@ -1421,7 +1441,17 @@ async function refreshSttStatus() {
     trInstallBtn.dataset.lang = need[0] || "";
     trInstallBtn.textContent = need.length ? `${LANG_NAME[need[0]] || need[0]} 언어팩 받기` : "";
     trInstallBtn.disabled = false;
-  } catch (e) { trEngineEl.textContent = ""; }
+    placeEngine(!trInstallBtn.hidden);
+  } catch (e) {
+    trEngineEl.textContent = "받아쓰기 상태를 확인하지 못했어요. 서버가 켜져 있는지 봐 주세요.";
+    trInstallBtn.hidden = true;
+    placeEngine(true);
+  }
+}
+// 받을 것이 있거나 오류면 접힌 설정 밖에 보여 준다
+function placeEngine(out) {
+  trNeedEl.hidden = !out;
+  (out ? trNeedEl : trSetEl).append(trEngineBar);
 }
 trInstallBtn.addEventListener("click", async () => {
   const lang = trInstallBtn.dataset.lang;
@@ -2819,7 +2849,7 @@ function showTab(name) {
   page = name;
   closeTmp();
   toastEl.hidden = true;
-  if (name === "new") checkWorker();
+  if (name === "new" || name === "translate") checkWorker();
   document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.dataset.tab === name));
   document.querySelectorAll(".page").forEach(p => p.hidden = p.dataset.panel !== name);
   // 번역 화면은 색·제목·아이콘이 모두 다르다
