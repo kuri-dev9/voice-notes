@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # voice-notes 설치. Apple Silicon 맥에서 필요한 것을 찾아 없는 것만 설치하고 켠다.
-#   한 줄로:        curl -fsSL https://raw.githubusercontent.com/kuri-dev9/voice-notes/gpu-worker/install.sh | bash
+#   한 줄로:        curl -fsSL https://raw.githubusercontent.com/kuri-dev9/voice-notes/main/install.sh | bash
 #   받은 폴더에서:  ./install.sh
 #   준비 상태만:    ./install.sh --check   (아무것도 바꾸지 않는다)
 # 다시 실행해도 된다: 있는 것은 건너뛰고 끊긴 곳부터 이어서 한다. 이미 있는 프로그램, .env, data/는 바꾸지 않는다.
 # 맥에 든 bash 3.2로 돈다. 파이프로 받는 도중 끊겨도 반만 실행되지 않게 모두 함수에 넣고 맨 끝에서 부른다.
 set -euo pipefail
 
-BRANCH="${VN_BRANCH:-gpu-worker}"
+BRANCH="${VN_BRANCH:-main}"
 REPO="${VN_REPO:-https://github.com/kuri-dev9/voice-notes.git}"
 PY_WANT=3.13                # vn.sh의 PY_WANT와 같게
 MIN_MACOS=14                # torch·mlx 패키지와 OrbStack·Ollama가 모두 되는 가장 낮은 버전

@@ -262,7 +262,7 @@ Docker 컨테이너는 Mac GPU에 접근할 수 없어서 추론만 워커로 �
 맥의 **터미널** 앱을 열고 아래 한 줄을 붙여 넣은 뒤 Enter를 누릅니다.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/kuri-dev9/voice-notes/gpu-worker/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/kuri-dev9/voice-notes/main/install.sh | bash
 ```
 
 없는 것과 받을 크기를 보여 주고 한 번 물은 뒤 설치합니다. 끝나면 브라우저에 `http://localhost:8095`가 열립니다(이 맥에서는 비밀번호를 묻지 않음).
