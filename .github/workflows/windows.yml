@@ -57,11 +57,13 @@ jobs:
         run: |
           $dir = Join-Path $env:RUNNER_TEMP $env:VN_FOLDER
           $wav = Join-Path $env:RUNNER_TEMP 'two.wav'
-          $net = { (Get-NetAdapterStatistics | Measure-Object ReceivedBytes -Sum).Sum }
+          # 가상 어댑터가 같은 것을 한 번 더 세므로 더하지 않고 어댑터마다 본다
+          $net = { $h = @{}; Get-NetAdapterStatistics | ForEach-Object { $h[$_.Name] = $_.ReceivedBytes }; $h }
           $t = Get-Date; $n = & $net
           & ([scriptblock]::Create([IO.File]::ReadAllText("$PWD\windows\install.ps1"))) -Yes -NoLlm -NoStart -Model tiny -Dir $dir
           if ($global:VnExit) { exit 1 }
-          'downloaded {0:0} MB, {1:0} s' -f (((& $net) - $n) / 1e6), ((Get-Date) - $t).TotalSeconds
+          'install: {0:0} s' -f ((Get-Date) - $t).TotalSeconds
+          $m = & $net; foreach ($k in $m.Keys) { 'received {0}: {1:0} MB' -f $k, (($m[$k] - $n[$k]) / 1e6) }
           Get-ChildItem -LiteralPath $dir -Directory | ForEach-Object { '{0,-10} {1:0} MB' -f $_.Name, ((Get-ChildItem -LiteralPath $_.FullName -Recurse -File | Measure-Object Length -Sum).Sum / 1e6) }
           $py = (Get-ChildItem "$dir\tools\python" -Directory -Filter 'cpython-3.13.*' | Select-Object -First 1).FullName + '\python.exe'
           "VN_DIR=$dir", "VN_PY=$py", "VN_WAV=$wav" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
