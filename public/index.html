@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>음성 노트</title>
+<meta name="theme-color" content="#0066cc">
 <script>try { const n = Number(localStorage.getItem("vn.fontsize")); if (n >= 13 && n <= 18) document.documentElement.style.fontSize = n + "px"; } catch { /* 기본 크기 */ }</script>
 <style>
   /* 배치는 bench/ui_mock/index.html(사용자가 고른 시안), 색과 부품은 미리보드 "voice-note"(흰색·연회색 바탕, 파랑 하나)를 참고했다.
@@ -264,7 +265,6 @@
   .rec-set label { display: grid; grid-template-columns: 110px minmax(0, 1fr); align-items: center; margin-top: 8px; }
   .rec-set select { border: 1px solid var(--border); border-radius: var(--r); padding: 8px 10px; background: var(--card); width: 100%; }
   .notes-engine { margin-top: 10px; font-size: max(12px, 0.8125rem); color: var(--muted); }
-  .go-translate { margin-top: 14px; font-size: max(12px, 0.8125rem); color: var(--accent-text); }
 
   /* 회의: 지금 할 일 → 대화와 요약 → 재생 막대 */
   .next { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; background: var(--accent-soft); padding: 10px 24px; }
@@ -697,7 +697,28 @@
   }
   @media (prefers-reduced-motion: reduce) { .card-summary, .trash-body { transition: none !important; } }
   @media (hover: none) { .hist-item .hi-more { opacity: 1; } }
+  /* 녹음 화면과 번역 화면: 맨 위의 같은 탭으로 오간다. 녹음은 파랑, 번역은 초록. 빨강은 녹음 중에만 쓴다 */
+  .mode-bar { flex: 0 0 auto; display: flex; align-items: center; gap: 12px; padding: 10px 24px; background: var(--accent); color: #fff; }
+  .mode-tabs { display: flex; gap: 4px; padding: 4px; border-radius: var(--pill); background: #0003; }
+  .mode-tabs button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 104px; min-height: 40px; padding: 6px 18px; border: none; border-radius: var(--pill); background: none; color: #fff; font-size: 1rem; font-weight: 600; white-space: nowrap; }
+  .mode-tabs button.active { background: #fff; color: var(--accent); }
+  .mode-tabs button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+  .mode-tabs svg { width: 1.2em; height: 1.2em; fill: currentColor; flex: 0 0 auto; }
+  .mode-rec { margin-left: auto; padding: 3px 12px; border-radius: var(--pill); background: #fff; color: var(--danger); font-size: max(12px, 0.875rem); font-weight: 700; white-space: nowrap; }
+  body:not(.recording) .mode-rec { display: none; }
+  .main.as-translate { --accent: #0b7552; --accent-soft: #e2f3ec; --accent-text: #0b7552; }
+  .main.as-translate .btn-primary:hover:not(:disabled):not(.recording) { background: #085c40; border-color: #085c40; }
+  .main.as-translate .tr-rec-btn:not(.recording) { padding: 11px 26px; font-size: 1.0625rem; }
+  .main.as-translate .page-head h1 { color: var(--accent); }
+  .new-page { display: flex; flex-direction: column; align-items: center; padding: 0; }
+  .new-page .mode-bar { align-self: stretch; }
+  .new-page .new-in { margin: auto; padding: 24px 0; width: min(520px, calc(100% - 48px)); }
+
   @media (max-width: 860px) {
+    .mode-bar { padding: 8px 16px; }
+    .mode-tabs { flex: 1; }
+    .mode-tabs button { flex: 1; min-width: 0; min-height: 44px; padding: 6px 10px; }
+    .new-page .new-in { margin: 0 auto; padding: 16px 0; width: min(520px, calc(100% - 32px)); }
     .app { grid-template-columns: minmax(0, 1fr); }
     .sidebar { position: fixed; inset: 0 20% 0 0; z-index: 60; display: none; }
     .sidebar.open { display: flex; }
@@ -720,7 +741,6 @@
     .chips .undo-btn { order: -1; margin-left: 0; }
     .wide { display: none; }
     input:not(.nf-title), textarea:not(.nf-title), select { font-size: max(16px, 1rem) !important; }  /* 더 작으면 iPhone이 칸을 누를 때 화면을 키운다 */
-    .new-page { place-items: start center; padding: 16px; }
     .page-head h1, .big-title { font-size: 1.375rem; }
     .new-in h2 { font-size: 1.6875rem; }
     .page-head .btn { padding: 6px 12px; }
@@ -762,7 +782,9 @@
 
   <main class="main">
     <!-- 새 녹음 -->
-    <section class="page new-page" data-panel="new"><div class="new-in">
+    <section class="page new-page" data-panel="new">
+      <div class="mode-bar"><div class="mode-tabs" role="tablist" aria-label="녹음할지 번역할지"><button role="tab" data-mode="notes"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5-3c0 2.76-2.24 5-5 5s-5-2.24-5-5H5c0 3.53 2.61 6.43 6 6.92V21h2v-3.08c3.39-.49 6-3.39 6-6.92h-2z"/></svg>녹음</button><button role="tab" data-mode="translate"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.87 15.07l-2.54-2.51.03-.03c1.74-1.94 2.98-4.17 3.71-6.53H17V4h-7V2H8v2H1v1.99h11.17C11.5 7.92 10.44 9.75 9 11.35 8.07 10.32 7.3 9.19 6.69 8h-2c.73 1.63 1.73 3.17 2.98 4.56l-5.09 5.02L4 19l5-5 3.11 3.11.76-2.04zM18.5 10h-2L12 22h2l1.12-3h4.75L21 22h2l-4.5-12zm-2.62 7l1.62-4.33L19.12 17h-3.24z"/></svg>번역</button></div><span class="mode-rec">● 녹음 중</span></div>
+      <div class="new-in">
       <button class="btn btn-text ham">☰ 목록</button>
       <h2>어떤 회의인가요?</h2>
       <div class="resume-box" hidden><div class="resume-text"></div><div class="resume-btns"><button class="btn btn-primary resume-btn">이어서 녹음</button><button class="btn resume-end-btn">여기서 마무리</button></div></div>
@@ -783,11 +805,11 @@
         <label>녹음 중 글 보기 <select class="mode-select" title="끄면 녹음만 해요. 글은 멈춘 뒤 버튼을 눌러 만들어요 (밖에서 오래 녹음할 때)"><option value="live">보기</option><option value="record">끄기 (배터리 절약)</option></select></label>
         <div class="notes-engine" hidden></div>
       </details>
-      <button class="link go-translate" title="일본어·영어를 쓰는 사람과 회의할 때: 실시간 번역하며 녹음하고, 끝나면 목록에 저장돼요">외국어 회의는 번역하며 녹음 →</button>
     </div></section>
 
     <!-- 회의: 녹음 중 화면(live-only)과 끝난 회의 화면(view-only)이 같은 대화 칸을 쓴다 -->
     <section class="page" data-panel="notes" hidden>
+      <div class="mode-bar live-only"><div class="mode-tabs" role="tablist" aria-label="녹음할지 번역할지"><button role="tab" data-mode="notes"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5-3c0 2.76-2.24 5-5 5s-5-2.24-5-5H5c0 3.53 2.61 6.43 6 6.92V21h2v-3.08c3.39-.49 6-3.39 6-6.92h-2z"/></svg>녹음</button><button role="tab" data-mode="translate"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.87 15.07l-2.54-2.51.03-.03c1.74-1.94 2.98-4.17 3.71-6.53H17V4h-7V2H8v2H1v1.99h11.17C11.5 7.92 10.44 9.75 9 11.35 8.07 10.32 7.3 9.19 6.69 8h-2c.73 1.63 1.73 3.17 2.98 4.56l-5.09 5.02L4 19l5-5 3.11 3.11.76-2.04zM18.5 10h-2L12 22h2l1.12-3h4.75L21 22h2l-4.5-12zm-2.62 7l1.62-4.33L19.12 17h-3.24z"/></svg>번역</button></div><span class="mode-rec">● 녹음 중</span></div>
       <div class="next-note live-only">
         <header class="page-head"><button class="btn btn-text ham" aria-label="회의 목록 열기">☰</button><div class="h">
           <input class="big-title nf-title" maxlength="80" placeholder="제목 넣기" aria-label="녹음 중인 회의 제목" autocomplete="off">
@@ -850,6 +872,7 @@
 
     <!-- 실시간 번역: 말하는 언어를 감지해 반대 언어로 번역한다 (결과는 data/translations/{id}.json) -->
     <section class="page" data-panel="translate" hidden>
+      <div class="mode-bar"><div class="mode-tabs" role="tablist" aria-label="녹음할지 번역할지"><button role="tab" data-mode="notes"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5-3c0 2.76-2.24 5-5 5s-5-2.24-5-5H5c0 3.53 2.61 6.43 6 6.92V21h2v-3.08c3.39-.49 6-3.39 6-6.92h-2z"/></svg>녹음</button><button role="tab" data-mode="translate"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.87 15.07l-2.54-2.51.03-.03c1.74-1.94 2.98-4.17 3.71-6.53H17V4h-7V2H8v2H1v1.99h11.17C11.5 7.92 10.44 9.75 9 11.35 8.07 10.32 7.3 9.19 6.69 8h-2c.73 1.63 1.73 3.17 2.98 4.56l-5.09 5.02L4 19l5-5 3.11 3.11.76-2.04zM18.5 10h-2L12 22h2l1.12-3h4.75L21 22h2l-4.5-12zm-2.62 7l1.62-4.33L19.12 17h-3.24z"/></svg>번역</button></div><span class="mode-rec">● 녹음 중</span></div>
       <header class="page-head"><button class="btn btn-text ham" aria-label="회의 목록 열기">☰</button><div class="h"><h1>실시간 번역</h1></div></header>
       <div class="tr-card">
         <div class="resume-box" hidden><div class="resume-text"></div><div class="resume-btns"><button class="btn btn-primary resume-btn">이어서 녹음</button><button class="btn resume-end-btn">여기서 마무리</button></div></div>
@@ -859,13 +882,14 @@
               <option value="ko,ja">일본어 → 한국어</option>
               <option value="ko,ja,en">일본어·영어 → 한국어</option>
             </select>
-            <button class="btn btn-primary tr-rec-btn">번역 녹음 시작</button>
+            <button class="btn btn-primary tr-rec-btn">● 번역 시작</button>
             <button class="btn tr-full-btn" title="한 화면을 같이 볼 때: 글자를 크게, 화면을 꽉 채워요">전체 화면</button>
             <label class="tr-gl" title="용어집의 용어를 번역과 받아쓰기 보정에 참고해요. 이 녹음의 주제와 맞을 때만 켜세요"><input type="checkbox" class="tr-gl-chk"> 용어집 참고</label>
             <label class="tr-gl" title="Google Meet 같은 화상 회의를 이 컴퓨터 Chrome에서 할 때: 상대 목소리를 회의 탭에서 직접 받아 마이크 소리와 합쳐요"><input type="checkbox" class="tr-tab-chk"> 화상 회의 소리도 함께 받기</label>
             <label class="tr-gl tr-light" title="한국어↔일본어에서 번역이 늦게 뜰 때 켜세요 (녹음 중에도 바꿀 수 있어요). Apple 받아쓰기만으로 바로 번역하고, Whisper 다시 받아쓰기와 말하는 중 흐린 초벌 번역을 꺼서 노트북 부담을 줄여요"><input type="checkbox" class="tr-light-chk"> 가볍게 (번역 속도 우선)</label>
             <span class="status-text tr-status"></span>
           </div>
+          <div class="live-activity" hidden><div class="level-meter" aria-hidden="true"><i></i></div><span class="live-state">듣는 중</span></div>
           <div class="tr-tab-note" hidden>이어폰 사용 권장 (스피커로 들으면 같은 소리가 두 번 들어가요). 녹음을 시작하면 뜨는 공유 창에서 <b>Chrome 탭</b> → 회의 탭을 고르고 <b>'탭 오디오도 공유'</b>를 켜 주세요.</div>
           <div class="tr-tab-note tr-light-note" hidden>가볍게: 번역이 빨라지는 대신 일본어 말을 놓치거나 영어를 못 알아들을 수 있어요. 말하는 중 흐린 번역도 안 보여요.</div>
           <div class="tr-engine-bar"><span class="tr-engine"></span><button class="btn tr-install" hidden></button></div>
@@ -883,13 +907,13 @@
 <button class="toast" hidden></button>
 
 <!-- v는 화면을 크게 바꿨을 때 올린다 (브라우저에 남은 옛 JS가 새 화면과 섞이지 않게) -->
-<script src="speakers.js?v=20261231a"></script>
-<script src="calendar.js?v=20261231a"></script>
-<script src="app.js?v=20261231a"></script>
-<script src="summary.js?v=20261231a"></script>
-<script src="sumedit.js?v=20261231a"></script>
-<script src="share.js?v=20261231a"></script>
-<script src="settings.js?v=20261231a"></script>
-<script src="voices.js?v=20261231a"></script>
+<script src="speakers.js?v=20261231b"></script>
+<script src="calendar.js?v=20261231b"></script>
+<script src="app.js?v=20261231b"></script>
+<script src="summary.js?v=20261231b"></script>
+<script src="sumedit.js?v=20261231b"></script>
+<script src="share.js?v=20261231b"></script>
+<script src="settings.js?v=20261231b"></script>
+<script src="voices.js?v=20261231b"></script>
 </body>
 </html>

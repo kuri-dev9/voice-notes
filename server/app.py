@@ -1776,6 +1776,7 @@ def voice_match(rec_id: str, body: VoiceMatch, request: Request, background_task
         fields, count = voices.apply(entry, result, result, people, wins, embs, body.little)
         if body.dry:
             return count
+        live_translations(rec_id, result["lines"])
         speakers.absorb_removed(result)
         fix_terms(result)
         glossary_fix.carry_edits(old, result)
@@ -2572,6 +2573,46 @@ def install_language(lang: str = Form(...)):
     return r.json()
 
 
+def plain_langs(langs: list[str]) -> list[str] | None:
+    """번역에 쓴 언어 묶음을 다시 받아쓰기에서 고를 수 있는 묶음으로. 한국어만이면 None"""
+    return STT_LANGS[2] if "en" in langs else STT_LANGS[1] if "ja" in langs else None
+
+
+def translate_pair(langs: str) -> list[str] | None:
+    """실시간 번역의 언어 묶음 (ko,en | ko,ja | ko,ja,en). 올바르지 않으면 None"""
+    pair = [x for x in langs.split(",") if x in TRANSLATE_LANGS][:3]
+    if len(pair) == 3 and pair not in TRANSLATE_MULTI:
+        pair = pair[:2]
+    return pair if len(pair) in (2, 3) and len(set(pair)) == len(pair) else None
+
+
+async def change_mode(sess: StreamSession, data: dict) -> dict:
+    """녹음 중에 녹음 ↔ 번역 화면을 바꾼다. 같은 녹음에 이어지고 소리 저장은 끊기지 않는다. 화면에 돌려줄 답"""
+    at, view = data.get("at"), data.get("mode")   # at: 누른 때 (화면이 보낸 소리의 초). 끊겼다 다시 붙은 뒤에 와도 그 자리부터 바꾼다
+    at = min(max(0.0, float(at)), sess.now + 600) if isinstance(at, (int, float)) else sess.now
+    langs = translate_pair(str(data.get("langs") or "")) if view == "translate" else str(data.get("langs") or "ko").split(",")
+    seq = {"type": "mode", "seq": data.get("seq")}
+    if view not in ("notes", "translate") or not langs or view == "notes" and langs not in STT_LANGS:
+        return {**seq, "error": "바꿀 화면이나 언어가 올바르지 않아요", **mode_of(sess)}
+    st = await asyncio.to_thread(stt_status, langs[:2], view == "notes")
+    if getattr(sess, "finalizing", False):
+        return {**seq, "error": "녹음을 마무리하는 중이에요", **mode_of(sess)}
+    if len(langs) > 1 and not sess.ollama_on:
+        sess.ollama_on = True
+        power.ollama_begin()
+    # Apple로 받아쓰다가 새 언어의 언어팩이 없으면 Whisper로. Whisper로 받아쓰던 녹음은 Whisper로 이어 간다
+    if sess.request_mode(view, langs, st["engine"], st["reason"], bool(data.get("glossary_on", True)), at):
+        sess.wake_task = asyncio.create_task(wake_worker(sess))
+    if len(langs) > 1 and (_must_meta(sess.id).get("mode") != "translate"):  # 서버가 다시 시작돼도 이 언어들로 받아쓰게
+        patch_meta(sess.id, stt_langs=plain_langs([*sess.all_langs, *langs]), live=True, record_only=None)
+    return {**seq, **mode_of(sess)}
+
+
+def mode_of(sess: StreamSession) -> dict:
+    """notes: 한 번이라도 녹음 화면이었나 (끝난 뒤 회의로 처리한다)"""
+    return {"mode": sess.shown, "langs": sess.shown_langs, "notes": sess.notes or sess.shown != "translate"}
+
+
 def resume_sec(sess: StreamSession) -> int:
     return RECORD_RESUME_SEC if sess.record_only else RESUME_SEC
 
@@ -2624,8 +2665,7 @@ async def finalize_stream(sess: StreamSession) -> None:
         return
 
     entry = dict(get_meta(sess.id) or {"id": sess.id, "created_at": utc_now()})
-    if sess.langs and not sess.notes:  # 번역 녹음인데 워커가 끝내 안 켜졌다: 글이 없으니 보통 녹음처럼 나중에 텍스트로 만들게 한다
-        as_plain_recording(entry)
+    as_plain_recording(entry)  # 번역 녹음인데 워커가 끝내 안 켜졌다: 글이 없으니 보통 녹음처럼 나중에 텍스트로 만들게 한다
     entry.update(status="recorded", duration=round(sess.now, 3))
     sess._close_zero()
     # 화면 꺼짐 등으로 녹음이 멈춘 구간: 결과 화면에 알려 준다
@@ -2649,13 +2689,7 @@ async def finalize_translate(sess: StreamSession) -> None:
     (TRANSCRIPTS_DIR / f"{sess.id}.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
     (TRANSCRIPTS_DIR / f"{sess.id}.live.json").write_text(
         json.dumps({"lines": sess.lines, "stats": sess.stats}, ensure_ascii=False, indent=1), encoding="utf-8")
-    TRANSLATIONS_DIR.mkdir(parents=True, exist_ok=True)
-    stats = sess.translation_summary()
-    utts = [{k: u.get(k) for k in ("speaker", "start", "end", "text", "lang", "tr", "tr_lag", "draft", "draft_lag", "fix", "fixed",
-                                    "apple_text", "terms", "nuance", "spk_lag", "truncated")}
-            for u in sess.utts]
-    (TRANSLATIONS_DIR / f"{sess.id}.json").write_text(json.dumps(
-        {"langs": sess.langs, "lines": lines, "utterances": utts, "stats": stats}, ensure_ascii=False, indent=1), encoding="utf-8")
+    stats = save_translation(sess, lines)
     sess._close_zero()
     entry = dict(get_meta(sess.id) or {"id": sess.id, "created_at": utc_now()})
     # 실시간 결과(원문·번역)가 그대로 최종 결과다 (한국어 정밀 처리를 하면 영어 줄이 망가진다). 요약은 버튼으로 만든다
@@ -2669,12 +2703,28 @@ async def finalize_translate(sess: StreamSession) -> None:
     upsert_meta(entry)
 
 
+def save_translation(sess: StreamSession, lines: list[dict]) -> dict:
+    """녹음 중에 한 번역을 발화마다 남긴다. 번역 통계를 돌려준다"""
+    TRANSLATIONS_DIR.mkdir(parents=True, exist_ok=True)
+    stats = sess.translation_summary()
+    utts = [{k: u.get(k) for k in ("speaker", "start", "end", "text", "lang", "tr", "tr_lag", "draft", "draft_lag", "fix", "fixed",
+                                    "apple_text", "terms", "nuance", "spk_lag", "truncated")}
+            for u in sess.utts]
+    (TRANSLATIONS_DIR / f"{sess.id}.json").write_text(json.dumps(
+        {"langs": sess.all_langs, "lines": lines, "utterances": utts, "stats": stats}, ensure_ascii=False, indent=1), encoding="utf-8")
+    return stats
+
+
 async def finalize_notes(sess: StreamSession) -> None:
     """회의 녹음: 실시간 결과를 그대로 글로 저장한다 (Whisper 다시 받아쓰기·화자 나누기는 하지 않는다. '정확하게 다시 만들기'로만).
     이어서 등록한 목소리로 다시 맞추고(CPU) 요약 순위대로 요약한다 (after_notes)"""
     sess._close_zero()
     result = sess.notes_result()
     entry = dict(get_meta(sess.id) or {"id": sess.id, "created_at": utc_now()})
+    for k in ("mode", "langs", "stt_langs"):  # 번역 화면을 오간 녹음도 회의로 둔다 (번역은 줄마다 남아 있다)
+        entry.pop(k, None)
+    if plain_langs(sess.all_langs):
+        entry["stt_langs"] = plain_langs(sess.all_langs)
     if names := sess.speaker_names():  # 녹음 중에 등록한 목소리로 붙인 이름 (이미 정한 이름은 그대로 둔다)
         entry["speaker_names"] = {str(k): v for k, v in names.items()} | (entry.get("speaker_names") or {})
     people = VOICES.ready(entry.get("voice_people")) if result["words"] else {}
@@ -2690,7 +2740,10 @@ async def finalize_notes(sess: StreamSession) -> None:
                  live_stats={**sess.stats, "stt_sec": round(sess.stats["stt_sec"], 2),
                              "recluster_sec": round(sess.stats["recluster_sec"], 2),
                              "recluster_max_sec": round(sess.stats["recluster_max_sec"], 3), "speakers": result["speakers"]},
-                 **({"translation": sess.translation_summary()} if sess.translator is not None else {}))
+                 **({"translation": save_translation(sess, result["lines"])} if sess.translator is not None else {}),
+                 **({"modes": sess.modes} if len(sess.modes) > 1 else {}))
+    if sess.text_from >= 10:  # 글 없이 녹음만 한 앞부분이 있다: 그것 없이 요약하지 않고 화면에서 묻는다
+        entry["text_check"] = {"head": round(sess.text_from)}
     if people:
         entry["voice_step"] = True
     upsert_meta(entry)
@@ -2716,7 +2769,7 @@ def after_notes(rec_id: str, match: bool) -> None:
                 end_job(rec_id, job)
             patch_meta(rec_id, voice_step=None)
         engs = settings.engines() if summary_source(rec_id).strip() else []
-        bad = poor_text(rec_id) if engs else None
+        bad = ((get_meta(rec_id) or {}).get("text_check") or poor_text(rec_id)) if engs else None
         if bad:  # 엉뚱한 글로 요약하지 않는다. 다시 만들지 그대로 요약할지는 화면에서 고른다
             print(f"[voice-notes] {rec_id} 받아쓴 글이 정확하지 않은 것 같아 요약을 멈춤: {bad}")
             patch_meta(rec_id, text_check=bad)
@@ -2733,6 +2786,21 @@ def after_notes(rec_id: str, match: bool) -> None:
     except Exception as e:
         print(f"[voice-notes] {rec_id} 녹음 뒤 처리 실패: {type(e).__name__}: {e}")
         patch_meta(rec_id, status="done", voice_step=None)
+
+
+def live_translations(rec_id: str, lines: list[dict]) -> None:
+    """화자를 다시 맞춰 줄을 새로 만든 뒤: 줄의 글이 녹음 중에 번역한 발화들을 이은 것과 같으면 그 번역을 그대로 붙인다"""
+    try:
+        utts = json.loads((TRANSLATIONS_DIR / f"{rec_id}.json").read_text(encoding="utf-8"))["utterances"]
+    except (OSError, ValueError, KeyError):
+        return
+    norm = lambda t: re.sub(r"\s+", "", t or "")
+    for ln in lines:
+        if ln.get("lang") in (None, "ko") or ln.get("tr"):
+            continue
+        mine = [u for u in utts if u.get("text") and ln["start"] - 0.05 <= (u["start"] + u["end"]) / 2 <= ln["end"] + 0.05]
+        if mine and all(u.get("tr") or u.get("lang") == "ko" for u in mine) and norm("".join(u["text"] for u in mine)) == norm(ln["text"]):
+            ln["tr"], ln["tr_lang"] = " ".join(u.get("tr") or u["text"] for u in mine), "ko"
 
 
 def poor_text(rec_id: str) -> dict | None:
@@ -2761,6 +2829,7 @@ def auto_match(rec_id: str, job: Job) -> None:
         entry = _must_meta(rec_id)
         cache = {(ln.get("lang"), ln["text"]): ln["tr"] for ln in result["lines"] if ln.get("tr")}
         fields, count = voices.apply(entry, result, result, people, wins, embs)
+        live_translations(rec_id, result["lines"])
         fix_terms(result)
         translate_foreign(result, cache, local_only=True)
         _write_result(rec_id, result, json_path, fields.get("speaker_names") or {})
@@ -2801,6 +2870,9 @@ async def ticker(sess: StreamSession) -> None:
     acked = -1
     while sess.id in SESSIONS and not getattr(sess, "finalizing", False):
         await asyncio.sleep(0.25)
+        if sess.ollama_on and not sess.translating():  # 녹음 화면으로 돌아왔고 남은 번역도 끝났다: 번역 모델을 내린다
+            sess.ollama_on = False
+            power.ollama_end()
         try:
             changed = await sess.tick()
             sess.last_error = None
@@ -2851,11 +2923,10 @@ async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_
         record_only = mode == "record"
         # stt_langs: 회의 언어. 실시간 화면은 한국어로만 받아쓰고, 멈춘 뒤 정밀 처리가 이 언어들로 받아쓴다
         picked = stt_langs.split(",") if mode != "translate" and stt_langs.split(",") in STT_LANGS[1:] else None
-        # mode=translate: 실시간 번역 탭의 녹음. 언어 쌍 안에서 언어를 감지하고 확정된 발화를 반대 언어로 번역한다
-        pair = [x for x in langs.split(",") if x in TRANSLATE_LANGS][:3] if mode == "translate" else None
-        if pair is not None and len(pair) == 3 and pair not in TRANSLATE_MULTI:
-            pair = pair[:2]
-        if mode == "translate" and (len(pair) not in (2, 3) or len(set(pair)) != len(pair)):
+        # mode=translate: 번역 화면에서 시작한 녹음. 언어 묶음 안에서 언어를 감지하고 확정된 외국어 발화를 한국어로 번역한다.
+        # 녹음 중에 {"type": "mode"}로 녹음 화면과 번역 화면을 오갈 수 있다 (change_mode)
+        pair = translate_pair(langs) if mode == "translate" else None
+        if mode == "translate" and pair is None:
             await ws.send_json({"type": "error", "message": "번역할 언어 쌍이 올바르지 않아요."})
             await ws.close()
             return
@@ -2873,7 +2944,7 @@ async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_
                              glossary=glossary(), terms=GLOSSARY.load()["terms"], record_only=record_only,
                              translate=pair or notes, engine=eng, tr_glossary=bool(glossary_on) if pair else True,
                              refine=None if refine < 0 else bool(refine),
-                             people=VOICES.ready() if pair or notes else None, notes=bool(notes))
+                             people=VOICES.ready(), notes=bool(notes))
         sess.set_light(light)  # 가볍게 (번역 속도 우선): 한·일(+영어)만, 녹음 중에도 {"type": "light"}로 바꾼다
         SESSIONS[rec_id] = sess  # 이때부터 워커가 저절로 꺼지지 않는다
         sess.ollama_on = bool(pair or sess.translator is not None)
@@ -2894,7 +2965,7 @@ async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_
         sess.gaps.append({"at": round(sess.now, 1), "lost": round(lost)})
     sess.activity_sent = None
     sess.ws, sess.remote = ws, not auth.is_local(ws.scope)  # remote: 휴대폰 등 외부 주소로 녹음 중 (그동안 외부 주소를 끄지 않는다)
-    await ws.send_json({"type": "session", "id": sess.id, "received": sess.total})
+    await ws.send_json({"type": "session", "id": sess.id, "received": sess.total, **mode_of(sess)})
     if resume:
         await ws.send_json({**sess.update_message(), "from": 0, "lines": sess.lines})
 
@@ -2909,6 +2980,8 @@ async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_
                 data = json.loads(msg["text"])
                 if data.get("type") == "light":
                     await ws.send_json({"type": "light", "on": sess.set_light(data.get("on"))})
+                elif data.get("type") == "mode" and sess.ws is ws:
+                    await ws.send_json(await change_mode(sess, data))
                 elif data.get("type") == "stop":
                     sess.ws = None
                     await finalize_stream(sess)
@@ -2933,7 +3006,7 @@ def stream_status(rec_id: str):
     left = resume_sec(sess) - (time.time() - sess.disc_at) if sess.ws is None and getattr(sess, "disc_at", None) else None
     return {"alive": True, "connected": sess.ws is not None, "received": sess.total, "seconds": round(sess.now, 1),
             "record_only": sess.record_only, "remote": bool(getattr(sess, "remote", False)), "seconds_left": round(left) if left is not None else None,
-            "translate": None if sess.notes else sess.langs}
+            "translate": sess.shown_langs if sess.shown == "translate" else None}
 
 
 # ---------- 휴대폰 진단 기록 ----------

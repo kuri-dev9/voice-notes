@@ -146,6 +146,9 @@ STABLE_SEC = float(os.environ.get("STREAM_STABLE_MS", "1000")) / 1000
 SHORT_WAIT_SEC = 3.0
 # 번역 녹음: 말이 끝나고 이만큼 넘게 지난 발화는 화자를 붙이지 않는다 (밀리면 건너뛰고 녹음이 끝난 뒤 정리에 맡긴다)
 SPK_LATE_SEC = 10.0
+# 녹음 ↔ 번역 전환: 누른 때 앞 SWITCH_BACK초부터 뒤 SWITCH_LOOK초 사이에서 가장 조용한 곳을 경계로 삼는다. 그 앞 소리는 앞 언어로 확정하고,
+# 저장된 소리를 그 자리부터 새 언어로 다시 넣는다 (말이 빠지거나 두 번 나오지 않게)
+SWITCH_BACK, SWITCH_LOOK = 0.3, 1.5
 
 
 def norm_word(w: str) -> str:
@@ -274,6 +277,14 @@ class StreamSession:
         self.refine = False if translate else APPLE_REFINE if refine is None else refine
         # 실시간 번역 녹음: 언어 쌍(예: ["ko", "en"]). None이면 일반 녹음이고 아래 번역 관련 상태는 쓰지 않는다
         self.langs = translate
+        # 녹음(notes)과 번역(translate) 화면을 오갈 수 있다. notes는 한 번이라도 녹음 화면이었으면 참이고, 그러면 끝난 뒤 회의로 처리한다
+        self.view = "record" if record_only else "notes" if notes or not translate else "translate"
+        self.want: dict | None = None      # 아직 받아쓰기에 적용하지 않은 전환 {at, view, langs, engine, note, glossary}
+        self.all_langs = list(translate or ["ko"])  # 이 녹음에서 쓴 언어 모두
+        self.modes = [[0.0, self.view]]    # 언제부터 어느 화면이었나
+        self.text_from = 0.0               # 글 없이 녹음만 하다가 번역을 켠 때 (그 앞은 글이 없다)
+        self.terms = terms or []
+        self.apple_t0 = 0.0                # 지금 Apple 세션이 시작한 때 (오디오 초). 워커가 주는 시각은 여기서부터 센다
         self.lang_cur = translate[0] if translate else "ko"  # 직전 언어 (감지가 흔들리면 이어받는다)
         self.lang_span = -1.0                                 # rolling: 마지막으로 언어를 감지한 말소리 구간의 시작(초)
         self.eos_checked = 0                                  # 말 끝 확인을 마지막으로 한 지점 (절대 샘플 수)
@@ -428,10 +439,14 @@ class StreamSession:
         """워커가 준비됐다"""
         self.ready = self.worked = self.backlog = True
         self.wake_failed, self.last_error, self.activity = False, None, "listening"
-        if self.translator is not None and self.warm_task is None:
-            self.warm_task = asyncio.create_task(self.translator.warmup())
-        if self.foreign and self.translator is None:  # 번역 모델이 꺼져 있으면 Apple 번역을 쓴다
+        if self.foreign:
+            self._warm()
+
+    def _warm(self) -> None:
+        if self.translator is None:  # 번역 모델이 꺼져 있으면 Apple 번역을 쓴다
             self.mt_task = asyncio.create_task(self._warm_mt())
+        elif self.warm_task is None or self.warm_task.done():
+            self.warm_task = asyncio.create_task(self.translator.warmup())
 
     # ---------- 워커 호출 ----------
     async def _transcribe(self, samples: np.ndarray, lang_from: float = 0.0, detect: bool = False) -> dict:
@@ -586,6 +601,142 @@ class StreamSession:
             await self._close_utterance()
         return True
 
+    # ---------- 녹음 ↔ 번역 전환 ----------
+    def request_mode(self, view: str, langs: list[str], engine: str = "whisper", note: str | None = None, glossary: bool = True,
+                     at: float | None = None) -> bool:
+        """화면을 바꾼다. 소리 저장은 그대로 이어지고, 받아쓰기는 곧 조용한 곳에서 새 언어로 갈아탄다 (_switch).
+        빠르게 여러 번 누르면 마지막 것만 남는다. 녹음만 하던 중이면 지금부터 글을 받아쓴다: 참이면 부른 쪽이 워커를 켠다"""
+        want = {"at": self.now if at is None else at, "view": view, "langs": list(langs), "engine": engine, "note": note, "glossary": glossary}
+        if self.record_only:
+            if view != "translate":
+                return False
+            self.record_only, self.ready, self.notes = False, False, True
+            self.engine, self.engine_note = engine, note
+            self.text_from = self.apple_t0 = self.buf_start = self.committed_end = self.last_cut = self.now
+            self.audio, self.apple_pending = np.zeros(0, dtype=np.float32), bytearray()
+            self.last_tick_total = self.vad_pos = self.total
+            self.activity = "preparing"
+            self._set_mode(want)
+            return True
+        self.want = None if (view, list(langs)) == (self.view, self.langs) else want
+        return False
+
+    @property
+    def shown(self) -> str:
+        """화면에 보일 모드 (받아쓰기가 아직 안 갈아탔어도 누른 대로)"""
+        return self.want["view"] if self.want else self.view
+
+    @property
+    def shown_langs(self) -> list[str]:
+        return (self.want["langs"] if self.want else self.langs) or ["ko"]
+
+    def translating(self) -> bool:
+        """번역 모델을 쓰고 있거나 곧 쓰나 (앞서 들어온 번역이 남아 있으면 녹음 화면으로 돌아온 뒤에도)"""
+        return self.foreign or any(x != "ko" for x in (self.want or {}).get("langs", [])) \
+            or self.translator is not None and any(u.get("tr") is None for u in self.utts)
+
+    def _set_mode(self, want: dict) -> None:
+        """받아쓰기 언어와 번역을 새 화면에 맞춘다. 앞서 나온 글과 번역, 기다리던 번역은 그대로 둔다"""
+        langs = want["langs"]
+        self.view, self.langs, self.lang_cur = want["view"], langs, "ko"
+        self.notes = self.notes or self.view == "notes"
+        self.apple_langs = langs[:2]
+        self.all_langs = [x for x in ("ko", "ja", "en") if x in self.all_langs or x in langs]
+        self.modes.append([round(want["at"], 1), self.view])
+        self.mode, self.tick_sec, self.refine, self.lang_span = TRANSLATE_MODE, TRANSLATE_TICK_SEC, False, -1.0
+        self.foreign = any(x != "ko" for x in langs)
+        self.draft = {"src": "", "tr": ""}
+        if self.foreign:
+            self.draft_off = False
+            self.matcher = term_match.Matcher(self.terms if want["glossary"] else [])
+            if self.translator is None and tr.BACKEND != "off":
+                self.translator = live_tr.LiveTranslator()
+            if self.ready:
+                self._warm()
+        if self.want is want:
+            self.want = None
+
+    def _quiet_point(self, at: float) -> float:
+        """at 앞뒤에서 가장 조용한 0.2초의 가운데 (오디오 초)"""
+        a = max(0.0, at - SWITCH_BACK)
+        x = self.read_range(a, at + SWITCH_LOOK)
+        n, hop = int(0.2 * SR), int(0.05 * SR)
+        if len(x) <= n:
+            return at
+        rms = [float(np.mean(x[i:i + n] ** 2)) for i in range(0, len(x) - n, hop)]
+        return a + (int(np.argmin(rms)) * hop + n / 2) / SR
+
+    async def _switch(self) -> bool:
+        """누른 전환을 받아쓰기에 적용한다. 아직이면 False (다음 틱에 다시)"""
+        w = self.want
+        if self.now < w["at"] + SWITCH_LOOK:
+            return False
+        async with self.lock:
+            if self.want is not w:
+                return False
+            if self.engine != "apple":
+                return await self._switch_whisper(w)
+            cut = max(self._quiet_point(w["at"]), self.apple_t0, self.committed_end)
+            if not self.apple_open and cut - self.apple_t0 <= 0.3:
+                cut = self.apple_t0  # 아직 받아쓴 것이 없다: 처음부터 새 언어로
+            sent = self.total - len(self.apple_pending) // 2   # 워커에 넘긴 데까지 (샘플)
+            rest = max(0, int(cut * SR) - sent) * 2
+            if self.apple_open or cut > self.apple_t0:
+                if not self.apple_open and not await self._apple_start():
+                    return False  # Whisper로 바뀌었다: 다음 틱에 그 방식으로 갈아탄다
+                if rest > 10 * SR * 2:
+                    # 워커가 켜지는 동안 모인 소리가 길다: 닫을 때 다 못 받아쓰지 않게, 경계까지 먼저 넣고 받아쓸 틈을 준다
+                    w["drain"] = time.monotonic() + 1 + rest / (2 * SR) * 0.15
+                body, self.apple_pending = bytes(self.apple_pending[:rest]), self.apple_pending[rest:]
+                if time.monotonic() < w.get("drain", 0):
+                    try:
+                        r = await self.http.post(f"{self.worker_url}/live/{self.id}/audio", content=body, params={"finalize": 0}, timeout=30)
+                        r.raise_for_status()
+                    except httpx.HTTPError as e:
+                        await self._apple_fallback(f"Apple 받아쓰기 연결이 끊겼어요: {e}")
+                        return False
+                    await self._apple_commit(r.json()["segments"])
+                    return True  # 경계 뒤의 소리는 아직 넣지 않는다
+                res = await self._apple_close(body)
+                await self._apple_commit(res["segments"], before=cut)
+                if res.get("cut"):  # 마지막 글을 받지 못했다: 확정된 데부터 새 세션에 다시 넣는다
+                    cut = max(self.apple_t0, self.committed_end)
+            self.tentative, self.tentative_lang = "", None
+            if self.open_utt:
+                await self._close_utterance()
+            if w["engine"] == "whisper":  # 새 언어의 Apple 언어팩이 없다
+                self.engine, self.engine_note = "whisper", w["note"]
+                self.audio, self.buf_start = self.read_range(cut, self.now), cut
+                self.last_tick_total, self.prev_hyp, self.backlog = int(cut * SR), [], True
+                self.committed_end = max(self.committed_end, cut)
+            else:
+                self.pcm.flush()
+                with self.pcm_path.open("rb") as f:
+                    f.seek(int(cut * SR) * 2)
+                    self.apple_pending = bytearray(f.read())
+            self.apple_t0, self.apple_close_at, self.next_start = int(cut * SR) / SR, None, None
+            self.apple_out_at, self.stable = self.now, {"text": "", "at": self.now, "sent": False}
+            if self.want is w:  # 갈아타는 사이에 또 눌렀으면 지금 언어로 이어 받고, 새로 누른 것은 다음 틱에 본다
+                self._set_mode(w)
+            self.stats["switches"] = self.stats.get("switches", 0) + 1
+            return True
+
+    async def _switch_whisper(self, w: dict) -> bool:
+        if self.backlog:  # 모인 소리를 앞 언어로 다 받아쓴 뒤에
+            return False
+        limit = self.last_tick_total / SR - 0.4  # 마지막으로 받아쓴 소리의 끝에 걸린 낱말은 새 언어에서 다시 듣는다
+        await self._commit([{k: x[k] for k in ("start", "end", "word", "lang") if k in x} for x in self.prev_hyp if x["end"] <= limit])
+        self.prev_hyp, self.tentative = [], ""
+        if self.open_utt:
+            await self._close_utterance()
+        if self.committed_end > self.buf_start:
+            n = min(len(self.audio), int((self.committed_end - self.buf_start) * SR))
+            self.audio, self.buf_start = self.audio[n:], self.buf_start + n / SR
+        if self.want is w:
+            self._set_mode(w)
+        self.stats["switches"] = self.stats.get("switches", 0) + 1
+        return True
+
     # ---------- 확정/화자 ----------
     def _drop_overlap(self, words: list[dict]) -> list[dict]:
         # 버퍼에 이미 확정한 구간이 남아 있으면 같은 단어가 다시 나온다. 시각으로 1차 제거하고,
@@ -682,7 +833,7 @@ class StreamSession:
             speaker = self.last_speaker
         u = {"start": round(start, 3), "end": round(end, 3),
              "text": "".join(w["word"] for w in utt).strip(), "emb": emb, "speaker": speaker}
-        if self.notes:  # 낱말 시각: 녹음이 끝난 뒤 transcript json의 words (목소리 맞추기·줄 기능이 쓴다)
+        if self.langs:  # 낱말 시각: 녹음이 끝난 뒤 transcript json의 words (목소리 맞추기·줄 기능이 쓴다)
             u["ws"] = [{"start": round(w["start"], 3), "end": round(w["end"], 3), "word": w["word"],
                         **({"lang": w["lang"]} if w.get("lang") else {})} for w in utt]
         if self.engine == "apple":
@@ -882,11 +1033,10 @@ class StreamSession:
 
     async def _translate_loop(self) -> None:
         # 한 번에 하나씩, 확정된 순서대로 번역한다. 받아쓰기(틱)와는 따로 돌아서 번역이 늦어도 받아쓰기는 밀리지 않는다.
-        # 모델 예열이 끝난 뒤에 시작한다 (모델에 요청이 둘 겹치지 않게)
-        if self.warm_task is not None:
-            await asyncio.gather(self.warm_task, return_exceptions=True)
         while True:
             u = await self.tr_queue.get()
+            if self.warm_task is not None:  # 모델 예열이 끝난 뒤에 (모델에 요청이 둘 겹치지 않게)
+                await asyncio.gather(self.warm_task, return_exceptions=True)
             if self._drop_noise(self._pos(u)):
                 self._rebuild_lines()
                 self.tr_dirty = True
@@ -1311,6 +1461,8 @@ class StreamSession:
     # ---------- 한 번의 갱신 ----------
     async def tick(self, force: bool = False) -> bool:
         """새 오디오를 반영한다. 화면에 보낼 변화가 있으면 True."""
+        if self.want is not None and self.ready and not force and await self._switch():
+            return True
         if not self.ready:
             return False
         return await self._tick(force)
@@ -1521,6 +1673,15 @@ class StreamSession:
             self.pcm.close()
             await self.http.aclose()
             return
+        for _ in range(60):  # 방금 누른 전환: 이미 지난 소리가 있으면 그 언어로 받아쓰고 끝낸다
+            if self.want is None or not self.ready or self.now < self.want["at"] + SWITCH_LOOK:
+                break
+            await self._switch()
+            if self.want is not None and self.backlog:
+                await self._tick()
+            await asyncio.sleep(0.1 if self.want is not None else 0)
+        if self.want is not None:
+            self.notes, self.want = self.notes or self.want["view"] == "notes", None
         if self.langs:
             await self._drop_waiting()
         self.last_tick_total = -10 ** 9
@@ -1582,33 +1743,42 @@ class StreamSession:
         self.apple_eos_at = end
         return True
 
+    async def _apple_start(self) -> bool:
+        try:
+            r = await self.http.post(f"{self.worker_url}/live/open", data={"sid": self.id, "langs": ",".join(self.apple_langs)}, timeout=20)
+            if r.status_code != 200:
+                await self._apple_fallback(f"Apple 받아쓰기를 시작하지 못했어요: {r.text[:120]}")
+                return False
+        except httpx.HTTPError as e:
+            await self._apple_fallback(f"Apple 받아쓰기를 시작하지 못했어요: {e}")
+            return False
+        self.apple_open, self.apple_out_at, self.backlog = True, self.now, False
+        return True
+
+    async def _apple_close(self, body: bytes) -> dict:
+        """남은 소리를 넘기고 세션을 닫아 남은 글을 모두 확정한다. 마지막 글을 받지 못했으면 cut이 참"""
+        self.apple_open, got = False, []
+        try:
+            if body:  # 이 답에 이미 확정된 글이 들어 있을 수 있다 (닫을 때는 다시 주지 않는다)
+                r = await self.http.post(f"{self.worker_url}/live/{self.id}/audio", content=body, timeout=10)
+                got = r.json().get("segments") or [] if r.status_code == 200 else []
+            r = await self.http.delete(f"{self.worker_url}/live/{self.id}", timeout=30)
+            r.raise_for_status()
+            return {"segments": got + (r.json().get("segments") or [])}
+        except httpx.HTTPError as e:
+            print(f"[voice-notes] {self.id} Apple 받아쓰기 마무리 실패: {e}")
+            return {"segments": got, "cut": True}
+
     async def _tick_apple(self, force: bool) -> bool:
         if self.apple_done:
             return False
-        if not self.apple_open:
-            try:
-                r = await self.http.post(f"{self.worker_url}/live/open", data={"sid": self.id, "langs": ",".join(self.apple_langs)},
-                                         timeout=20)
-                if r.status_code != 200:
-                    await self._apple_fallback(f"Apple 받아쓰기를 시작하지 못했어요: {r.text[:120]}")
-                    return False
-            except httpx.HTTPError as e:
-                await self._apple_fallback(f"Apple 받아쓰기를 시작하지 못했어요: {e}")
-                return False
-            self.apple_open, self.apple_out_at, self.backlog = True, self.now, False
+        if not self.apple_open and not await self._apple_start():
+            return False
         if force:
             # 녹음 끝: 남은 소리를 넘기고 세션을 닫아 남은 글을 모두 확정한다
             body, self.apple_pending = bytes(self.apple_pending), bytearray()
-            try:
-                if body:
-                    await self.http.post(f"{self.worker_url}/live/{self.id}/audio", content=body, timeout=10)
-                r = await self.http.delete(f"{self.worker_url}/live/{self.id}", timeout=30)
-                r.raise_for_status()
-                res = r.json()
-            except httpx.HTTPError as e:
-                print(f"[voice-notes] {self.id} Apple 받아쓰기 마무리 실패: {e}")
-                res = {"segments": [], "partial": ""}
-            self.apple_open, self.apple_done = False, True
+            res = await self._apple_close(body)
+            self.apple_done = True
             await self._apple_commit(res.get("segments") or [])
             self.tentative = ""
             if self.open_utt:
@@ -1623,9 +1793,10 @@ class StreamSession:
             self.apple_eos_at = max(self.apple_eos_at, due)
             self.stats["stable_commits"] = self.stats.get("stable_commits", 0) + 1
         body, self.apple_pending = bytes(self.apple_pending), bytearray()
+        through = self.apple_eos_at + APPLE_EOS_PAD if eos else due or 0.0
         try:
             r = await self.http.post(f"{self.worker_url}/live/{self.id}/audio", content=body,
-                                     params={"finalize": round(self.apple_eos_at + APPLE_EOS_PAD, 3) if eos else round(due, 3) if due else 0},
+                                     params={"finalize": round(max(0.0, through - self.apple_t0), 3)},
                                      timeout=10)
         except httpx.HTTPError as e:
             await self._apple_fallback(f"Apple 받아쓰기 연결이 끊겼어요: {e}")
@@ -1679,14 +1850,15 @@ class StreamSession:
         self.stable["sent"] = True
         return self.stable["at"]
 
-    async def _apple_commit(self, segments: list[dict]) -> bool:
+    async def _apple_commit(self, segments: list[dict], before: float = float("inf")) -> bool:
+        """워커가 확정한 글. before: 이 시각 뒤의 낱말은 버린다 (전환할 때 새 세션이 그 소리를 다시 듣는다)"""
         # 같은 소리를 두 번 주지 않는 건 워커가 맡는다. 여기서 확정 끝 시각으로 거르면, 한국어 쪽 단어가 영어 말소리까지
         # 길게 걸쳐 끝 시각이 뒤로 밀렸을 때 뒤이은 영어 단어가 버려졌다
         words = []
         for seg in segments:
             for w in seg["words"]:
-                if norm_word(w["word"]):
-                    words.append({"start": w["start"], "end": w["end"], "word": w["word"], "lang": seg["lang"],
+                if norm_word(w["word"]) and self.apple_t0 + (w["start"] + w["end"]) / 2 < before:
+                    words.append({"start": w["start"] + self.apple_t0, "end": w["end"] + self.apple_t0, "word": w["word"], "lang": seg["lang"],
                                   **({"conf": w["conf"]} if "conf" in w else {})})
         if not words:
             return False
@@ -1722,7 +1894,7 @@ class StreamSession:
             if d.get("lang", "ko") == "ko":
                 for k in ("tr", "fix", "nuance"):
                     d.pop(k, None)
-                if len(self.langs or []) < 2:
+                if len(self.all_langs) < 2:
                     d.pop("lang", None)
             else:
                 d["tr_lang"] = "ko"
@@ -1738,4 +1910,5 @@ class StreamSession:
         return {"text": " ".join(ln["text"] for ln in lines), "lines": lines, "words": words,
                 "speakers": len({ln["speaker"] for ln in lines}), "duration": round(self.now, 3),
                 "live": {"engine": self.engine, **({"conf": conf} if conf is not None else {}), **({"engine_note": self.engine_note} if self.engine_note else {})},
-                **({"stt_langs": self.langs} if len(self.langs or []) > 1 else {})}
+                **({"stt_langs": self.all_langs} if len(self.all_langs) > 1 else {}),
+                **({"modes": self.modes} if len(self.modes) > 1 else {})}

@@ -412,10 +412,10 @@ function setRecordingUi(isRecording) {
   langSelects.forEach(s => s.disabled = isRecording);
   if (isRecording) langUsed = true;
   else if (langUsed) { langUsed = false; setSttLangs("ko"); }  // 다음 녹음은 다시 한국어부터
-  trRecBtn.textContent = isRecording ? (rec && rec.translate ? "번역 녹음 중지" : "녹음 중지") : "번역 녹음 시작";
+  trRecBtn.textContent = isRecording ? "■ 녹음 중지" : "● 번역 시작";
   trRecBtn.classList.toggle("recording", isRecording);
   trRecBtn.disabled = false;
-  trLangsSel.disabled = isRecording;
+  trLangsSel.disabled = isRecording && rec.mode !== "stream";  // 번역 중에도 말하는 언어를 바꿀 수 있다
   trGlChk.disabled = isRecording;
   document.querySelector(".tr-tab-chk").disabled = isRecording;
   if (isRecording) {
@@ -881,7 +881,7 @@ async function startStream(stream, ctx, resume) {
     : { num_speakers: numSpeakers(), stt_langs: sttLangs(), ...(recordOnly ? { mode: "record" } : {}) }, true);
   const foreign = !resume && !translate && sttLangs() !== "ko" ? " · 외국어는 텍스트로 만들 때 받아써요" : "";
   // 페이지가 다시 불러와져도 이어 붙일 수 있게 진행 중인 녹음을 기억한다 (멈추거나 마무리되면 지움)
-  localStorage.setItem("vn.active", JSON.stringify({ id: rec.id, record_only: recordOnly, translate }));
+  rememberActive();
   if (resume) { pendingResume = null; noteTarget = rec.id; }
   else attachNextNote(rec.id);
   setRecordingUi(true);
@@ -902,6 +902,47 @@ async function startStream(stream, ctx, resume) {
     renderLive();
   }
   requestWakeLock();
+}
+
+const rememberActive = () => localStorage.setItem("vn.active", JSON.stringify({ id: rec.id, record_only: rec.recordOnly, translate: rec.translate }));
+
+// ---------- 녹음 ↔ 번역 ----------
+// 맨 위 탭. 녹음 전에는 시작할 화면을 고르고, 녹음 중에는 같은 녹음을 이어 가면서 받아쓰는 방법만 바꾼다 (소리는 끊기지 않는다).
+// 화면은 누르는 대로 바로 바뀌고, 서버에는 마지막 것만 남으면 된다: 답의 seq가 마지막에 보낸 것이 아니면 버린다. 끊겼으면 다시 붙을 때 보낸다
+function goMode(mode) {
+  if (!rec) { showTab(mode === "translate" ? "translate" : "new"); return; }
+  if ((mode === "translate") === !!rec.translate) { showTab(rec.translate ? "translate" : "notes"); return; }
+  if (rec.mode !== "stream") { setStatus("이 브라우저에서는 녹음 중에 번역으로 바꿀 수 없어요. 녹음은 계속돼요."); return; }
+  if (!rec.stopping) switchMode(mode);
+}
+function switchMode(mode) {
+  rec.modeWant = { type: "mode", mode, langs: mode === "translate" ? trLangsSel.value : rec.notesLangs || "ko", seq: (rec.modeSeq = (rec.modeSeq || 0) + 1),
+                   at: rec.produced / TARGET_RATE, glossary_on: mode !== "translate" || trGlChk.checked };
+  sendMode();
+  showMode(mode, trLangsSel.value.split(","));
+  setStatus(mode === "translate" ? "녹음 중 · 여기서부터 외국어 말을 번역해요" : "녹음 중 · 번역을 껐어요. 앞서 나온 번역은 그대로 있어요");
+}
+function sendMode() {
+  if (rec.modeWant && rec.id && rec.ws && rec.ws.readyState === WebSocket.OPEN) rec.ws.send(JSON.stringify(rec.modeWant));
+}
+function showMode(mode, langs) {
+  const was = rec.recordOnly;
+  rec.translate = mode === "translate" ? langs : null;
+  if (mode === "translate") rec.recordOnly = false;
+  else rec.usedNotes = true;
+  rec.engine = null;  // 다음 글이 올 때 지금 화면에 받아쓰기 엔진을 다시 적는다
+  rememberActive();
+  if (was !== rec.recordOnly) showActivity(true);
+  showTab(rec.translate ? "translate" : "notes");
+  renderLive();
+}
+// 서버가 알려 준 지금 상태 (처음 붙을 때, 다시 붙을 때, 전환의 답)
+function modeFromServer(m) {
+  if (!m.mode) return;
+  if (m.notes) rec.usedNotes = true;
+  if (m.mode === "notes") rec.notesLangs = m.langs.join(",");
+  if (rec.modeWant || m.mode === "record") return;  // 아직 보내는 중인 전환이 있으면 그것이 맞다
+  if ((m.mode === "translate") !== !!rec.translate) showMode(m.mode, m.langs);
 }
 
 function onAudioFrame(f32) {
@@ -973,8 +1014,15 @@ function connect(params, first) {
         if (params.reload) rec.produced = rec.acked = Math.max(rec.produced, m.received);
         dropAcked(m.received);
         resendPending();
+        sendMode();
+        modeFromServer(m);
         if (!first) setStatus("녹음 중 · 다시 연결됨");
         resolve();
+      } else if (m.type === "mode") {
+        if (m.seq !== rec.modeSeq) return;  // 그 뒤에 또 눌렀다
+        rec.modeWant = null;
+        if (m.error) setStatus("바꾸지 못했어요: " + m.error);
+        modeFromServer(m);
       } else if (m.type === "ack") {
         if (!rec.firstAck) { rec.firstAck = true; clog("first_ack", { received: m.received }); }
         dropAcked(m.received);
@@ -1052,7 +1100,7 @@ function releaseAudio() {
 }
 
 function abortStream() {
-  const id = rec.id, was = rec.translate;
+  const id = rec.id, was = rec.translate && !rec.usedNotes;
   localStorage.removeItem("vn.active");
   releaseAudio();
   rec = null;
@@ -1066,7 +1114,7 @@ function afterStop(id, translated) {
   refreshSttStatus();
   if (!id) { if (page === "notes") showTab("new"); return; }
   pollRecording(id);
-  if (!translated) { if (page === "new") showTab("notes"); return; }
+  if (!translated) { if (page === "new" || page === "translate") showTab("notes"); return; }
   trViewEl.insertAdjacentHTML("beforeend", `<button class="btn tr-open">저장된 회의 열기 →</button>`);
   trViewEl.lastElementChild.addEventListener("click", () => (viewedId === id ? showTab("notes") : openRecording(id)));
   trViewEl.scrollTop = trViewEl.scrollHeight;
@@ -1179,7 +1227,7 @@ async function stopStream() {
   while (!(rec.ws && rec.ws.readyState === WebSocket.OPEN) && Date.now() < deadline) {
     await new Promise(r => setTimeout(r, 300));
   }
-  const id = rec.id, was = rec.translate;
+  const id = rec.id, was = rec.translate && !rec.usedNotes;
   if (rec.ws && rec.ws.readyState === WebSocket.OPEN) {
     rec.stopSent = true;
     rec.ws.send(JSON.stringify({ type: "stop" }));
@@ -1257,8 +1305,8 @@ const LANG_TAG = { ko: "KO", en: "EN", ja: "JA" };
 // 언어 쌍은 마지막에 고른 것을 기억한다 (일본어 회의가 이어질 때 매번 고르지 않게)
 if ([...trLangsSel.options].some(o => o.value === localStorage.getItem("vn.trlangs"))) trLangsSel.value = localStorage.getItem("vn.trlangs");
 trLangsSel.addEventListener("change", () => localStorage.setItem("vn.trlangs", trLangsSel.value));
-// 새 녹음 화면의 "외국어 회의는 번역하며 녹음": 번역 화면으로 옮긴다 (번역 녹음도 같은 목록에 요약과 함께 저장된다)
-document.querySelector(".go-translate").addEventListener("click", () => showTab("translate"));
+trLangsSel.addEventListener("change", () => { if (rec && rec.translate && !rec.stopping) switchMode("translate"); });
+document.querySelectorAll(".mode-tabs button").forEach(b => b.addEventListener("click", () => goMode(b.dataset.mode)));
 
 trRecBtn.addEventListener("click", async () => {
   if (rec) {
@@ -2236,8 +2284,8 @@ function drawStep(data, opened) {
     if (local) stepBar.querySelector(".sum-local").addEventListener("click", () => askSummary(data, fail.what, true));
   } else if (st === "done" && data.text_check && data.transcript && !data.summary_error) {
     // 말소리에 비해 받아쓴 글이 너무 적거나 조각나 있어서 자동 요약을 멈췄다 (server/quality.py). Whisper는 여기서 눌러야만 돈다
-    const redo = !data.audio_deleted;
-    stepBar.innerHTML = `<div class="nx"><b class="text-bad">받아쓴 글이 정확하지 않은 것 같아요.</b> 그래서 요약을 만들지 않았어요.
+    const redo = !data.audio_deleted, head = data.text_check.head;  // head: 글 없이 녹음만 한 앞부분(초)
+    stepBar.innerHTML = `<div class="nx"><b class="text-bad">${head ? `처음 ${fmtTime(head)}은 녹음만 해서 글이 없어요.` : "받아쓴 글이 정확하지 않은 것 같아요."}</b> 그래서 요약을 만들지 않았어요.
         <span class="step-sub">${redo ? "녹음 전체를 다시 들어서 글을 새로 만들 수 있어요. 끝나면 요약까지 이어서 해요." : "녹음 파일을 지워서 글을 새로 만들 수는 없어요."}</span> ${by}</div>
       ${redo ? `<button class="btn btn-primary text-redo">정확하게 다시 만들기</button>` : ""}<button class="btn make-sum">그대로 요약</button>`;
     if (redo) stepBar.querySelector(".text-redo").addEventListener("click", () => { if (!taskHost.querySelector(".reproc-panel")) toggleReprocPanel(data); });
@@ -2774,6 +2822,12 @@ function showTab(name) {
   if (name === "new") checkWorker();
   document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.dataset.tab === name));
   document.querySelectorAll(".page").forEach(p => p.hidden = p.dataset.panel !== name);
+  // 번역 화면은 색·제목·아이콘이 모두 다르다
+  const tr = name === "translate";
+  document.querySelector(".main").classList.toggle("as-translate", tr);
+  document.querySelectorAll(".mode-tabs button").forEach(b => { const on = (b.dataset.mode === "translate") === tr; b.classList.toggle("active", on); b.setAttribute("aria-selected", String(on)); });
+  document.querySelector("meta[name=theme-color]").content = tr ? "#0b7552" : "#0066cc";
+  document.title = tr ? "실시간 번역 · 음성 노트" : "음성 노트";
   sidebarEl.classList.toggle("on-new", name === "new");
   sidebarEl.classList.remove("open");
   setBtn.classList.toggle("active", name === "settings");
@@ -2782,7 +2836,7 @@ function showTab(name) {
   sidebarEl.querySelectorAll(".hist-item, .cal-item").forEach(e => e.classList.toggle("active", name === "notes" && e.dataset.id === viewedId));
   if (name === "notes") autoGrow(titleEl);  // 감춰진 동안에는 높이를 못 잰다
 }
-document.querySelectorAll(".tab").forEach(tab => tab.addEventListener("click", () => showTab(tab.dataset.tab)));
+document.querySelectorAll(".tab").forEach(tab => tab.addEventListener("click", () => (tab.dataset.tab === "translate" ? goMode("translate") : showTab(tab.dataset.tab))));
 newBtn.addEventListener("click", () => showTab(!rec ? "new" : rec.translate ? "translate" : "notes"));
 document.querySelectorAll(".ham").forEach(b => b.addEventListener("click", () => sidebarEl.classList.add("open")));
 document.querySelector(".side-back").addEventListener("click", () => sidebarEl.classList.remove("open"));
