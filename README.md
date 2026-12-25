@@ -264,9 +264,9 @@ curl -fsSL https://raw.githubusercontent.com/kuri-dev9/voice-notes/gpu-worker/in
 없는 것과 받을 크기를 보여 주고 한 번 물은 뒤 설치합니다. 끝나면 브라우저에 `http://localhost:8095`가 열립니다(이 맥에서는 비밀번호를 묻지 않음).
 `~/voice-notes`에 설치하고(다른 곳이면 `| VN_DIR=~/다른폴더 bash`), 이미 받은 폴더에서는 `./install.sh`를 실행하면 됩니다.
 
-- **켜기·끄기**: `voice-notes` 폴더의 `시작.command`, `종료.command`를 더블클릭합니다. 맥을 다시 켠 뒤에도 `시작.command`를 한 번 눌러 주세요.
+- **켜기·끄기**: 화면 맨 위 메뉴 막대의 **Voice Notes** 아이콘에서 합니다(아래 "메뉴 막대 앱"). 맥을 다시 켠 뒤에는 Spotlight에서 `Voice Notes`를 열어 [켜기]를 누르거나, '맥을 켤 때 자동 실행'을 켜 둡니다.
 - **준비 상태만 보기**: `./install.sh --check` (아무것도 바꾸지 않음)
-- **새 버전으로**: `git pull && ./vn.sh rebuild --local`
+- **새 버전으로**: `git pull && ./vn.sh rebuild --local && ./vn.sh app`
 
 ### 2. 필요한 사양
 
@@ -289,15 +289,34 @@ curl -fsSL https://raw.githubusercontent.com/kuri-dev9/voice-notes/gpu-worker/in
 - **OrbStack에서 멈춰 있을 때**: OrbStack 창에서 Docker를 고르고 처음 설정을 마친 뒤 다시 실행합니다.
 - **포트를 다른 프로그램이 쓴다고 나올 때**: 나온 프로그램을 끄고 다시 실행합니다 (8094~8096을 씀).
 - **받아쓰기가 Apple이 아니라 Whisper로 나올 때**: `./install.sh`를 다시 실행하면 까닭을 알려 줍니다. 일본어·영어 언어 파일은 실시간 번역 화면의 [언어팩 받기]로 받습니다.
-- **`시작.command`가 "확인되지 않은 개발자"로 막힐 때**: ZIP으로 받은 폴더라서 그렇습니다. 위 한 줄로 설치하면 막히지 않습니다.
+- **메뉴 막대에 아이콘이 없을 때**: `./vn.sh app`을 실행합니다. 메뉴 막대가 꽉 차면 노치 뒤에 숨을 수 있으니 다른 아이콘을 줄여 보세요.
+- **폴더를 옮기고 싶을 때**: 먼저 앱에서 [끄기]를 누르고 옮긴 뒤, 앱 메뉴의 [voice-notes 폴더 고르기…]에서 새 위치를 고릅니다.
 - **그래도 안 될 때**: `./vn.sh status`와 `./vn.sh logs`, 받아쓰기는 `data/worker/worker.log`를 봅니다.
 
 설정은 바꾸지 않아도 됩니다. 바꾸려면 아래 "환경 변수"를 보고 `.env`를 고칩니다. 휴대폰까지 쓰려면 `./vn.sh start`가 터널도 함께 켭니다.
 
+### 메뉴 막대 앱
+
+`./vn.sh app`이 이 맥에서 빌드해 `~/Applications/Voice Notes.app`에 넣습니다(`install.sh`가 마지막에 부름). 소스는 `menubar/`입니다.
+
+| 아이콘 | 상태 |
+|---|---|
+| 전원 | 꺼짐 |
+| 모래시계 | 켜거나 끄는 중 |
+| 마이크 | 준비됨 |
+| 둥근 녹음 단추 | 녹음 중 |
+| 톱니바퀴 | 글 만들기·요약·번역 중 |
+| 느낌표 세모 | 오류 (메뉴에 까닭과 [자세한 기록 보기]) |
+
+- [끄기]는 녹음·처리·요약 중이면 먼저 묻습니다. **[앱만 종료]를 누르면 아이콘만 사라지고 서버는 계속 켜져 있습니다.**
+- [휴대폰 QR 보기…]에서 외부 주소를 켜고 QR을 찍습니다. 켜 둔 동안 주소가 바뀌면 QR을 새로 그리고 알려 줍니다.
+- '맥을 켤 때 자동 실행'은 기본으로 꺼져 있습니다. 켜면 로그인할 때 앱과 서버가 함께 켜집니다(외부 주소는 켜지 않음).
+- 지우려면 앱을 종료하고 `~/Applications`의 앱을 휴지통에 넣습니다.
+
 ### 휴대폰에서 열기
 
 1. 이 노트북에서 [설정] → [휴대폰]을 열고 비밀번호(8자 이상)를 정합니다. 정하기 전에는 `vn.sh`가 터널을 켜지 않습니다.
-2. [설정] → [휴대폰]이나 [기본]에서 외부 주소를 켭니다. 터미널에서는 `./vn.sh start`가 관리 프로그램, 컨테이너, 터널을 한 번에 켭니다.
+2. 메뉴 막대 앱의 [휴대폰 QR 보기…]나 [설정] → [휴대폰]에서 외부 주소를 켭니다. 터미널에서는 `./vn.sh start`가 관리 프로그램, 컨테이너, 터널을 한 번에 켭니다.
 3. 같은 화면에 나온 QR을 휴대폰으로 찍고 비밀번호를 넣습니다. 한 번 넣으면 30일 동안 기억합니다.
 
 - 포트는 `127.0.0.1`에만 열려 있어 같은 와이파이의 다른 기기가 노트북 IP로 열 수 없습니다. 와이파이 안이든 밖이든 외부 주소(`https://….trycloudflare.com`)로만 엽니다.
@@ -379,6 +398,7 @@ curl -fsSL https://raw.githubusercontent.com/kuri-dev9/voice-notes/gpu-worker/in
                        터널만 관리. start는 죽어 있으면 새로 띄우고 감시를 켬, restart는 새 주소를 받음
 ./vn.sh url            현재 터널 HTTPS 주소만 출력
 ./vn.sh worker start|stop|restart|logs|setup   setup은 켜지 않고 패키지·도우미만 준비
+./vn.sh app            메뉴 막대 앱을 만들어 ~/Applications에 넣고 엶
 ./vn.sh docker         Docker가 꺼져 있으면 켜고 기다림 (start·restart·rebuild도 먼저 함)
 ./vn.sh busy           지금 끄면 끊기는 일이 있으면 출력
 ./vn.sh manager start|stop|restart   설정 화면의 켜기·끄기를 맡는 관리 프로그램 (start·restart·rebuild가 함께 켬)
@@ -423,7 +443,7 @@ curl -fsSL https://raw.githubusercontent.com/kuri-dev9/voice-notes/gpu-worker/in
 voice-notes/
 ├── manager.py                # 설정 화면의 켜기·끄기를 맡는 관리 프로그램 (macOS에서 실행)
 ├── install.sh                # 설치 (없는 것만 설치, --check는 살펴보기만)
-├── 시작.command, 종료.command  # 더블클릭으로 켜기·끄기
+├── menubar/                   # 메뉴 막대 앱 (Swift, ./vn.sh app으로 빌드)
 ├── vn.sh                     # 운영 스크립트 (워커 + docker compose + cloudflared)
 ├── docker-compose.yml
 ├── Dockerfile

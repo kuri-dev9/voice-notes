@@ -166,7 +166,7 @@ look() {
 stop_if_bad() {
   if [ -n "$BAD_PORTS" ]; then
     die "포트를 다른 프로그램이 쓰고 있어요:$BAD_PORTS
-그 프로그램을 끄고 다시 실행해 주세요. 다른 폴더에 설치한 voice-notes라면 그 폴더의 종료.command로 끄면 돼요. 아무것도 설치하지 않았어요."
+그 프로그램을 끄고 다시 실행해 주세요. 다른 폴더에 설치한 voice-notes라면 메뉴 막대 앱의 [끄기]나 그 폴더의 ./vn.sh stop 으로 끄면 돼요. 아무것도 설치하지 않았어요."
   fi
   if [ -z "$NEED" ]; then return 0; fi
   if [ "$FREE_MB" -lt "$USE_MB" ]; then
@@ -290,7 +290,7 @@ start_app() {
     sleep 1
   done
   LATER="$LATER
-- 화면은 열리지만 받아쓰기 프로그램을 켤 수 없는 상태예요. 종료.command 다음 시작.command를 실행해 보고, 그래도 안 되면 data/worker/manager.log 를 확인해 주세요."
+- 화면은 열리지만 받아쓰기 프로그램을 켤 수 없는 상태예요. 메뉴 막대 앱에서 [끄기] 다음 [켜기]를 눌러 보고, 그래도 안 되면 data/worker/manager.log 를 확인해 주세요."
 }
 
 main() {
@@ -364,14 +364,17 @@ main() {
   if [ "$MAJOR" -ge 26 ]; then get_apple_ko; fi
 
   start_app
+  step "메뉴 막대 앱 넣기"
+  ./vn.sh app </dev/null || LATER="$LATER
+- 메뉴 막대 앱을 넣지 못했어요. $DIR 에서 ./vn.sh app 을 다시 실행해 주세요. 그동안은 ./vn.sh start --local 과 ./vn.sh stop 으로 켜고 꺼요."
   open "http://localhost:$PORT" || true
 
   say ""
   say "설치가 끝났어요: http://localhost:$PORT"
-  say "- 다음부터는 $DIR 폴더의 시작.command 를 더블클릭하면 켜지고, 종료.command 로 꺼요."
-  say "- 맥을 다시 켰을 때도 시작.command 를 한 번 더블클릭해 주세요."
+  say "- 화면 맨 위 메뉴 막대의 마이크 아이콘에서 켜고 끄고, 휴대폰 QR도 볼 수 있어요."
+  say "- 맥을 다시 켰을 때는 Launchpad나 Spotlight에서 'Voice Notes'를 열어 [켜기]를 눌러 주세요. 메뉴에서 '맥을 켤 때 자동 실행'을 켜 두면 저절로 돼요."
   say "- 처음 녹음할 때 브라우저가 마이크를 물으면 [허용]을 눌러 주세요."
-  say "- 휴대폰이나 Windows에서는 [설정] → [휴대폰]에서 비밀번호를 정하고 외부 주소를 켜서 접속해요."
+  say "- 휴대폰이나 Windows에서는 메뉴 막대의 [휴대폰 QR 보기]로 접속해요. 처음에는 비밀번호를 먼저 정해요."
   if [ -n "$LATER" ]; then
     say ""
     say "확인이 필요한 것:$LATER"

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key><string>local.voice-notes.menubar</string>
+	<key>CFBundleName</key><string>Voice Notes</string>
+	<key>CFBundleExecutable</key><string>VoiceNotes</string>
+	<key>CFBundleIconFile</key><string>AppIcon</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleShortVersionString</key><string>1.0</string>
+	<key>CFBundleVersion</key><string>1</string>
+	<key>CFBundleDevelopmentRegion</key><string>ko</string>
+	<key>LSMinimumSystemVersion</key><string>14.0</string>
+	<key>LSUIElement</key><true/>
+	<!-- 앱이 켠 받아쓰기 도우미의 권한은 macOS가 이 앱의 것으로 본다. 설명이 없으면 물어보지 않고 도우미를 꺼 버린다 -->
+	<key>NSSpeechRecognitionUsageDescription</key><string>회의 소리를 이 맥 안에서 글로 바꾸는 데 써요.</string>
+	<key>NSMicrophoneUsageDescription</key><string>회의 소리를 이 맥 안에서 글로 바꾸는 데 써요.</string>
+	<!-- 앱은 이 맥의 웹 서버(http://127.0.0.1)에만 묻는다 -->
+	<key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+	<!-- voice-notes 폴더. ./vn.sh app이 채운다 -->
+	<key>VNRoot</key><string></string>
+</dict>
+</plist>

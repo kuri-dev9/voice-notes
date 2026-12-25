@@ -4,7 +4,7 @@ set -euo pipefail
 
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SELF="$(pwd)/$(basename "${BASH_SOURCE[0]}")"
-# 더블클릭(시작.command)이나 새로 설치한 직후에는 Homebrew와 OrbStack의 명령이 PATH에 없을 수 있다. 뒤에 붙여 쓰던 것이 먼저다
+# 메뉴 막대 앱에서 켜거나 새로 설치한 직후에는 Homebrew와 OrbStack의 명령이 PATH에 없을 수 있다. 뒤에 붙여 쓰던 것이 먼저다
 export PATH="$PATH:${VN_PATHS:-/opt/homebrew/bin:/usr/local/bin:$HOME/.orbstack/bin}"
 
 PORT="$(grep -E '^VOICE_NOTES_PORT=' .env 2>/dev/null | cut -d= -f2 || true)"
@@ -105,8 +105,9 @@ setup_worker() {
   fi
   if [ ! -f "$stamp" ] || [ worker/requirements.txt -nt "$stamp" ]; then
     echo "워커 패키지 설치..."
-    "$WORKER_VENV/bin/pip" install -q --upgrade pip
-    "$WORKER_VENV/bin/pip" install -q -r worker/requirements.txt
+    # bin/pip, bin/uvicorn 안에는 만들 때의 폴더 위치가 적혀 있다. python -m으로 부르면 폴더를 옮겨도 된다
+    "$WORKER_VENV/bin/python" -m pip install -q --upgrade pip
+    "$WORKER_VENV/bin/python" -m pip install -q -r worker/requirements.txt
     touch "$stamp"
   fi
   # 실시간 번역 녹음의 Apple 받아쓰기(macOS 26 이상)와 초벌 번역(macOS 26.4 이상) 도우미. 없거나 빌드에 실패하면 다른 것을 쓴다
@@ -147,7 +148,7 @@ start_worker() {
     [ -f .env ] && eval "$(grep -E '^(WORKER_[A-Z_]*|HF_TOKEN)=' .env || true)"
     set +a
     if [ -n "${WORKER_HF_HOME:-}" ]; then export HF_HOME="$WORKER_HF_HOME"; fi
-    nohup "$WORKER_VENV/bin/uvicorn" worker.app:app --host 127.0.0.1 --port "$WORKER_PORT" \
+    nohup "$WORKER_VENV/bin/python" -m uvicorn worker.app:app --host 127.0.0.1 --port "$WORKER_PORT" \
       >> "$WORKER_LOG" 2>&1 &
     echo $! > "$WORKER_PID_FILE"
   )
@@ -239,6 +240,50 @@ start_docker() {
   return 1
 }
 
+# 요약과 번역에 쓰는 Ollama 앱이 꺼져 있으면 뒤에서 켠다 (모델을 올리지는 않는다)
+open_ollama() {
+  [ -d "${VN_APPS:-/Applications}/Ollama.app" ] || return 0
+  curl -s -m 3 -o /dev/null http://127.0.0.1:11434/api/version || open -gj -a Ollama || true
+}
+
+# 메뉴 막대 앱(menubar/)을 이 맥에서 빌드해 넣고 연다. 이 맥에서 만든 앱이라 "확인되지 않은 개발자" 경고가 없다
+make_app() {
+  local dir="${VN_APP_DIR:-$HOME/Applications}" app bin tmp pid i
+  app="$dir/Voice Notes.app"; bin="$app/Contents/MacOS/VoiceNotes"
+  if [ -x "$bin" ] && [ -z "$(find menubar -type f -newer "$bin")" ] \
+    && [ "$(plutil -extract VNRoot raw "$app/Contents/Info.plist" 2>/dev/null)" = "$(pwd)" ]; then
+    echo "메뉴 막대 앱이 이미 있어요: $app"
+  else
+    if ! xcode-select -p >/dev/null 2>&1; then
+      echo "앱을 만들려면 개발 도구가 필요해요. xcode-select --install 로 설치한 뒤 다시 실행해 주세요." >&2
+      return 1
+    fi
+    echo "메뉴 막대 앱을 만드는 중..."
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/vn_app.XXXXXX")
+    mkdir -p "$tmp/a.app/Contents/MacOS" "$tmp/a.app/Contents/Resources" "$dir"
+    if ! swiftc -O -swift-version 5 -target arm64-apple-macos14.0 menubar/*.swift -o "$tmp/a.app/Contents/MacOS/VoiceNotes" 2>"$tmp/log"; then
+      cat "$tmp/log" >&2; rm -rf "$tmp"
+      echo "앱을 만들지 못했어요. 그동안은 ./vn.sh start --local 로 켤 수 있어요." >&2
+      return 1
+    fi
+    cp menubar/Info.plist "$tmp/a.app/Contents/Info.plist"
+    plutil -replace VNRoot -string "$(pwd)" "$tmp/a.app/Contents/Info.plist"
+    # 아이콘은 없어도 앱은 된다
+    "$tmp/a.app/Contents/MacOS/VoiceNotes" --icon "$tmp/i.iconset" 2>/dev/null && iconutil -c icns "$tmp/i.iconset" -o "$tmp/a.app/Contents/Resources/AppIcon.icns" || true
+    codesign --force --sign - "$tmp/a.app" 2>/dev/null || { rm -rf "$tmp"; echo "앱에 서명하지 못했어요." >&2; return 1; }
+    # 열려 있는 옛 앱만 끝낸다 (서버는 그대로)
+    for pid in $(pgrep -f "^$bin" || true); do
+      kill "$pid" 2>/dev/null || true
+      for i in $(seq 1 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+    done
+    rm -rf "$app"
+    mv "$tmp/a.app" "$app"
+    rm -rf "$tmp"
+    echo "메뉴 막대 앱을 넣었어요: $app"
+  fi
+  [ "${1:-}" = "--no-open" ] || open "$app"
+}
+
 # 이미지를 새로 만들지 못해도(인터넷 끊김 등) 앞서 만든 이미지가 있으면 그것으로 켠다
 compose_up() {
   docker compose up -d --build && return 0
@@ -265,7 +310,7 @@ usage() {
   start     워커 준비(설치) -> 관리 프로그램 -> 이미지 빌드 -> 컨테이너 기동 -> cloudflared 터널 + 터널 감시 시작 (전체 스택)
             워커는 미리 켜지 않는다: 녹음하거나 글을 만들 때 저절로 켜지고, 다 쓰면 바로 꺼진다
             --local 을 붙이면 터널 없이 로컬(http://localhost:포트)에서만 띄운다
-            Docker가 꺼져 있으면 켜고 기다린다. 시작.command를 더블클릭해도 --local로 켠다
+            Docker가 꺼져 있으면 켜고 기다린다. 메뉴 막대 앱의 [켜기]는 --local로 켠다
   stop      터널 감시·터널 종료 + 컨테이너 정지 + 워커 종료 (데이터 볼륨은 유지)
   restart   설정(.env) 변경 반영 후 재기동 (컨테이너 재생성) + 터널 확인·감시
   rebuild   소스 변경 반영 후 재빌드 + 재기동 + 터널 확인·감시
@@ -274,6 +319,7 @@ usage() {
   logs      voice-notes 로그 팔로우
   health    워커/웹 /health 확인 (로컬)
   worker    워커만 관리: worker start|stop|restart|logs|setup (setup은 켜지 않고 패키지·도우미만 준비)
+  app       메뉴 막대 앱(Voice Notes)을 만들어 ~/Applications에 넣고 연다 (--no-open이면 열지 않음)
   docker    Docker가 꺼져 있으면 켜고 기다린다
   busy      지금 끄면 끊기는 일(녹음·글 만들기·요약)이 있으면 출력
   manager   관리 프로그램(설정 화면의 켜기·끄기)만 관리: manager start|stop|restart. start·restart·rebuild가 함께 켠다
@@ -446,6 +492,7 @@ stop_watch() {
 
 notify() {
   [ "$(uname)" = "Darwin" ] || return 0
+  is_running data/menubar.pid VoiceNotes && return 0  # 메뉴 막대 앱이 알린다
   osascript -e "display notification \"$1\" with title \"voice-notes\"" >/dev/null 2>&1 || true
 }
 
@@ -494,6 +541,7 @@ watch_loop() {
 case "${1:-}" in
   start|up)
     start_docker
+    open_ollama
     echo "[1/3] 추론 워커 준비, 관리 프로그램 기동..."
     prepare_worker
     start_manager
@@ -589,6 +637,7 @@ case "${1:-}" in
       *) echo "사용법: ./vn.sh tunnel start|stop|restart|status|logs"; exit 1 ;;
     esac
     ;;
+  app) make_app "${2:-}" ;;
   docker) start_docker ;;
   busy) busy_with ;;
   _watch) watch_loop ;;

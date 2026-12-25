@@ -403,3 +403,9 @@ async function drawModels() {
     if (confirm("받아쓰기·요약 순위, 번역 모델, Ollama 주소, Claude·Codex 연결을 처음 설정으로 돌릴까요? 받은 모델과 각 프로그램의 로그인은 지워지지 않아요.")) setDo(e.target, () => safeFetchJson(SET + "/reset", jsonReq("POST"), 0), "처음 설정으로 돌렸어요.");
   });
 }
+
+// 메뉴 막대 앱이 비밀번호를 정하라고 연 화면 (menubar/App.swift)
+if (location.hash === "#settings-phone") {
+  history.replaceState(null, "", location.pathname);
+  window.addEventListener("load", () => openSettings("phone"));
+}
