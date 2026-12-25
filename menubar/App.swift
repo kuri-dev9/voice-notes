@@ -210,8 +210,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
         menu.removeAllItems()
         let idle = moving == nil && want == nil
         if server.exists {
-            big("웹페이지 열기", up ? "이 맥의 브라우저로 열어요" : "켜고, 이 맥의 브라우저로 열어요", "laptopcomputer", idle ? #selector(useMac) : nil)
-            big("휴대폰에서 접속", tunnel ? "QR을 보여 줘요" : up ? "외부 주소를 켜고 QR을 보여 줘요" : "켜고, 외부 주소와 QR을 보여 줘요", "iphone", idle ? #selector(usePhone) : nil)
+            add("웹페이지 열기", idle ? #selector(useMac) : nil)
+            add("휴대폰에서 접속", idle ? #selector(usePhone) : nil)
             menu.addItem(.separator())
         }
         let head = add("지금: " + state.text, nil)
@@ -242,15 +242,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
         i.isEnabled = act != nil
         menu.addItem(i)
         return i
-    }
-
-    /// 맨 위의 큰 항목: 굵은 이름 아래에 누르면 무엇을 하는지
-    private func big(_ title: String, _ sub: String, _ icon: String, _ act: Selector?) {
-        let i = add(title, act), on = act != nil
-        let t = NSMutableAttributedString(string: title + "\n", attributes: [.font: NSFont.systemFont(ofSize: 15, weight: .semibold), .foregroundColor: on ? NSColor.labelColor : .disabledControlTextColor])
-        t.append(NSAttributedString(string: sub, attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: on ? NSColor.secondaryLabelColor : .disabledControlTextColor]))
-        i.attributedTitle = t
-        i.image = NSImage(systemSymbolName: icon, accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 20, weight: .regular))
     }
 
     // ---------- 켜고 끄기 ----------
