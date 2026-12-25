@@ -3,7 +3,7 @@ name: Windows
 on:
   workflow_dispatch:
   push:
-    branches: [windows]
+    branches: [main]
     paths: ['windows/**', 'server/**', 'worker/**', 'public/**', manager.py, docker-compose.yml, .github/workflows/windows.yml]
 permissions:
   contents: read
