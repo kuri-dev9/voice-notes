@@ -19,7 +19,6 @@ import unicodedata
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-import requests
 import segno
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
@@ -262,15 +261,18 @@ def tunnel_url() -> str | None:
 
 
 def tunnel() -> dict:
-    """외부 주소와, 그 주소로 정말 열리는지"""
+    """외부 주소와, 그 주소가 열리는 것을 vn.sh가 확인했는지. 여기서 직접 찾아보지 않는다: 새 주소를 일찍 찾으면
+    "없는 주소"라는 답이 남아 더 오래 안 열린다. 90초가 지나도 안 열리면 QR은 보여 준다"""
     url = tunnel_url()
     if not url:
         return {"state": "off"}
     try:
-        on = requests.get(url + "/health", timeout=(3, 4), allow_redirects=False).json() == {"ok": True}
-    except (requests.RequestException, ValueError):
-        on = False
-    return {"state": "on" if on else "wait", "url": url, "qr": segno.make(url, error="m").svg_inline(scale=5, border=3)}
+        d = json.loads(TUNNEL.read_text(encoding="utf-8"))
+        on, sec = d.get("open") is True, max(0, int(time.time() - d.get("at", 0)))
+    except (OSError, ValueError, TypeError, AttributeError):
+        on, sec = False, 0
+    out = {"state": "on" if on else "wait", "url": url, "seconds": sec}
+    return {**out, "qr": segno.make(url, error="m").svg_inline(scale=5, border=3)} if on or sec >= 90 else out
 
 
 def make_router(only_this_mac) -> APIRouter:

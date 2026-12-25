@@ -14,11 +14,18 @@ final class Server {
     /// 외부 주소를 켜 두었나 (주소를 새로 받는 중 포함)
     var tunnelOn: Bool { alive("/tmp/vn_cf_tunnel.pid") || alive("/tmp/vn_cf_watch.pid") }
     /// 지금 외부 주소. 맥을 다시 켜면 파일만 남을 수 있어 터널이 살아 있을 때만
-    var tunnelURL: String? {
+    var tunnelURL: String? { tunnel?.url }
+    /// open: vn.sh가 그 주소로 실제로 열리는 것을 확인했나. sec: 주소를 받은 지 몇 초
+    var tunnel: (url: String, open: Bool, sec: Int)? {
         guard alive("/tmp/vn_cf_tunnel.pid"), let d = read("data/tunnel.json")?.data(using: .utf8),
               let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return nil }
-        return j["url"] as? String
+        guard let url = j["url"] as? String else { return nil }
+        let at = j["at"] as? Double ?? 0
+        return (url, j["open"] as? Bool ?? true, max(0, Int(Date().timeIntervalSince1970 - at)))
     }
+
+    /// QR을 보여 줄 주소: 열리는 것을 확인했거나, 오래(90초) 기다렸으면 그냥 보여 준다
+    var readyURL: String? { tunnel.flatMap { $0.open || $0.sec >= 90 ? $0.url : nil } }
 
     enum Work: Equatable { case none, recording, processing(String) }
     private var metaAt: Date?

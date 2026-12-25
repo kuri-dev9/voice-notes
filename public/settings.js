@@ -166,13 +166,13 @@ async function phoneNow() {
   $s(".ph-pw").innerHTML = state(d.password, d.password ? `정했어요${d.devices ? ` · 로그인한 기기 ${d.devices}대` : ""}` : "아직 없음");
   $s(".ph-form").dataset.has = d.password ? "1" : "";
   $s(".ph-form button").textContent = d.password ? "바꾸기" : "정하기";
-  $s(".ph-net").innerHTML = `<h2>2. 외부 주소 ${state(t.state === "on", { on: "켜짐", wait: "응답 없음", off: "꺼짐" }[t.state])}</h2>
-    ${t.url ? `<div class="ph-url"><div class="ph-qr" role="img" aria-label="외부 주소 QR 코드">${t.qr}</div><div><p><a href="${attr(t.url)}" target="_blank" rel="noreferrer">${escapeHtml(t.url)}</a></p><button class="btn ph-copy">복사</button>
-      <p class="sub">${t.state === "on" ? "휴대폰 카메라로 QR을 찍고 비밀번호를 넣으면 열려요. 같은 와이파이든 밖이든 같은 주소예요." : "방금 켰으면 몇 분 걸릴 수 있어요. 계속 이러면 껐다가 다시 켜 주세요."}</p></div></div>` : ""}
+  $s(".ph-net").innerHTML = `<h2>2. 외부 주소 ${state(t.state === "on", { on: "켜짐", wait: t.qr ? "아직 안 열릴 수 있음" : "준비하는 중", off: "꺼짐" }[t.state])}</h2>
+    ${t.url && !t.qr ? `<p>주소를 준비하고 있어요 (${t.seconds}초). 보통 1~2분 안에 열려요. 열리면 QR이 나와요.</p>` : t.url ? `<div class="ph-url"><div class="ph-qr" role="img" aria-label="외부 주소 QR 코드">${t.qr}</div><div><p><a href="${attr(t.url)}" target="_blank" rel="noreferrer">${escapeHtml(t.url)}</a></p><button class="btn ph-copy">복사</button>
+      <p class="sub">${t.state === "on" ? "휴대폰 카메라로 QR을 찍고 비밀번호를 넣으면 열려요. 같은 와이파이든 밖이든 같은 주소예요." : "아직 안 열릴 수 있어요. 안 열리면 1~2분 뒤에 다시 찍어 주세요."}</p></div></div>` : ""}
     ${!d.password ? "<p>비밀번호를 먼저 정해 주세요. 그 전에는 외부 주소를 켤 수 없어요.</p>" : sv ? `${server.tunnel.error ? `<p class="error-text">${escapeHtml(server.tunnel.error)}</p>` : ""}<div class="set-btns">${srvBtn(server, "tunnel")}<span class="sub">${sv === "on" && server.busy.tunnel ? escapeHtml(server.busy.tunnel) : ""}</span></div>${srvBar("tunnel")}` : `<p>켜려면 터미널의 voice-notes 폴더에서 <code>./vn.sh start</code></p>`}
     <p class="sub">외부 주소는 새로 켤 때마다 바뀌어요. 소리 듣기, 음성 삭제, 설정, 게시는 이 노트북에서만 돼요.</p>`;
-  if (t.url) $s(".ph-copy").addEventListener("click", async () => setStatus(await copyText(t.url) ? "주소를 복사했어요" : "복사하지 못했어요"));
-  phoneTimer = setTimeout(phoneNow, sv === "starting" || sv === "stopping" ? 3000 : t.state === "on" ? 60000 : 10000);
+  if (t.qr) $s(".ph-copy").addEventListener("click", async () => setStatus(await copyText(t.url) ? "주소를 복사했어요" : "복사하지 못했어요"));
+  phoneTimer = setTimeout(phoneNow, sv === "starting" || sv === "stopping" ? 3000 : t.state === "on" ? 60000 : t.state === "wait" ? 3000 : 10000);
 }
 
 // ---------- AI 연결 맨 위: 어떤 AI를 먼저 쓸까요 ----------

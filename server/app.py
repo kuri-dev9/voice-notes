@@ -2890,7 +2890,7 @@ def stream_status(rec_id: str):
         return {"alive": False, "finishing": sess is not None}
     left = resume_sec(sess) - (time.time() - sess.disc_at) if sess.ws is None and getattr(sess, "disc_at", None) else None
     return {"alive": True, "connected": sess.ws is not None, "received": sess.total, "seconds": round(sess.now, 1),
-            "record_only": sess.record_only, "seconds_left": round(left) if left is not None else None,
+            "record_only": sess.record_only, "remote": bool(getattr(sess, "remote", False)), "seconds_left": round(left) if left is not None else None,
             "translate": None if sess.notes else sess.langs}
 
 

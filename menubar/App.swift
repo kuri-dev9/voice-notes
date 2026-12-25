@@ -61,12 +61,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
         menu.autoenablesItems = false
         item.menu = menu
         UNUserNotificationCenter.current().delegate = self
-        lastURL = server.tunnelURL
+        lastURL = server.readyURL
         markRunning()
         let login = NSAppleEventManager.shared().currentAppleEvent?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == OSType(keyAELaunchedAsLogInItem)
         startWhenKnown = SMAppService.mainApp.status == .enabled && (login || ProcessInfo.processInfo.systemUptime < 600)
         draw()
         look()
+        if CommandLine.arguments.contains("--phone") { showPhone() }  // 앱을 새것으로 바꿀 때 열려 있던 QR 창을 다시 연다
         let t = Timer(timeInterval: 2, repeats: true) { [weak self] _ in self?.look() }
         t.tolerance = 1
         RunLoop.main.add(t, forMode: .common)
@@ -203,7 +204,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
     private var shown = ""
     private func fill() {
         let on = up || moving != nil, tunnel = server.tunnelOn, auto = SMAppService.mainApp.status
-        let key = "\(state)|\(up)|\(tunnel)|\(server.tunnelURL ?? "")|\(auto.rawValue)|\(server.exists)|\(want == nil)|\(moving == nil)|\(unusable >= 2)"
+        let key = "\(state)|\(up)|\(tunnel)|\(server.tunnelURL ?? "")|\(server.tunnel?.open == true)|\(auto.rawValue)|\(server.exists)|\(want == nil)|\(moving == nil)|\(unusable >= 2)"
         if key == shown { return }  // 열어 둔 메뉴는 바뀐 것이 있을 때만 다시 그린다
         shown = key
         menu.removeAllItems()
@@ -220,7 +221,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
             add("voice-notes 폴더 고르기…", #selector(pickFolder))
         } else {
             if tunnel {
-                add(server.tunnelURL == nil ? "외부 주소: 새 주소를 받는 중" : "외부 주소: 켜짐 (비밀번호로 열려요)", nil).image = NSImage(systemSymbolName: "globe", accessibilityDescription: nil)
+                add(server.tunnelURL == nil ? "외부 주소: 새 주소를 받는 중" : server.tunnel?.open == false ? "외부 주소: 준비하는 중" : "외부 주소: 켜짐 (비밀번호로 열려요)", nil).image = NSImage(systemSymbolName: "globe", accessibilityDescription: nil)
             }
             if case .error = state { add("자세한 기록 보기", #selector(openLog)) }
             if up && unusable >= 2 { add("받아쓰기 프로그램 다시 켜기", idle ? #selector(fixWorker) : nil) }
@@ -320,7 +321,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
 
     /// 켜 둔 동안 주소가 바뀌면 알린다. 직접 끄고 켠 것은 알리지 않는다
     private func watchURL() {
-        guard let url = server.tunnelURL else {
+        guard let url = server.readyURL else {
             if !server.tunnelOn { lastURL = nil }
             return
         }

@@ -97,12 +97,13 @@ final class PhoneWindow: NSObject, NSWindowDelegate {
 
     func draw() {
         guard window != nil else { return }
-        let url = app.server.tunnelURL, on = app.server.tunnelOn, pw = app.server.hasPassword
-        let key = "\(url ?? "")|\(on)|\(pw)|\(app.up)|\(app.moving ?? "")|\(app.want != nil)|\(app.state)|\(changed)|\(copied)"
+        let tunnel = app.server.tunnel, url = app.server.readyURL, on = app.server.tunnelOn, pw = app.server.hasPassword
+        let key = "\(url ?? "")|\(tunnel?.open == true)|\(url == nil ? tunnel?.sec ?? 0 : 0)|\(on)|\(pw)|\(app.up)|\(app.moving ?? "")|\(app.want != nil)|\(app.state)|\(changed)|\(copied)"
         if key == shown { return }
         shown = key
-        notice.stringValue = "주소가 바뀌었어요. QR을 다시 찍어 주세요."
-        notice.isHidden = !(changed && url != nil)
+        let slow = url != nil && tunnel?.open == false
+        notice.stringValue = slow ? "아직 안 열릴 수 있어요. 안 열리면 1~2분 뒤에 다시 찍어 주세요." : "주소가 바뀌었어요. QR을 다시 찍어 주세요."
+        notice.isHidden = !(slow || changed && url != nil)
         qr.isHidden = url == nil
         address.isHidden = url == nil
         button.isEnabled = app.moving == nil
@@ -112,7 +113,11 @@ final class PhoneWindow: NSObject, NSWindowDelegate {
             qr.image = qrImage(url)
             address.stringValue = url
             button.title = copied ? "복사했어요" : "주소 복사"
-            note.stringValue = "비밀번호를 넣어야 열려요. 방금 켠 주소는 열리기까지 1분쯤 걸릴 수 있어요. 녹음하려면 Chrome이나 Safari로 열어 주세요.\n\n녹음하는 동안 휴대폰 화면을 켜 두고, 맥 덮개는 닫지 마세요."
+            note.stringValue = "비밀번호를 넣어야 열려요. 녹음하려면 Chrome이나 Safari로 열어 주세요.\n\n녹음하는 동안 휴대폰 화면을 켜 두고, 맥 덮개는 닫지 마세요."
+        } else if let tunnel {
+            title.stringValue = "주소를 준비하고 있어요 (\(tunnel.sec)초)"
+            button.isHidden = true
+            note.stringValue = "보통 1~2분 안에 열려요. 열리는 것을 확인하면 여기에 QR이 나와요."
         } else if on || app.moving != nil || app.want != nil {
             title.stringValue = app.moving == nil && on ? "새 주소를 받는 중이에요" : app.state.text
             button.isHidden = true
