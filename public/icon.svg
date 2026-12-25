@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- voice-notes 아이콘 원본: 말풍선(글)과 소리 막대. 앱·메뉴 막대·브라우저 탭·휴대폰 아이콘은 모두 이 모양을 쓴다 -->
+  <linearGradient id="g" x1="0" y1="100" x2="0" y2="924" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#2b8cf0"/><stop offset=".6" stop-color="#0066cc"/><stop offset="1" stop-color="#0052a8"/></linearGradient>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#g)"/>
+  <path fill="#fff" d="M362 268H662A130 130 0 0 1 792 398V538A130 130 0 0 1 662 668H500L384 772C370 784 350 775 350 756V667A130 130 0 0 1 232 538V398A130 130 0 0 1 362 268Z"/>
+  <rect x="352" y="408" width="68" height="120" rx="34" fill="#06c"/>
+  <rect x="478" y="348" width="68" height="240" rx="34" fill="#06c"/>
+  <rect x="604" y="388" width="68" height="160" rx="34" fill="#12a071"/>
+</svg>

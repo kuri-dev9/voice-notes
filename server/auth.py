@@ -1,7 +1,7 @@
 """이 앱의 문. 이 노트북에서 localhost로 직접 연 요청은 그냥 지나가고, 나머지(외부 URL, 휴대폰)는 비밀번호로 로그인해야 한다.
 
-화면, API, WebSocket, 정적 파일을 모두 감싸는 ASGI 미들웨어라 새 경로를 만들어도 저절로 막힌다. 로그인 없이 열리는 것은 로그인 화면과
-되는지만 답하는 /health 뿐이다. 이 노트북인지 확실하지 않으면 밖에서 온 것으로 본다.
+화면, API, WebSocket, 정적 파일을 모두 감싸는 ASGI 미들웨어라 새 경로를 만들어도 저절로 막힌다. 로그인 없이 열리는 것은 로그인 화면,
+되는지만 답하는 /health, 아이콘 파일 두 개(ICONS)뿐이다. 이 노트북인지 확실하지 않으면 밖에서 온 것으로 본다.
 data/auth.json: {"hash": 소금 친 scrypt, "sessions": {로그인 표의 sha256: 끝나는 시각}}. 비밀번호와 로그인 표 자체는 어디에도 남기지 않는다.
 """
 import asyncio
@@ -30,6 +30,7 @@ FILE, TUNNEL = DATA / "auth.json", DATA / "tunnel.json"   # tunnel.json은 vn.sh
 COOKIE, DAYS, MIN_LEN = "__Host-vn", 30, 8
 LOCAL_HOST = re.compile(r"(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?", re.I)
 RELAY = ("cf-", "x-forwarded", "x-real-ip", "forwarded", "cdn-loop", "via", "true-client-ip", "x-original")  # 터널·프록시가 붙이는 머리글
+ICONS = ("/icon.svg", "/apple-touch-icon.png")   # 로그인 화면과 휴대폰 홈 화면에 나오는 아이콘. 회의 내용이 없는 이 두 파일만
 _lock = threading.RLock()
 
 
@@ -163,11 +164,11 @@ def wait_sec(who: str) -> int:
 
 def _page(title: str, body: str, status: int, **headers) -> HTMLResponse:
     return HTMLResponse(f"""<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex">
-<title>음성 노트</title><style>body{{margin:0;min-height:100vh;display:grid;place-items:center;background:#f5f5f7;color:#1d1d1f;font:16px/1.6 system-ui,-apple-system,"Apple SD Gothic Neo",sans-serif;word-break:keep-all}}
-main{{width:min(360px,calc(100vw - 32px));background:#fff;border:1px solid #e0e0e0;border-radius:18px;padding:24px;box-sizing:border-box}}h1{{font-size:20px;margin:0 0 12px}}p{{margin:8px 0}}
+<link rel="icon" type="image/svg+xml" href="/icon.svg"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><title>음성 노트</title><style>body{{margin:0;min-height:100vh;display:grid;place-items:center;background:#f5f5f7;color:#1d1d1f;font:16px/1.6 system-ui,-apple-system,"Apple SD Gothic Neo",sans-serif;word-break:keep-all}}
+main{{width:min(360px,calc(100vw - 32px));background:#fff;border:1px solid #e0e0e0;border-radius:18px;padding:24px;box-sizing:border-box}}img{{display:block;margin:0 0 8px -5px}}h1{{font-size:20px;margin:0 0 12px}}p{{margin:8px 0}}
 input,button{{width:100%;box-sizing:border-box;font:inherit;padding:12px;border-radius:11px;border:1px solid #d0d0d5;margin-top:8px}}button{{background:#06c;border-color:#06c;color:#fff;font-weight:600;border-radius:99px}}.e{{color:#c92a2a}}</style></head>
-<body><main><h1>{title}</h1>{body}</main></body></html>""", status, headers={
-        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'", **headers})
+<body><main><img src="/icon.svg" width="56" height="56" alt=""><h1>{title}</h1>{body}</main></body></html>""", status, headers={
+        "Content-Security-Policy": "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'", **headers})
 
 
 def login_page(error: str = "", status: int = 401, back: bool = False) -> HTMLResponse:
@@ -199,6 +200,9 @@ async def _login(request: Request) -> Response:
 async def _outside(request: Request) -> Response | None:
     """밖에서 온 요청. 로그인했으면 None (그대로 지나간다), 아니면 대신 보낼 답"""
     path, method = request.url.path, request.method
+    # 파일을 고르는 데 쓰는 scope의 경로로만 본다: request.url은 Host 머리글을 섞어 만들어서 다른 경로를 아이콘처럼 꾸밀 수 있다
+    if request.scope["path"] in ICONS and method in ("GET", "HEAD"):
+        return None
     ok = logged_in(request.scope)
     if path == "/health" and not ok:
         return JSONResponse({"ok": True})

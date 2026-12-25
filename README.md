@@ -303,14 +303,17 @@ curl -fsSL https://raw.githubusercontent.com/kuri-dev9/voice-notes/gpu-worker/in
 
 `./vn.sh app`이 이 맥에서 빌드해 `~/Applications/Voice Notes.app`에 넣습니다(`install.sh`가 마지막에 부름). 소스는 `menubar/`입니다.
 
-| 아이콘 | 상태 |
+아이콘은 모든 곳에서 `public/icon.svg` 하나입니다. 메뉴 막대에서는 같은 말풍선을 한 가지 색으로 그리고 상태는 오른쪽 아래 표시로 나눕니다(`menubar/Icon.swift`).
+원본을 바꾸면 `VoiceNotes --touch-icon public/icon.svg public/apple-touch-icon.png`로 휴대폰용 PNG도 새로 만듭니다.
+
+| 말풍선 | 상태 |
 |---|---|
-| 전원 | 꺼짐 |
-| 모래시계 | 켜거나 끄는 중 |
-| 자막이 든 말풍선 | 준비됨 |
-| 둥근 녹음 단추 | 녹음 중 |
-| 톱니바퀴 | 글 만들기·요약·번역 중 |
-| 느낌표 세모 | 오류 (메뉴에 까닭과 [자세한 기록 보기]) |
+| 테두리만 | 꺼짐 |
+| 채움 + 모래시계 | 켜거나 끄는 중 |
+| 채움 | 준비됨 |
+| 채움 + 동그라미 | 녹음 중 |
+| 채움 + 점 세 개 | 글 만들기·요약·번역 중 |
+| 채움 + 느낌표 세모 | 오류 (메뉴에 까닭과 [자세한 기록 보기]) |
 
 메뉴 맨 위의 두 가지가 쓰는 방법입니다. 둘 다 받아쓰기와 번역은 이 맥이 하고 녹음도 이 맥에 저장됩니다.
 
@@ -332,7 +335,7 @@ curl -fsSL https://raw.githubusercontent.com/kuri-dev9/voice-notes/gpu-worker/in
 3. 같은 화면에 나온 QR을 휴대폰으로 찍고 비밀번호를 넣습니다. 한 번 넣으면 30일 동안 기억합니다.
 
 - 포트는 `127.0.0.1`에만 열려 있어 같은 와이파이의 다른 기기가 노트북 IP로 열 수 없습니다. 와이파이 안이든 밖이든 외부 주소(`https://….trycloudflare.com`)로만 엽니다.
-- 이 노트북에서 localhost로 직접 연 요청 말고는 화면·API·WebSocket·내려받기가 모두 로그인 뒤에만 됩니다(`server/auth.py`). 로그인 없이 되는 것은 로그인 화면과
+- 이 노트북에서 localhost로 직접 연 요청 말고는 화면·API·WebSocket·내려받기가 모두 로그인 뒤에만 됩니다(`server/auth.py`). 로그인 없이 되는 것은 아이콘 파일 두 개, 로그인 화면과
   되는지만 답하는 `/health`뿐입니다. 5번 틀리면 1분부터 최대 15분까지 막고, 이 노트북과 이미 로그인한 기기는 막지 않습니다.
 - 비밀번호는 `data/auth.json`에 소금 친 scrypt 해시로만 둡니다. 바꾸면 다른 기기는 모두 로그아웃됩니다. 잊었으면 이 노트북에서 새로 정하면 됩니다.
 - 로그인하면 모든 회의를 보고 고치고 지울 수 있습니다(사람별 권한 없음). 소리 듣기, 음성만 삭제, 설정, 게시는 로그인해도 이 노트북에서만 됩니다.
@@ -485,6 +488,8 @@ voice-notes/
 ├── bench/scripts/             # 정확도/속도/자원 측정 스크립트
 ├── public/
 │   ├── index.html             # 프론트엔드 (새 녹음 / 회의 / 실시간 번역 / 용어집)
+│   ├── icon.svg               # 아이콘 원본 (앱·메뉴 막대·브라우저 탭·휴대폰)
+│   ├── apple-touch-icon.png   # 휴대폰 홈 화면용 180px (icon.svg에서 만듦)
 │   ├── speakers.js            # 화자 이름·줄 고르기·나누기, 소리 듣기와 재생 막대 (app.js보다 먼저 읽음)
 │   ├── app.js
 │   ├── summary.js             # 간략·상세 탭, 요약 고치기·복사 (app.js 다음에 읽음)

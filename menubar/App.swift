@@ -3,18 +3,18 @@ import AppKit
 import ServiceManagement
 import UserNotifications
 
-/// 상태마다 아이콘의 모양이 다르다 (색만으로 나누지 않는다)
+/// 상태마다 말풍선에 붙는 표시가 다르다 (Icon.swift)
 enum State: Equatable {
     case off, moving(String), ready, recording, processing(String), error(String)
 
-    var icon: String {
+    var mark: Mark {
         switch self {
-        case .off: return "power"
-        case .moving: return "hourglass"
-        case .ready: return "captions.bubble"
-        case .recording: return "record.circle.fill"
-        case .processing: return "gearshape.2"
-        case .error: return "exclamationmark.triangle.fill"
+        case .off: return .off
+        case .moving: return .moving
+        case .ready: return .ready
+        case .recording: return .recording
+        case .processing: return .processing
+        case .error: return .error
         }
     }
     var text: String {
@@ -183,9 +183,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
         let s = now()
         if s != state || item.button?.image == nil {
             state = s
-            let img = NSImage(systemSymbolName: s.icon, accessibilityDescription: "voice-notes: " + s.text)
-            img?.isTemplate = true
-            item.button?.image = img
+            item.button?.image = markImage(s.mark, "voice-notes: " + s.text)
             item.button?.toolTip = "voice-notes: " + s.text
             var word = ""  // 기다리는 동안에는 아이콘 옆에 글자도
             if case .moving = s, moving != nil || want != nil { word = moving?.contains("끄는") == true ? " 끄는 중" : " 켜는 중" }
@@ -215,7 +213,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
             menu.addItem(.separator())
         }
         let head = add("지금: " + state.text, nil)
-        head.image = NSImage(systemSymbolName: state.icon, accessibilityDescription: nil)
+        head.image = markImage(state.mark, nil)
         if !server.exists {
             add("폴더를 옮겼으면 새 위치를 골라 주세요", nil)
             add("voice-notes 폴더 고르기…", #selector(pickFolder))

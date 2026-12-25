@@ -251,7 +251,7 @@ open_ollama() {
 make_app() {
   local dir="${VN_APP_DIR:-$HOME/Applications}" app bin tmp pid i
   app="$dir/Voice Notes.app"; bin="$app/Contents/MacOS/VoiceNotes"
-  if [ -x "$bin" ] && [ -z "$(find menubar -type f -newer "$bin")" ] \
+  if [ -x "$bin" ] && [ -z "$(find menubar public/icon.svg -type f -newer "$bin")" ] \
     && [ "$(plutil -extract VNRoot raw "$app/Contents/Info.plist" 2>/dev/null)" = "$(pwd)" ]; then
     echo "메뉴 막대 앱이 이미 있어요: $app"
   else
@@ -270,7 +270,7 @@ make_app() {
     cp menubar/Info.plist "$tmp/a.app/Contents/Info.plist"
     plutil -replace VNRoot -string "$(pwd)" "$tmp/a.app/Contents/Info.plist"
     # 아이콘은 없어도 앱은 된다
-    "$tmp/a.app/Contents/MacOS/VoiceNotes" --icon "$tmp/i.iconset" 2>/dev/null && iconutil -c icns "$tmp/i.iconset" -o "$tmp/a.app/Contents/Resources/AppIcon.icns" || true
+    "$tmp/a.app/Contents/MacOS/VoiceNotes" --icon public/icon.svg "$tmp/i.iconset" 2>/dev/null && iconutil -c icns "$tmp/i.iconset" -o "$tmp/a.app/Contents/Resources/AppIcon.icns" || true
     codesign --force --sign - "$tmp/a.app" 2>/dev/null || { rm -rf "$tmp"; echo "앱에 서명하지 못했어요." >&2; return 1; }
     # 열려 있는 옛 앱만 끝낸다 (서버는 그대로)
     for pid in $(pgrep -f "^$bin" || true); do
