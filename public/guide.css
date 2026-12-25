@@ -93,3 +93,4 @@
 @keyframes gd-knob { 0%, 28% { transform: none; } 34%, 58% { transform: translateX(96px); } 64%, 100% { transform: none; } }
 @keyframes gd-grow { from { transform: scaleX(0); } }
 @media (prefers-reduced-motion: reduce) { .guide *, .guide *::before { animation: none !important; } }
+@media (max-width: 860px) { .gd-chip { min-height: 44px; } }

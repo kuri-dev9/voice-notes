@@ -38,8 +38,8 @@ setNav.querySelector("[data-s=phone]").hidden = !canListen;
 document.addEventListener("visibilitychange", () => { if (!document.hidden) loadEngine(); });
 
 // ---------- 틀 ----------
-setBtn.addEventListener("click", () => { openSettings(); sidebarEl.classList.add("open"); });  // 폰에서는 펼친 항목을 고를 수 있게 서랍을 열어 둔다
-setNav.querySelectorAll("button").forEach(b => b.addEventListener("click", () => { openSettings(b.dataset.s); sidebarEl.classList.remove("open"); }));
+setBtn.addEventListener("click", () => { openSettings(); setDrawer(true); });  // 폰에서는 펼친 항목을 고를 수 있게 서랍을 열어 둔다
+setNav.querySelectorAll("button").forEach(b => b.addEventListener("click", () => { openSettings(b.dataset.s); setDrawer(false); }));
 function openSettings(tab = setTab) {
   setTab = tab;
   if (page !== "settings") showTab("settings");

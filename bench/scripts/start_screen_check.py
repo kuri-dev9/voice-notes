@@ -3,95 +3,18 @@
 설치: server/requirements.txt와 playwright (브라우저는 mobile_ui_check.py와 같은 곳)
 사용법: PLAYWRIGHT_BROWSERS_PATH=bench/.pw/browsers python bench/scripts/start_screen_check.py <스크린샷 폴더> [wide | phone]
 """
-import contextlib
 import functools
-import json
 import os
-import socket
 import sys
-import tempfile
-import threading
 import time
 from pathlib import Path
 
-
-def port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
-ROOT, WP, SP = Path(__file__).resolve().parents[2], port(), port()
-os.environ.update(DATA_DIR=tempfile.mkdtemp(prefix="vn-start-"), WORKER_URL=f"http://127.0.0.1:{WP}", OLLAMA_URL="http://127.0.0.1:9")
-sys.path.insert(0, str(ROOT))
-import fastapi  # noqa: E402
-import fastapi.staticfiles as sf  # noqa: E402
-import uvicorn  # noqa: E402
-from playwright.sync_api import sync_playwright  # noqa: E402
-
-_Real = sf.StaticFiles
-sf.StaticFiles = lambda directory, html=False: _Real(directory=str(ROOT / "public"), html=html)
-from server import app as A, live_tr  # noqa: E402
+from fake_server import READY, STT, URL
+from playwright.sync_api import sync_playwright
 
 print = functools.partial(print, flush=True)
 OUT, PART = Path(sys.argv[1]), sys.argv[2] if len(sys.argv) > 2 else ""
 OUT.mkdir(parents=True, exist_ok=True)
-
-# ---------- 가짜 워커: 소리 1.5초마다 한 마디 ----------
-worker, live = fastapi.FastAPI(), {}
-SAY = {"ko": "발표 자료부터 정할까요", "en": "Could we move the demo to Friday"}
-
-
-@worker.api_route("/{path:path}", methods=["GET", "POST", "DELETE"])
-async def fake(path: str, req: fastapi.Request):
-    body = await req.body()
-    if path == "live/open":
-        live.clear()
-        live.update(langs=(await req.form())["langs"].split(","), sec=0.0, n=0)
-        return {}
-    if path.startswith("live/") and live:
-        live["sec"] += len(body) / 32000 if req.method == "POST" else 0
-        new = []
-        while (live["n"] + 1) * 1.5 < live["sec"]:
-            t, lang = live["n"] * 1.5, live["langs"][live["n"] % min(2, len(live["langs"]))]
-            ws = SAY[lang].split()
-            new.append({"lang": lang, "words": [{"word": " " + w, "start": t + i * 0.12, "end": t + i * 0.12 + 0.1, "conf": 0.9} for i, w in enumerate(ws)]})
-            live["n"] += 1
-        return {"segments": new, "partial": "", "error": None, "lang": live["langs"][0]}
-    return {"embedding": [1.0, 0.0], "labels": [0], "spans": [], "segments": [], "language": "ko", "text": "초벌"}
-
-
-class Translator:
-    name = model = "fake"
-
-    def __init__(self, *a, **k): pass
-    async def warmup(self): pass
-    async def aclose(self): pass
-    def remember(self, *a): pass
-
-    async def translate(self, text, lang, found, on_text=None):
-        return "시연을 금요일로 옮길 수 있을까요?", {"sec": 0.0}
-
-
-STT = {"setting": "auto", "engine": "apple", "reason": None, "missing": [], "installable": []}
-live_tr.LiveTranslator = Translator
-READY = [True]
-A.power.usable = lambda now: READY[0]
-A.power.ensure = lambda *a, **k: None
-A.power.use = lambda *a, **k: contextlib.nullcontext()
-A.power.ollama = lambda: contextlib.nullcontext()
-A.power.ollama_begin = A.power.ollama_end = lambda: None
-A.stt_status = lambda pair, notes=False: dict(STT)
-A.settings.engines = lambda order=None: []
-
-for app, p in ((worker, WP), (A.app, SP)):
-    threading.Thread(target=uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=p, log_level="error")).run, daemon=True).start()
-for p in (WP, SP):
-    for _ in range(100):
-        with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", p), 0.2):
-            break
-        time.sleep(0.1)
-URL = f"http://localhost:{SP}"
 ANIM = "document.getAnimations().filter(a => a.effect.target.closest('.guide') && a.playState === 'running').length"
 FAIL = []
 
@@ -117,24 +40,45 @@ def check(browser, tag, **dev):
     W, H = dev["viewport"]["width"], dev["viewport"]["height"]
     wide = W > 860
 
-    def tabs_mid(panel):
-        return js("q => { const t = document.querySelector(q + '.mode-tabs').getBoundingClientRect(), b = document.querySelector(q + '.mode-bar').getBoundingClientRect(); return Math.abs((t.left + t.right) / 2 - (b.left + b.right) / 2); }", panel)
+    def tabs_mid():
+        """탭 가운데와, 폰에서는 메뉴 단추를 뺀 자리를 다 채우는지"""
+        t, b = box(".mode-tabs"), box(".mode-bar")
+        return abs(t["x"] + t["width"] / 2 - b["x"] - b["width"] / 2) if wide else abs(b["x"] + b["width"] - 12 - t["x"] - t["width"])
+
+    def ys(panel, btn, row):
+        qs = {"제목 글": "h2", "제목 칸": ".nf-title", "메모 칸": ".nf-note", "시작 단추": btn, "그 아래 줄": row, "설정": "details summary", "사용법": ".gd-fold", "사용법 장면": ".gd-stage"}
+        return {k: box(panel + q)["y"] for k, q in qs.items() if vis(panel + q)}
 
     # 두 시작 화면
     page.goto(URL)
     page.wait_for_timeout(600)
     ok("사용법이 움직임 (녹음)", js(ANIM) > 0 or not wide, js(ANIM))
     shot("1_녹음시작")
-    ok("녹음 탭 가운데", tabs_mid(N) < 1)
+    ok("녹음 탭 가운데", tabs_mid() < 1)
     b = box(N + ".rec-big")
     ok("녹음 시작 단추가 화면 안", b["y"] + b["height"] < H, b)
+    y1 = ys(N, ".rec-big", ".start-row")
     page.fill(N + ".nf-title", "주간 회의")
     page.fill(N + ".nf-note", "메모 한 줄")
-    page.click(N + ".mode-tabs [data-mode=translate]")
+    page.click(".mode-tabs [data-mode=translate]")
     page.wait_for_timeout(500)
     ok("탭을 바꾸면 앞 카드는 멈춤", js("document.querySelector('.guide[data-guide=notes]').classList.contains('play')") is False)
-    ok("번역 탭 가운데", tabs_mid(T) < 1)
+    ok("번역 탭 가운데", tabs_mid() < 1)
     ok("제목과 메모가 남음", page.input_value(T + ".nf-title") == "주간 회의" and page.input_value(T + ".nf-note") == "메모 한 줄")
+    y2 = ys(T, ".tr-rec-btn", ".start-row")
+    for k in y1:
+        print(f"  y {k}: 녹음 {y1[k]:.1f} / 번역 {y2[k]:.1f}")
+    ok("두 탭의 높이가 같음 (1px 이내)", y1.keys() == y2.keys() and all(abs(y1[k] - y2[k]) <= 1 for k in y1))
+    ok("아래 줄의 키가 같음", abs(js("document.querySelector('[data-panel=translate] .start-row').offsetHeight") - 44) <= 1)
+    for panel, btn, was in ((T, ".tr-rec-btn", y2),):
+        page.click(panel + "details summary")
+        now = ys(panel, btn, ".start-row")
+        page.click(panel + "details summary")
+        page.click(panel + ".gd-fold")
+        now2 = ys(panel, btn, ".start-row")
+        page.click(panel + ".gd-fold")
+        ok("설정·사용법을 펴고 접어도 위는 그대로", all(abs(now[k] - was[k]) <= 1 for k in list(was)[:6]) and all(abs(now2[k] - was[k]) <= 1 for k in list(was)[:7]), (now, now2))
+    ok("왼쪽 위 단추: 새 번역", js("[document.querySelector('.new-btn').dataset.state, document.querySelector('.new-btn').innerText.trim()].join()") == "idle,새 번역")
     b2 = box(T + ".tr-rec-btn")
     ok("번역 시작 단추 크기와 자리가 녹음과 같음", abs(b2["width"] - b["width"]) < 1 and abs(b2["height"] - b["height"]) < 2 and abs(b2["x"] - b["x"]) < 1 and b2["y"] + b2["height"] < H, (b, b2))
     ok("시작 전에는 줄 보기·전체 화면·긴 설명이 없음", not vis(T + ".tr-view") and not vis(T + ".tr-full-btn") and "같은 자리에" not in page.inner_text(T.strip()))
@@ -173,16 +117,17 @@ def check(browser, tag, **dev):
     ok("켜지면 알림이 사라짐", not vis(T + ".worker-off"))
 
     # 번역 중 → 녹음으로 → 번역으로 → 중지
-    x0 = box(T + ".mode-tabs")["x"]
+    x0 = box(".mode-tabs")["x"]
     page.click(T + ".tr-rec-btn")
     page.wait_for_selector("body.recording")
     ok("녹음이 시작되면 사용법이 멈춤", js(ANIM) == 0 and not vis(T + ".guide"))
     page.wait_for_selector(T + ".tr-line .tr-dst:not(.pending)", timeout=15000)
     page.wait_for_timeout(1500)
     shot("5_번역중")
-    ok("번역 중 탭이 옆으로 밀리지 않음", abs(box(T + ".mode-tabs")["x"] - x0) < 1)
-    tb, rb = box(T + ".mode-tabs"), box(T + ".mode-rec")
-    ok("탭과 녹음 중 표시가 겹치지 않음", tb["x"] + tb["width"] <= rb["x"] and rb["x"] + rb["width"] <= W)
+    ok("번역 중 탭이 옆으로 밀리지 않음", abs(box(".mode-tabs")["x"] - x0) < 1)
+    st = lambda: js("(b => [b.dataset.state, b.dataset.mode, b.textContent.trim()])(document.querySelector('.new-btn'))")
+    ok("상태 단추: 번역 중", st()[:2] == ["on", "translate"] and st()[2].startswith("번역 중 0:"), st())
+    ok("폰의 맨 위 띠", vis(".rec-strip") != wide)
     ok("줄 보기가 넓음", box(T + ".tr-view")["width"] > (900 if wide else 340), box(T + ".tr-view"))
     page.click(T + ".tr-full-btn")
     page.wait_for_timeout(300)
@@ -190,27 +135,33 @@ def check(browser, tag, **dev):
     shot("6_전체화면")
     page.click(T + ".tr-full-btn")
     page.wait_for_timeout(300)
-    page.click(T + ".mode-tabs [data-mode=notes]")
+    page.click(".mode-tabs [data-mode=notes]")
     page.wait_for_timeout(1500)
-    ok("녹음 중 탭 가운데", tabs_mid("[data-panel=notes] ") < 1 or not wide)
+    ok("녹음 중 탭 가운데", tabs_mid() < 1 or not wide)
+    js("showTab('glossary')")
+    js("newBtn.click()")
+    ok("진행 중에 누르면 멈추지 않고 그 화면으로", js("page") == "notes" and js("!!rec && !rec.stopping"))
     ok("시작할 때 적은 제목이 붙음", page.input_value("[data-panel=notes] .live-only .nf-title") == "주간 회의")
+    ok("상태 단추: 녹음 중", st()[:2] == ["on", "notes"] and st()[2].startswith("녹음 중 0:"), st())
     shot("7_녹음중")
-    page.click("[data-panel=notes] .mode-tabs [data-mode=translate]")
+    page.click(".mode-tabs [data-mode=translate]")
     page.wait_for_timeout(1500)
     # 새로고침 뒤 이어서 녹음
     page.reload()
     page.wait_for_selector(".resume-box:visible", timeout=8000)
-    page.click(".page:not([hidden]) .mode-tabs [data-mode=translate]")
+    page.click(".mode-tabs [data-mode=translate]")
     ok("이어서 녹음 상자", vis(T + ".resume-box"))
     shot("8_이어서")
+    ok("끊긴 녹음은 녹음 중으로 보이지 않음", js("newBtn.dataset.state") == "warn" and "중 " not in js("newBtn.textContent"), js("newBtn.textContent"))
     page.click(T + ".resume-btn")
     page.wait_for_selector("body.recording")
     if not vis(T + ".tr-view"):
-        page.click(".page:not([hidden]) .mode-tabs [data-mode=translate]")
+        page.click(".mode-tabs [data-mode=translate]")
     page.wait_for_selector(T + ".tr-line", timeout=15000)
     page.click(T + ".tr-rec-btn")
     page.wait_for_selector("body:not(.recording)", timeout=20000)
     page.wait_for_timeout(500)
+    ok("끝나면 쉬는 상태", js("newBtn.dataset.state") == "idle" and not vis(".rec-strip"), js("newBtn.textContent"))
     ok("콘솔 오류 없음 (녹음 흐름)", not errors, errors[:5])
 
 
@@ -225,7 +176,7 @@ def check_stop(browser, tag, **dev):
     js, vis = page.evaluate, lambda q: page.locator(q).first.is_visible()
     T, N = "[data-panel=translate] ", "[data-panel=new] "
     page.goto(URL)
-    page.click(".page:not([hidden]) .mode-tabs [data-mode=translate]")
+    page.click(".mode-tabs [data-mode=translate]")
     page.click(T + ".tr-rec-btn")
     page.wait_for_selector(T + ".tr-line .tr-dst:not(.pending)", timeout=15000)
     page.click(T + ".tr-rec-btn")
@@ -233,8 +184,8 @@ def check_stop(browser, tag, **dev):
     page.wait_for_timeout(300)
     ok("중지 뒤 줄이 남고 시작 화면이 덮지 않음", vis(T + ".tr-line") and vis(T + ".tr-open") and not vis(T + "h2"))
     page.screenshot(path=str(OUT / f"{tag}_9_중지뒤.png"))
-    page.click(T + ".mode-tabs [data-mode=notes]")
-    page.click(".page:not([hidden]) .mode-tabs [data-mode=translate]")
+    page.click(".mode-tabs [data-mode=notes]")
+    page.click(".mode-tabs [data-mode=translate]")
     ok("탭을 오가도 줄이 남음", vis(T + ".tr-line"))
     page.click(T + ".tr-new")
     ok("새로 시작을 누르면 시작 화면", vis(T + "h2") and not vis(T + ".tr-view"))
@@ -252,7 +203,7 @@ def check_stop(browser, tag, **dev):
     ok("한 바퀴 뒤 멈춤", len(seen) == k and js(ANIM) == 0, f"{len(seen)}/{k}장면 {time.time() - t0:.1f}초")
     for guide in ("notes", "translate"):
         if guide == "translate":
-            page.click(N + ".mode-tabs [data-mode=translate]")
+            page.click(".mode-tabs [data-mode=translate]")
         P = f".guide[data-guide={guide}] "
         page.locator(P + ".gd-stage").scroll_into_view_if_needed()
         for i in range(k):

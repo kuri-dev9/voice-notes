@@ -401,8 +401,6 @@ toastEl.addEventListener("click", () => { toastEl.hidden = true; });
 
 function setRecordingUi(isRecording) {
   document.body.classList.toggle("recording", isRecording);
-  newBtn.textContent = isRecording ? "● 녹음 중 · 화면 보기" : "● 새 녹음";
-  newBtn.classList.toggle("recording", isRecording);
   recBtns.forEach(btn => {
     btn.textContent = isRecording ? "■ 녹음 중지" : "● 녹음 시작";
     btn.classList.toggle("recording", isRecording);
@@ -429,10 +427,50 @@ function setRecordingUi(isRecording) {
     colsEl.classList.remove("one");
     applyResultView(false);
     closeTmp();
+    trSetEl.open = false;  // 펴 둔 설정이 번역 줄을 밀어내지 않게
     showTab(rec && rec.translate ? "translate" : "notes");
   }
   drawTrStart();
+  clearInterval(recTick);
+  recTick = isRecording ? setInterval(drawRec, 500) : null;
+  drawRec();
 }
+
+// ---------- 지금 상태 ----------
+// 왼쪽 위 단추와 폰의 맨 위 띠: 쉬는 중에는 새로 시작할 화면, 녹음 중에는 무엇을 얼마나 녹음했는지.
+// 소리가 서버에 안 가고 있거나 끝내는 중이면 "녹음 중"이라고 하지 않는다
+let pendingResume = null;  // 새로고침 등으로 끊겨 이어 붙일 수 있는 녹음
+let recTick = null, lastMode = "notes";  // lastMode: 마지막에 본 시작 화면
+const recStripEl = document.querySelector(".rec-strip");
+const modeBar = document.querySelector(".mode-bar");
+function recState() {
+  const on = document.body.classList.contains("recording");
+  if (!rec && pendingResume) return ["warn", pendingResume.translate ? "translate" : "notes", "끊긴 녹음이 있어요"];
+  if (!rec) return ["idle", lastMode, lastMode === "translate" ? "새 번역" : "새 녹음"];
+  const mode = rec.translate ? "translate" : "notes";
+  if (rec.stopping) return ["busy", mode, "마무리하는 중…"];
+  if (!on) return ["busy", mode, "시작하는 중…"];
+  const t = fmtTime(rec.mode === "stream" ? rec.produced / TARGET_RATE : (Date.now() - rec.startedAt) / 1000);
+  if (rec.mode === "stream" && !rec.ws) return ["warn", mode, `다시 연결하는 중 ${t}`];
+  return ["on", mode, `${rec.translate ? "번역" : "녹음"} 중 ${t}`];
+}
+function drawRec() {
+  const [state, mode, text] = recState();
+  [newBtn, recStripEl].forEach(el => { el.dataset.state = state; el.dataset.mode = mode; });
+  document.querySelectorAll(".rec-label").forEach(el => { if (el.textContent !== text) el.textContent = text; });
+  const on = document.body.classList.contains("recording");
+  recStripEl.hidden = !on;
+  // 탭은 시작 화면과 녹음 중 화면에만
+  modeBar.classList.toggle("plain", !(page === "new" || page === "translate" || (page === "notes" && on)));
+}
+function goLive() {
+  if (rec) { showTab(rec.translate ? "translate" : "notes"); return; }
+  if (pendingResume) { showTab(pendingResume.translate ? "translate" : "new"); return; }
+  if (lastMode === "translate") clearTranslate();
+  showTab(lastMode === "translate" ? "translate" : "new");
+}
+newBtn.addEventListener("click", goLive);
+recStripEl.addEventListener("click", goLive);
 
 const numSpeakers = () => Number(spkSelects[0]?.value || 0);
 
@@ -1017,7 +1055,7 @@ function connect(params, first) {
         resendPending();
         sendMode();
         modeFromServer(m);
-        if (!first) setStatus("녹음 중 · 다시 연결됨");
+        if (!first) { setStatus("녹음 중 · 다시 연결됨"); drawRec(); }
         resolve();
       } else if (m.type === "mode") {
         if (m.seq !== rec.modeSeq) return;  // 그 뒤에 또 눌렀다
@@ -1080,6 +1118,7 @@ function scheduleReconnect() {
     return;
   }
   setStatus("연결이 끊겨서 다시 연결하는 중... (녹음은 계속돼요)");
+  drawRec();
   const delay = Math.min(5000, 1000 * Math.pow(2, Math.floor(elapsed / 3000)));
   setTimeout(async () => {
     if (!rec || rec.ws) return;
@@ -1224,7 +1263,8 @@ async function stopStream() {
   releaseAudio();
   setStatus("마무리하는 중...");
   const ended = statusBar("녹음을 마무리하는 중");
-  newBtn.textContent = trRecBtn.textContent = "마무리하는 중…";
+  drawRec();
+  trRecBtn.textContent = "마무리하는 중…";
   recBtns.forEach(b => b.textContent = "마무리하는 중…");
   // 연결이 끊겨 있으면 다시 붙을 때까지 기다렸다가(남은 오디오를 먼저 보낸 뒤) 종료를 알린다
   const deadline = Date.now() + 30000;
@@ -1314,7 +1354,16 @@ function drawTrStart() {
   trPage.classList.toggle("idle", !on && !trViewEl.querySelector(".tr-line, .tr-open"));
   trNewBtn.hidden = on;
 }
-trNewBtn.addEventListener("click", () => { if (recBtns[0].disabled) return; setTrFull(false); if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); trViewEl.innerHTML = ""; setStatus(""); drawTrStart(); });
+// 앞서 번역한 줄을 치우고 시작 화면으로 (저장된 회의는 그대로다)
+function clearTranslate() {
+  if (rec || recBtns[0].disabled) return;
+  setTrFull(false);
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  trViewEl.innerHTML = "";
+  setStatus("");
+  drawTrStart();
+}
+trNewBtn.addEventListener("click", clearTranslate);
 // 접어 둔 "번역 설정" 줄에 지금 고른 값을 보여 준다
 function drawTrSet() {
   document.querySelector(".tr-set-now").textContent = [`용어집 ${trGlChk.checked ? "참고" : "참고 안 함"}`, trTabChk.checked && "화상 회의 소리 함께"].filter(Boolean).join(", ");
@@ -1548,7 +1597,7 @@ function pickMimeType() {
 function startLegacy(stream, fellBack = false) {
   const mimeType = pickMimeType();
   const mediaRecorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
-  rec = { mode: "legacy", stream, mediaRecorder, chunks: [] };
+  rec = { mode: "legacy", startedAt: Date.now(), stream, mediaRecorder, chunks: [] };
   mediaRecorder.ondataavailable = e => { if (e.data.size) rec.chunks.push(e.data); };
   mediaRecorder.onstop = onLegacyStop;
   mediaRecorder.start(1000);
@@ -2505,6 +2554,19 @@ const listHead = document.querySelector(".list-head");
 const listSelect = document.querySelector(".list-select");
 const trashBtn = document.querySelector(".trash-btn");
 const sidebarEl = document.querySelector(".sidebar");
+const hamBtn = document.querySelector(".ham");
+const narrow = matchMedia("(max-width: 860px)");
+// 폰의 메뉴 서랍. 닫혀 있으면 display: none이라 초점이 가지 않고, 열려 있으면 뒤 화면에 가지 않는다
+function setDrawer(open) {
+  open = open && narrow.matches;
+  if (open === sidebarEl.classList.contains("open")) return;
+  const inside = sidebarEl.contains(document.activeElement);
+  sidebarEl.classList.toggle("open", open);
+  document.querySelector(".main").inert = open;
+  hamBtn.setAttribute("aria-expanded", String(open));
+  if (open) newBtn.focus({ preventScroll: true });
+  else if (inside) hamBtn.focus({ preventScroll: true });
+}
 const trashEl = document.querySelector(".trash");
 const trashListEl = document.querySelector(".trash-list");
 const popMenu = document.querySelector(".pop-menu");
@@ -2859,17 +2921,22 @@ function showTab(name) {
   document.querySelector("meta[name=theme-color]").content = tr ? "#0b7552" : "#0066cc";
   document.title = tr ? "실시간 번역 · 음성 노트" : "음성 노트";
   sidebarEl.classList.toggle("on-new", name === "new");
-  sidebarEl.classList.remove("open");
+  if (name === "new" || name === "translate") lastMode = tr ? "translate" : "notes";
+  setDrawer(false);
+  drawRec();
   setBtn.classList.toggle("active", name === "settings");
   setBtn.setAttribute("aria-expanded", String(name === "settings"));
   document.querySelector(".set-nav").hidden = name !== "settings";
   sidebarEl.querySelectorAll(".hist-item, .cal-item").forEach(e => e.classList.toggle("active", name === "notes" && e.dataset.id === viewedId));
   if (name === "notes") autoGrow(titleEl);  // 감춰진 동안에는 높이를 못 잰다
 }
-document.querySelectorAll(".tab").forEach(tab => tab.addEventListener("click", () => (tab.dataset.tab === "translate" ? goMode("translate") : showTab(tab.dataset.tab))));
-newBtn.addEventListener("click", () => showTab(!rec ? "new" : rec.translate ? "translate" : "notes"));
-document.querySelectorAll(".ham").forEach(b => b.addEventListener("click", () => sidebarEl.classList.add("open")));
-document.querySelector(".side-back").addEventListener("click", () => sidebarEl.classList.remove("open"));
+document.querySelectorAll(".tab").forEach(tab => tab.addEventListener("click", () => showTab(tab.dataset.tab)));
+hamBtn.addEventListener("click", () => setDrawer(true));
+document.querySelector(".side-back").addEventListener("click", () => setDrawer(false));  // 가림막이 누름을 받으므로 뒤의 단추는 눌리지 않는다
+narrow.addEventListener("change", () => setDrawer(false));
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape" && !e.isComposing && sidebarEl.classList.contains("open") && document.querySelector(".pop-menu").hidden && document.querySelector(".pop").hidden) setDrawer(false);
+}, true);
 showTab("new");
 
 loadHistory();
@@ -2880,7 +2947,6 @@ loadHistory();
 // ---------------------------------------------------------------------------
 const resumeBoxes = document.querySelectorAll(".resume-box");
 let resumeTimer = null;
-let pendingResume = null;
 function showResumeBox(info) {
   clearInterval(resumeTimer);
   resumeTimer = null;
@@ -2895,6 +2961,7 @@ function showResumeBox(info) {
     if (info.seconds_left != null && left <= 0) {
       showResumeBox(null);
       pendingResume = null;
+      drawRec();
       bindNextNote(null);
       localStorage.removeItem("vn.active");
       setTimeout(loadHistory, 3000);
@@ -2931,6 +2998,7 @@ async function checkResume() {
     bindNextNote(saved.id, { title: d.title, note: d.note, ...readStore("vn.notes", {})[saved.id] });
   } catch { /* 칸을 비워 둔 채 이어서 녹음할 수 있다 */ }
   showResumeBox(pendingResume);
+  drawRec();
   if (st.translate) showTab("translate");
 }
 
@@ -2938,6 +3006,7 @@ async function checkResume() {
 function finishOrphan(id) {
   showResumeBox(null);
   pendingResume = null;
+  drawRec();
   bindNextNote(null);
   setStatus("마무리하는 중...");
   const from = page, ended = statusBar("녹음을 마무리하는 중");
