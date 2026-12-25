@@ -1,75 +1,98 @@
-# Windows에서 설치하고 켜고 끄는 시험. 직접 실행하거나 windows 브랜치에 올릴 때만 돈다. 비밀값은 쓰지 않는다.
+# Windows에 설치해 보고 켜고 끄는 시험. Windows나 함께 쓰는 코드가 바뀔 때와 직접 실행할 때만 돈다. 비밀값은 쓰지 않는다.
 name: Windows
 on:
   workflow_dispatch:
   push:
     branches: [windows]
+    paths: ['windows/**', 'server/**', 'worker/**', 'public/**', manager.py, docker-compose.yml, .github/workflows/windows.yml]
 permissions:
   contents: read
 concurrency:
   group: windows-${{ github.ref }}
   cancel-in-progress: true
+env:
+  # PowerShell 5.1은 단계 스크립트의 한글을 잘못 읽을 수 있어 한글 경로는 환경 변수로 준다
+  VN_FOLDER: '한글 사용자\Voice Notes'
+  # 지금 올린 커밋으로 설치한다 (사용자와 같은 길로 내려받는다)
+  VN_BRANCH: ${{ github.sha }}
+  PYTHONUTF8: '1'
+defaults:
+  run:
+    shell: powershell   # Windows에 든 5.1 (사용자가 쓰는 것과 같게)
 jobs:
-  install:
+  quick:
+    name: Syntax and check
     runs-on: windows-latest
-    timeout-minutes: 30
-    env:
-      CI: 'true'
-      # PowerShell 5.1은 단계 스크립트의 한글을 잘못 읽을 수 있어 한글 경로는 환경 변수로 준다
-      VN_FOLDER: '한글 사용자\Voice Notes'
-    defaults:
-      run:
-        shell: powershell   # Windows에 든 5.1 (사용자가 쓰는 것과 같게)
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - name: Check only changes nothing
+      - name: Syntax
+        run: |
+          $e = $null
+          [void][Management.Automation.Language.Parser]::ParseInput([IO.File]::ReadAllText("$PWD\windows\install.ps1"), [ref]$null, [ref]$e)
+          if ($e.Count) { $e; exit 1 }
+          python -m compileall -q server worker windows manager.py
+          exit $LASTEXITCODE
+      - name: Check changes nothing
         run: |
           $dir = Join-Path $env:RUNNER_TEMP $env:VN_FOLDER
-          "VN_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          & ([scriptblock]::Create([IO.File]::ReadAllText("$PWD\install.ps1"))) -Check -Dir $dir
+          & ([scriptblock]::Create([IO.File]::ReadAllText("$PWD\windows\install.ps1"))) -Check -Dir $dir
           if ($global:VnExit) { exit 1 }
           if (Test-Path -LiteralPath $dir) { throw 'check created the folder' }
-          & cmd /c install.cmd -Check
+          & cmd /c windows\install.cmd -Check
           if ($LASTEXITCODE) { exit 1 }
           if (git status --porcelain) { throw 'install.cmd -Check changed files' }
+  install:
+    name: Install and run
+    needs: quick
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install
         run: |
-          & ([scriptblock]::Create([IO.File]::ReadAllText("$PWD\install.ps1"))) -Yes -NoLlm -NoStart -Model tiny -Dir $env:VN_DIR -From $PWD
+          $dir = Join-Path $env:RUNNER_TEMP $env:VN_FOLDER
+          $wav = Join-Path $env:RUNNER_TEMP 'two.wav'
+          $net = { (Get-NetAdapterStatistics | Measure-Object ReceivedBytes -Sum).Sum }
+          $t = Get-Date; $n = & $net
+          & ([scriptblock]::Create([IO.File]::ReadAllText("$PWD\windows\install.ps1"))) -Yes -NoLlm -NoStart -Model tiny -Dir $dir
           if ($global:VnExit) { exit 1 }
-          $py = (Get-ChildItem "$env:VN_DIR\tools\python" -Directory -Filter 'cpython-3.13.*' | Select-Object -First 1).FullName + '\python.exe'
-          "VN_PY=$py" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          $lnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'Voice Notes.lnk'
-          $target = [VnLink]::Target($lnk)
+          'downloaded {0:0} MB, {1:0} s' -f (((& $net) - $n) / 1e6), ((Get-Date) - $t).TotalSeconds
+          Get-ChildItem -LiteralPath $dir -Directory | ForEach-Object { '{0,-10} {1:0} MB' -f $_.Name, ((Get-ChildItem -LiteralPath $_.FullName -Recurse -File | Measure-Object Length -Sum).Sum / 1e6) }
+          $py = (Get-ChildItem "$dir\tools\python" -Directory -Filter 'cpython-3.13.*' | Select-Object -First 1).FullName + '\python.exe'
+          "VN_DIR=$dir", "VN_PY=$py", "VN_WAV=$wav" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          foreach ($f in 'vn.sh', 'install.sh', 'menubar', 'worker\apple_stt', 'worker\engine_mlx.py') { if (Test-Path -LiteralPath "$dir\$f") { throw "mac only file: $f" } }
+          $target = [VnLink]::Target((Join-Path ([Environment]::GetFolderPath('Programs')) 'Voice Notes.lnk'))
           if (-not (Test-Path -LiteralPath $target) -or $target -notlike '*pythonw.exe') { throw "shortcut: $target" }
       - name: Install again keeps .env and data
         run: |
           Add-Content -LiteralPath "$env:VN_DIR\.env" -Value '#mine' -Encoding ascii
           Set-Content -LiteralPath "$env:VN_DIR\data\mine.txt" -Value 'keep'
           $t = Get-Date
-          & ([scriptblock]::Create([IO.File]::ReadAllText("$PWD\install.ps1"))) -Yes -NoLlm -NoStart -Model tiny -Dir $env:VN_DIR -From $PWD
+          & ([scriptblock]::Create([IO.File]::ReadAllText("$PWD\windows\install.ps1"))) -Yes -NoLlm -NoStart -Model tiny -Dir $env:VN_DIR
           if ($global:VnExit) { exit 1 }
           if (-not (Select-String -LiteralPath "$env:VN_DIR\.env" -Pattern '#mine' -Quiet)) { throw '.env was overwritten' }
           if (-not (Test-Path -LiteralPath "$env:VN_DIR\data\mine.txt")) { throw 'data was removed' }
-          "again: $(((Get-Date) - $t).TotalSeconds) s"
+          'again: {0:0} s' -f ((Get-Date) - $t).TotalSeconds
       - name: Fake tests (no model)
         run: |
-          $env:PYTHONUTF8 = '1'
-          & $env:VN_PY bench\scripts\win_check.py
+          & $env:VN_PY windows\tests\check.py
           exit $LASTEXITCODE
       - name: Tray app
         run: |
-          $env:PYTHONUTF8 = '1'
-          & $env:VN_PY "$env:VN_DIR\win\tray.py" --check
+          & $env:VN_PY "$env:VN_DIR\windows\tray.py" --check
           exit $LASTEXITCODE
-      - name: Two synthetic voices
+      - name: Make two synthetic voices
         run: |
           Add-Type -AssemblyName System.Speech
           $s = New-Object System.Speech.Synthesis.SpeechSynthesizer
-          $s.GetInstalledVoices() | ForEach-Object { $_.VoiceInfo.Name }
+          $s.GetInstalledVoices() | ForEach-Object { "$($_.VoiceInfo.Name) $($_.VoiceInfo.Culture)" }
           $f = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(16000, [System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen, [System.Speech.AudioFormat.AudioChannel]::Mono)
-          $s.SetOutputToWaveFile("$env:RUNNER_TEMP\two.wav", $f)
+          $s.SetOutputToWaveFile($env:VN_WAV, $f)
           $say = @(
             @('Microsoft David Desktop', 'Good morning everyone. Let us start the weekly meeting and check the schedule for the new server.'),
             @('Microsoft Zira Desktop', 'Thank you. The customer asked about the budget yesterday, and I will send the final report tomorrow.'),
@@ -81,11 +104,24 @@ jobs:
             $s.Speak($p)
           }
           $s.Dispose()
-      - name: Start, transcribe, speakers, login, stop
-        run: |
-          $env:PYTHONUTF8 = '1'
-          & $env:VN_PY bench\scripts\win_ci.py $env:VN_DIR "$env:RUNNER_TEMP\two.wav"
-          exit $LASTEXITCODE
+      - name: Server and login
+        id: server
+        run: '& $env:VN_PY windows\tests\ci.py server $env:VN_DIR $env:VN_WAV; exit $LASTEXITCODE'
+      - name: Transcribe
+        id: stt
+        run: '& $env:VN_PY windows\tests\ci.py stt $env:VN_DIR $env:VN_WAV; exit $LASTEXITCODE'
+      - name: Speakers
+        if: ${{ !cancelled() && steps.stt.outcome == 'success' }}
+        run: '& $env:VN_PY windows\tests\ci.py speakers $env:VN_DIR $env:VN_WAV; exit $LASTEXITCODE'
+      - name: Translate and summarize with a fake Ollama
+        if: ${{ !cancelled() && steps.stt.outcome == 'success' }}
+        run: '& $env:VN_PY windows\tests\ci.py llm $env:VN_DIR $env:VN_WAV; exit $LASTEXITCODE'
+      - name: Live captions
+        if: ${{ !cancelled() && steps.server.outcome == 'success' }}
+        run: '& $env:VN_PY windows\tests\ci.py live $env:VN_DIR $env:VN_WAV; exit $LASTEXITCODE'
+      - name: Stop and clean up
+        if: ${{ !cancelled() && steps.server.outcome == 'success' }}
+        run: '& $env:VN_PY windows\tests\ci.py stop $env:VN_DIR $env:VN_WAV; exit $LASTEXITCODE'
       - name: Logs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2

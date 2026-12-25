@@ -1,6 +1,6 @@
-"""작업 표시줄 오른쪽 아래(트레이)의 Voice Notes: 상태를 보여 주고 win/vn.py로 켜고 끈다. 맥의 menubar/와 같은 메뉴다. 종료해도 서버는 그대로다.
+"""작업 표시줄 오른쪽 아래(트레이)의 Voice Notes: 상태를 보여 주고 windows/vn.py로 켜고 끈다. 맥의 menubar/와 같은 메뉴다. 종료해도 서버는 그대로다.
 
-  pythonw win\\tray.py [--open | --login | --check]
+  pythonw windows\\tray.py [--open | --login | --check]
   --open: 켜고 웹페이지까지 연다 (설치 뒤, 시작 메뉴)   --login: 로그인할 때 저절로 켜졌다   --check: 그려 보고 바로 끝낸다 (시험)
 
 pystray의 메뉴는 자기 스레드에서 돌고, 창과 나머지 일은 모두 주 스레드(Tk)에서 한다. 메뉴를 누르면 할 일을 queue에 넣는다.
@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path[0] = str(ROOT)
 os.chdir(ROOT)
 
-from win import common as c  # noqa: E402
+from windows import common as c  # noqa: E402
 
 PAGE = f"http://localhost:{c.PORT}/"
 LOG, SHOW, LOCK = c.RUN / "tray.log", c.RUN / "tray.show", "Local\\VoiceNotesTray"
@@ -69,7 +69,7 @@ class Server:
     @staticmethod
     def health() -> tuple[bool, bool]:
         """(웹 서버가 답하나, 받아쓰기 프로그램을 쓸 수 있나)"""
-        from win.tunnel import get
+        from windows.tunnel import get
         try:
             w = get("/health")["worker"]
             return True, bool(w.get("usable"))
@@ -104,7 +104,7 @@ def auto_on() -> bool:
 
 
 def auto_command() -> str:
-    return f'"{c.python(window=True)}" "{ROOT / "win" / "tray.py"}" --login'
+    return f'"{c.python(window=True)}" "{ROOT / "windows" / "tray.py"}" --login'
 
 
 def set_auto(on: bool) -> None:
@@ -139,7 +139,7 @@ class App:
     def make_icon(self):
         import pystray
 
-        from win.icon import draw
+        from windows.icon import draw
 
         class Icon(pystray.Icon):
             def _on_notify(self, wparam, lparam):
@@ -259,7 +259,7 @@ class App:
         return ("error", self.failed) if self.failed else ("off", "꺼짐")
 
     def draw(self) -> None:
-        from win.icon import draw
+        from windows.icon import draw
         self.state, self.dark = self.now(), dark_bar()
         if (self.state, self.dark) != self.drawn:
             if self.drawn is None or (self.state[0], self.dark) != (self.drawn[0][0], self.drawn[1]):
@@ -321,7 +321,7 @@ class App:
             try:
                 with open(LOG, "ab") as f:
                     at = f.tell()
-                    code = subprocess.run([c.python(), str(ROOT / "win" / "vn.py"), *args], cwd=str(ROOT), stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,
+                    code = subprocess.run([c.python(), str(ROOT / "windows" / "vn.py"), *args], cwd=str(ROOT), stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,
                                           env=c.base_env(), creationflags=c.HIDDEN).returncode
                 with open(LOG, "rb") as f:
                     f.seek(at)
@@ -380,7 +380,7 @@ class App:
         self.run(["tunnel", "stop"], "외부 주소를 끄는 중", done)
 
     def open_tunnel(self) -> None:
-        """비밀번호가 없으면 켜지 않고 설정 화면으로 보낸다 (win/tunnel.py도 한 번 더 막는다)"""
+        """비밀번호가 없으면 켜지 않고 설정 화면으로 보낸다 (windows/tunnel.py도 한 번 더 막는다)"""
         if not self.server.has_password:
             if message("먼저 비밀번호를 정해 주세요. 설정 화면을 열까요?", "휴대폰은 비밀번호로만 열 수 있어요. 설정 화면에서 정한 뒤 [휴대폰에서 접속]을 다시 눌러 주세요.", True):
                 self.open_password()
@@ -541,7 +541,7 @@ def check() -> None:
     """창과 아이콘을 만들어 보고 바로 끝낸다 (GitHub Actions)"""
     import tkinter as tk
 
-    from win.icon import MARKS, draw
+    from windows.icon import MARKS, draw
     root = tk.Tk()
     root.withdraw()
     app = App(root)
@@ -582,7 +582,7 @@ def main() -> None:
         LOG.unlink()
     root = tk.Tk()
     root.withdraw()
-    root.iconbitmap(default=str(ROOT / "win" / "icon.ico"))
+    root.iconbitmap(default=str(ROOT / "windows" / "icon.ico"))
     app = App(root)
     app.icon.run_detached()
     root.after(0, app.pump)

@@ -1,11 +1,11 @@
 """Windows에서 켜고 끈다 (맥의 vn.sh와 같은 일). 보통은 트레이 앱이 부른다.
 
-  python win\\vn.py start [--local]   관리 프로그램 -> 웹 서버 -> 외부 주소와 감시 (--local이면 외부 주소는 건드리지 않음)
-  python win\\vn.py stop              외부 주소, 웹 서버, 워커, 관리 프로그램을 모두 끈다
-  python win\\vn.py restart [--local] .env를 바꾼 뒤 다시 켠다 (외부 주소는 유지)
-  python win\\vn.py status | busy | url | secure
-  python win\\vn.py worker|manager start|stop|restart
-  python win\\vn.py tunnel start|stop|restart|status
+  python windows\\vn.py start [--local]   관리 프로그램 -> 웹 서버 -> 외부 주소와 감시 (--local이면 외부 주소는 건드리지 않음)
+  python windows\\vn.py stop              외부 주소, 웹 서버, 워커, 관리 프로그램을 모두 끈다
+  python windows\\vn.py restart [--local] .env를 바꾼 뒤 다시 켠다 (외부 주소는 유지)
+  python windows\\vn.py status | busy | url | secure
+  python windows\\vn.py worker|manager start|stop|restart
+  python windows\\vn.py tunnel start|stop|restart|status
 """
 import os
 import shutil
@@ -14,11 +14,11 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path[0] = str(ROOT)  # win/이 아니라 voice-notes 폴더에서 찾는다
+sys.path[0] = str(ROOT)  # windows/가 아니라 voice-notes 폴더에서 찾는다
 os.chdir(ROOT)
 
-from win import common as c  # noqa: E402
-from win import tunnel  # noqa: E402
+from windows import common as c  # noqa: E402
+from windows import tunnel  # noqa: E402
 
 WORDS = {"recording": "녹음하거나 마무리하는 중", "finishing": "녹음하거나 마무리하는 중", "summarizing": "요약하거나 번역하는 중",
          "queued": "글을 만드는 중", "transcribing": "글을 만드는 중", "converting": "글을 만드는 중"}

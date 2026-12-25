@@ -1,4 +1,4 @@
-"""Windows용 코드의 가짜 시험 (몇 초). 모델을 부르지 않고, 맥에서도 돈다: python bench/scripts/win_check.py
+"""Windows용 코드의 가짜 시험 (몇 초). 모델을 부르지 않고, 맥에서도 돈다: python windows/tests/check.py
 
 화면 글 바꾸기, .env 읽기, faster-whisper 엔진의 결과 꼴·중지·CPU로 넘어가기(가짜 모델), 켜기와 끄기(임시 폴더, 다른 포트).
 """
@@ -22,7 +22,7 @@ import numpy as np  # noqa: E402
 
 def pages() -> None:
     from server.words import windows
-    from win import pages as p
+    from windows import pages as p
     assert windows("이 맥이에요. 이 맥은, 이 맥을, 이 맥에. 이 Mac 안. 문맥이 맥락. 노트북이 노트북으로") == \
         "이 PC예요. 이 PC는, 이 PC를, 이 PC에. 이 PC 안. 문맥이 맥락. PC가 PC로"
     for name in p.CHANGES:
@@ -33,7 +33,7 @@ def pages() -> None:
 
 
 def settings_file() -> None:
-    from win import common as c
+    from windows import common as c
     d = c.compose_defaults()
     assert d["OLLAMA_MODEL"] == "gemma4:12b" and d["STREAM_MODE"] == "rolling" and d["PUBLISH_URL"] == "" and len(d) >= 20, d
     old = c.ROOT
@@ -112,7 +112,7 @@ def on_off() -> None:
     """한글과 빈칸이 든 임시 폴더에서 관리 프로그램과 웹 서버만 켰다가 끈다 (워커와 외부 주소는 켜지 않는다)"""
     with tempfile.TemporaryDirectory(prefix="음성 노트 ") as t:
         root = Path(t) / "voice notes"
-        for d in ("server", "win", "public", "worker"):
+        for d in ("server", "windows", "public", "worker"):
             shutil.copytree(ROOT / d, root / d, ignore=shutil.ignore_patterns("__pycache__", ".venv"))
         for f in ("manager.py", "docker-compose.yml"):
             shutil.copyfile(ROOT / f, root / f)
@@ -123,7 +123,7 @@ def on_off() -> None:
         (root / "data/worker/engine.json").write_text('{"model": "small", "device": "cpu", "why": null}', encoding="utf-8")
 
         def vn(*a):
-            return subprocess.run([sys.executable, str(root / "win/vn.py"), *a], capture_output=True, text=True, encoding="utf-8", timeout=100, cwd=t)
+            return subprocess.run([sys.executable, str(root / "windows/vn.py"), *a], capture_output=True, text=True, encoding="utf-8", timeout=100, cwd=t)
 
         def get(path, **head):
             req = urllib.request.Request("http://127.0.0.1:18095" + path, headers=head)

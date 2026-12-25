@@ -1,4 +1,4 @@
-"""맥에서 쓰려고 적은 화면 글을 Windows에 맞춘다. 맥(컨테이너)에서는 아무것도 바꾸지 않는다. VN_OS는 win/run.py가 정한다."""
+"""맥에서 쓰려고 적은 화면 글을 Windows에 맞춘다. 맥(컨테이너)에서는 아무것도 바꾸지 않는다. VN_OS는 windows/run.py가 정한다."""
 import os
 import re
 

@@ -17,7 +17,7 @@ import urllib.request
 
 import psutil
 
-from win import common as c
+from windows import common as c
 
 WATCH_SEC = float(os.environ.get("VN_WATCH_SEC", "30"))   # 확인 간격(초). 시험할 때만 줄인다
 GRACE_SEC = float(os.environ.get("VN_GRACE_SEC", "180"))  # 새 주소가 퍼지기를 기다리는 시간(초)

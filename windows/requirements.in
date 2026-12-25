@@ -1,5 +1,5 @@
 # Windows에서 쓰는 패키지. 버전과 해시까지 고정한 목록은 requirements.txt (아래 명령으로 다시 만든다. 맥에서도 된다)
-#   uv pip compile win/requirements.in --python-platform x86_64-pc-windows-msvc --python-version 3.13 --only-binary :all: --generate-hashes --no-annotate -o win/requirements.txt
+#   uv pip compile windows/requirements.in --python-platform x86_64-pc-windows-msvc --python-version 3.13 --only-binary :all: --generate-hashes --no-annotate -o windows/requirements.txt
 # 웹 서버: 버전은 server/requirements.txt와 같게
 fastapi==0.115.6
 uvicorn[standard]==0.34.0

@@ -1,4 +1,4 @@
-"""서버·워커·관리 프로그램·터널 감시를 하나씩 돌린다: python -m win.run server|worker|manager|watch  (win/vn.py가 부른다)
+"""서버·워커·관리 프로그램·터널 감시를 하나씩 돌린다: python -m windows.run server|worker|manager|watch  (windows/vn.py가 부른다)
 
 시작하면 자기 번호를 data/run/<이름>.pid에 적고, data/run/<이름>.stop이 생기면 하던 요청을 마치고 스스로 끝낸다
 (Windows에는 다른 프로그램에 "끝내 달라"고 보내는 신호가 없다).
@@ -10,7 +10,7 @@ import threading
 import time
 from pathlib import Path
 
-from win import common as c
+from windows import common as c
 
 
 def patient(fn):
@@ -48,7 +48,7 @@ def web(name: str, app: str, port: int) -> None:
 
 def main(name: str) -> None:
     if name not in c.ROLES:
-        sys.exit("사용법: python -m win.run server|worker|manager|watch")
+        sys.exit("사용법: python -m windows.run server|worker|manager|watch")
     os.chdir(c.ROOT)  # 모델을 여기서부터의 경로로 연다 (worker/paths.py)
     if c.alive(name):
         print(f"{name} 이미 실행 중", flush=True)
@@ -56,7 +56,7 @@ def main(name: str) -> None:
     Path.replace, Path.unlink = patient(Path.replace), patient(Path.unlink)
     c.keep_pid(name, os.getpid())
     if name == "server":
-        from win import pages
+        from windows import pages
         for old in pages.build(c.ROOT / "public", c.DATA / "cache" / "public"):
             print(f"화면 글을 바꾸지 못함: {old[:60]}", flush=True)
         # 다른 프로그램이 레지스트리에서 .js를 text/plain으로 바꿔 두면 화면이 돌지 않는다
@@ -66,10 +66,10 @@ def main(name: str) -> None:
     elif name == "worker":
         web(name, "worker.app:app", c.WORKER_PORT)
     elif name == "manager":
-        from win import manager
+        from windows import manager
         manager.serve(lambda stop: on_stop(name, stop))
     else:
-        from win import tunnel
+        from windows import tunnel
         ended = threading.Event()
         on_stop(name, ended.set)
         tunnel.watch(ended)

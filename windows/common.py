@@ -126,7 +126,7 @@ def keep_pid(name: str, pid: int) -> None:
 def looks_like(name: str, args: list[str]) -> bool:
     if name == "tunnel":
         return "--url" in args and f"http://127.0.0.1:{PORT}" in args and Path(args[0]).stem.lower() == "cloudflared"
-    return "win.run" in args and args[-1] == name
+    return "windows.run" in args and args[-1] == name
 
 
 def process(name: str) -> psutil.Process | None:
@@ -163,7 +163,7 @@ def stop_file(name: str) -> Path:
 
 
 def end(name: str, wait: float = 10) -> None:
-    """먼저 스스로 끝내라고 하고(win/run.py가 이 파일을 본다), 안 끝나면 강제로 끝낸다"""
+    """먼저 스스로 끝내라고 하고(windows/run.py가 이 파일을 본다), 안 끝나면 강제로 끝낸다"""
     p = process(name)
     if p is not None:
         if name in ROLES:
@@ -200,7 +200,7 @@ def spawn(args: list[str], log: Path, env: dict, fresh: bool = False) -> subproc
 def spawn_role(name: str) -> subprocess.Popen:
     env = {"server": server_env, "worker": worker_env}.get(name, manager_env)()
     stop_file(name).unlink(missing_ok=True)
-    return spawn([python(), "-m", "win.run", name], log_file(name), env)
+    return spawn([python(), "-m", "windows.run", name], log_file(name), env)
 
 
 # ---------- 비밀 파일 ----------

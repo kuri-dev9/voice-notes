@@ -1,7 +1,7 @@
 """public/의 화면을 Windows에 맞춰 data/cache/public/에 만든다 (서버를 켤 때마다). 원본은 바꾸지 않는다.
 
 "이 맥"은 "이 PC"로 바꾸고, 맥에만 있는 것(Apple 받아쓰기·번역, vn.sh)을 말하는 곳은 아래 표대로 바꾼다.
-화면을 고쳐 표의 글이 없어지면 bench/scripts/win_check.py가 알려 준다.
+화면을 고쳐 표의 글이 없어지면 windows/tests/check.py가 알려 준다.
 """
 import shutil
 from pathlib import Path

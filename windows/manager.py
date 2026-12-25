@@ -3,7 +3,7 @@ import sys
 
 import manager as m
 
-from win import common as c
+from windows import common as c
 
 
 class Server(m.ThreadingHTTPServer):
@@ -12,7 +12,7 @@ class Server(m.ThreadingHTTPServer):
 
 def serve(on_stop) -> None:
     m.alive = c.alive
-    m.VN = [c.python(), str(c.ROOT / "win" / "vn.py")]
+    m.VN = [c.python(), str(c.ROOT / "windows" / "vn.py")]
     m.KEY = m.key()
     c.private(m.KEY_FILE)
     try:

@@ -1,21 +1,22 @@
 # voice-notes 설치 (Windows 10/11 x64). PC를 살펴보고 없는 것만 받아 설치하고 켠다. 관리자 권한은 필요 없다.
-#   한 줄로:        irm https://raw.githubusercontent.com/kuri-dev9/voice-notes/windows/install.ps1 | iex
-#   준비 상태만:    & ([scriptblock]::Create((irm https://raw.githubusercontent.com/kuri-dev9/voice-notes/windows/install.ps1))) -Check   (아무것도 바꾸지 않는다)
-#   받은 폴더에서:  install.cmd   (그 폴더에 설치한다. install.cmd -Check 도 된다)
+#   한 줄로:        irm https://raw.githubusercontent.com/kuri-dev9/voice-notes/main/windows/install.ps1 | iex
+#   준비 상태만:    & ([scriptblock]::Create((irm https://raw.githubusercontent.com/kuri-dev9/voice-notes/main/windows/install.ps1))) -Check   (아무것도 바꾸지 않는다)
+#   받은 폴더에서:  windows\install.cmd   (그 폴더에 설치한다. -Check 도 된다)
+#   다른 브랜치:    -Branch 이름 이나 $env:VN_BRANCH (커밋 해시도 된다). 정하지 않으면 main
 # 다시 실행해도 된다: 있는 것은 건너뛰고 끊긴 곳부터 이어서 한다. .env와 data 폴더는 덮어쓰지 않는다.
 # 받는 것은 모두 설치 폴더 안에 둔다 (Ollama만 따로 설치된다). Windows에 든 PowerShell 5.1로 돈다.
 # 주의: 변수 바로 뒤에 한글이 오면 변수 이름으로 읽힌다. ${이름}으로 적는다. 이 파일은 BOM 없는 UTF-8이어야 한다.
-param([switch]$Check, [switch]$Yes, [switch]$NoLlm, [switch]$Cpu, [switch]$NoStart, [switch]$Here, [string]$Dir, [string]$Model, [string]$From)
+param([switch]$Check, [switch]$Yes, [switch]$NoLlm, [switch]$Cpu, [switch]$NoStart, [switch]$Here, [string]$Dir, [string]$Model, [string]$Branch)
 
 function Install-VoiceNotes {
-    param([bool]$Check, [bool]$Yes, [bool]$NoLlm, [bool]$Cpu, [bool]$NoStart, [bool]$Here, [string]$Dir, [string]$Model, [string]$From)
+    param([bool]$Check, [bool]$Yes, [bool]$NoLlm, [bool]$Cpu, [bool]$NoStart, [bool]$Here, [string]$Dir, [string]$Model, [string]$Branch)
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
-    # main에 병합하면 여기와 맨 위의 주소를 main으로 바꾼다
-    $Branch = 'windows'
-    $CodeUrl = "https://github.com/kuri-dev9/voice-notes/archive/refs/heads/$Branch.zip"
+    if (-not $Branch) { $Branch = if ($env:VN_BRANCH) { $env:VN_BRANCH } else { 'main' } }
+    if ($Branch -notmatch '^[\w./-]+$') { throw "브랜치 이름이 올바르지 않아요: $Branch" }
+    $CodeUrl = "https://github.com/kuri-dev9/voice-notes/archive/$Branch.zip"
     $Uv = @{ Url = 'https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-pc-windows-msvc.zip'; Sha = '4599e5fcab7f4eb1c1524c2ead0a95f825971b5d32015cdc22477193b4b7e27f' }
     $Cf = @{ Url = 'https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-windows-amd64.exe'; Sha = '6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264' }
     $OllamaSetup = @{ Url = 'https://github.com/ollama/ollama/releases/download/v0.40.26/OllamaSetup.exe'; Sha = 'c9863bd8abebee1edc956b10513ee80e553e8a9e23c23b3b2ba342e9d4ffcd66' }
@@ -83,7 +84,7 @@ function Install-VoiceNotes {
     function Pack-Stamp([bool]$gpu) {
         # 줄바꿈이 달라도(git의 CRLF) 같은 값이 되게 글로 읽어 견준다
         $t = ''
-        foreach ($f in @('win\requirements.txt') + $(if ($gpu) { @('win\requirements-gpu.txt') } else { @() })) {
+        foreach ($f in @('windows\requirements.txt') + $(if ($gpu) { @('windows\requirements-gpu.txt') } else { @() })) {
             $p = In-Dir $f
             if (-not (Test-Path -LiteralPath $p)) { return '' }
             $t += [IO.File]::ReadAllText($p).Replace("`r", '')
@@ -128,8 +129,8 @@ function Install-VoiceNotes {
 
     if (-not $Dir) { $Dir = if ($Here) { (Get-Location).ProviderPath } else { Join-Path $env:LOCALAPPDATA 'VoiceNotes' } }
     $Dir = [IO.Path]::GetFullPath($Dir).TrimEnd('\')
-    $hasCode = Test-Path -LiteralPath (In-Dir 'win\vn.py')
-    if ($Here -and -not $hasCode) { throw '이 폴더에는 voice-notes 프로그램이 없어요. 압축을 푼 폴더에서 install.cmd를 실행해 주세요' }
+    $hasCode = Test-Path -LiteralPath (In-Dir 'windows\vn.py')
+    if ($Here -and -not $hasCode) { throw '이 폴더에는 voice-notes 프로그램이 없어요. 압축을 푼 폴더에서 windows\install.cmd를 실행해 주세요' }
     if (-not $hasCode -and (Test-Path -LiteralPath $Dir) -and -not (Test-Path -LiteralPath (In-Dir 'tools')) -and @(Get-ChildItem -LiteralPath $Dir -Force).Count) {
         throw "설치 폴더에 다른 파일이 있어 멈췄어요: $Dir"
     }
@@ -254,9 +255,9 @@ function Install-VoiceNotes {
     $env:PYTHONUTF8 = '1'
     if ($python -and $hasCode -and $stamp) {
         $env:PATH = "$(In-Dir 'tools');$env:PATH"
-        $doing = (& $python (In-Dir 'win\vn.py') busy | Out-String).Trim()
+        $doing = (& $python (In-Dir 'windows\vn.py') busy | Out-String).Trim()
         if ($doing) { throw "지금 끄면 끊기는 일이 있어 멈췄어요. 끝난 뒤 다시 실행해 주세요 (녹음 중이거나 글·요약을 만드는 중)" }
-        if (@(Ours).Count) { Step '켜져 있는 Voice Notes를 끄는 중'; & $python (In-Dir 'win\vn.py') stop | Out-Null }
+        if (@(Ours).Count) { Step '켜져 있는 Voice Notes를 끄는 중'; & $python (In-Dir 'windows\vn.py') stop | Out-Null }
     }
     foreach ($p in Ours) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
 
@@ -266,27 +267,28 @@ function Install-VoiceNotes {
         $tmp = In-Dir 'tools\code'
         if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force }
         New-Item -ItemType Directory -Force -Path $tmp | Out-Null
-        if ($From) { $src = [IO.Path]::GetFullPath($From) }
-        else {
-            $zip = In-Dir 'tools\code.zip'
-            foreach ($f in $zip, "$zip.part") { if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force } }   # 늘 지금 것으로
-            Get-File $CodeUrl $zip ''
-            Add-Type -AssemblyName System.IO.Compression.FileSystem
-            [IO.Compression.ZipFile]::ExtractToDirectory($zip, $tmp)
-            Remove-Item -LiteralPath $zip -Force
-            $src = @(Get-ChildItem -LiteralPath $tmp -Directory)[0].FullName
-        }
-        if (-not (Test-Path -LiteralPath (Join-Path $src 'win\vn.py'))) { throw '받은 프로그램이 온전하지 않아요. 다시 실행해 주세요' }
+        $zip = In-Dir 'tools\code.zip'
+        foreach ($f in $zip, "$zip.part") { if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force } }   # 늘 지금 것으로
+        Get-File $CodeUrl $zip ''
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::ExtractToDirectory($zip, $tmp)
+        Remove-Item -LiteralPath $zip -Force
+        $src = @(Get-ChildItem -LiteralPath $tmp -Directory)[0].FullName
+        if (-not (Test-Path -LiteralPath (Join-Path $src 'windows\vn.py'))) { throw '받은 프로그램이 온전하지 않아요. 다시 실행해 주세요' }
         # 프로그램 폴더만 새것으로 바꾼다. .env, data, tools는 건드리지 않는다
-        foreach ($d in 'server', 'worker', 'win', 'public') {
+        foreach ($d in 'server', 'worker', 'windows', 'public') {
             if (Test-Path -LiteralPath (In-Dir $d)) { Remove-Item -LiteralPath (In-Dir $d) -Recurse -Force }
             Copy-Item -LiteralPath (Join-Path $src $d) -Destination (In-Dir $d) -Recurse -Force
         }
-        foreach ($f in 'manager.py', 'docker-compose.yml', 'README.md', 'install.ps1', 'install.cmd') { Copy-Item -LiteralPath (Join-Path $src $f) -Destination (In-Dir $f) -Force }
+        # 맥에서만 쓰는 것은 넣지 않는다
+        foreach ($f in 'worker\apple_stt', 'worker\apple_mt', 'worker\engine_mlx.py', 'worker\requirements.txt') {
+            if (Test-Path -LiteralPath (In-Dir $f)) { Remove-Item -LiteralPath (In-Dir $f) -Recurse -Force }
+        }
+        foreach ($f in 'manager.py', 'docker-compose.yml') { Copy-Item -LiteralPath (Join-Path $src $f) -Destination (In-Dir $f) -Force }
         Remove-Item -LiteralPath $tmp -Recurse -Force
         Say '넣었어요.'
     }
-    if (-not (Test-Path -LiteralPath (In-Dir '.env'))) { Copy-Item -LiteralPath (In-Dir 'win\env.example') -Destination (In-Dir '.env') }
+    if (-not (Test-Path -LiteralPath (In-Dir '.env'))) { Copy-Item -LiteralPath (In-Dir 'windows\env.example') -Destination (In-Dir '.env') }
 
     Step 'Python과 실행 도구'
     $uvExe = In-Dir 'tools\uv.exe'
@@ -314,8 +316,8 @@ function Install-VoiceNotes {
     $packs = $stamp -and ($stamp -eq (Pack-Stamp $useGpu))   # 프로그램이 새것으로 바뀌었으면 목록도 바뀌었을 수 있다
     if ($packs) { Say '이미 있어요.' }
     else {
-        $req = @('-r', (In-Dir 'win\requirements.txt'))
-        if ($useGpu) { $req += @('-r', (In-Dir 'win\requirements-gpu.txt')) }
+        $req = @('-r', (In-Dir 'windows\requirements.txt'))
+        if ($useGpu) { $req += @('-r', (In-Dir 'windows\requirements-gpu.txt')) }
         # 끊기면 다시 실행했을 때 받은 패키지(tools\cache)부터 이어서 한다
         Run $uvExe pip install --python $python --break-system-packages --require-hashes --only-binary ':all:' --link-mode copy @req
         [IO.File]::WriteAllText($stampFile, (Pack-Stamp $useGpu), $Utf8)
@@ -378,12 +380,12 @@ function Install-VoiceNotes {
             }
         }
         [IO.File]::WriteAllText((In-Dir 'data\win.json'), (@{ llm = $llm } | ConvertTo-Json -Compress), $Utf8)
-        & $python (In-Dir 'win\vn.py') secure
+        & $python (In-Dir 'windows\vn.py') secure
 
         # ---------- 시작 메뉴 ----------
         Step '시작 메뉴'
         $pythonw = Join-Path (Split-Path $python) 'pythonw.exe'
-        $tray = "`"$(In-Dir 'win\tray.py')`""
+        $tray = "`"$(In-Dir 'windows\tray.py')`""
         $lnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'Voice Notes.lnk'
         # WScript.Shell은 Windows의 언어가 한국어가 아니면 한글 경로를 망가뜨려서 유니코드 쪽을 직접 부른다
         if (-not ('VnLink' -as [type])) {
@@ -414,7 +416,7 @@ public static class VnLink {
 }
 '@
         }
-        [VnLink]::Save($lnk, $pythonw, "$tray --open", $Dir, (In-Dir 'win\icon.ico'))
+        [VnLink]::Save($lnk, $pythonw, "$tray --open", $Dir, (In-Dir 'windows\icon.ico'))
         Say '시작 메뉴에 "Voice Notes"를 넣었어요.'
     }
     finally { Pop-Location }
@@ -429,7 +431,7 @@ public static class VnLink {
 }
 
 $global:VnExit = 0
-try { Install-VoiceNotes -Check $Check -Yes $Yes -NoLlm $NoLlm -Cpu $Cpu -NoStart $NoStart -Here $Here -Dir $Dir -Model $Model -From $From }
+try { Install-VoiceNotes -Check $Check -Yes $Yes -NoLlm $NoLlm -Cpu $Cpu -NoStart $NoStart -Here $Here -Dir $Dir -Model $Model -Branch $Branch }
 catch {
     $global:VnExit = 1
     Write-Host ''
