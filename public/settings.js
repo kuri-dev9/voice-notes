@@ -141,7 +141,7 @@ function drawBase() {
   if (canListen) { serverNow(); drawVoices(); }
 }
 
-// ---------- 휴대폰에서 열기 (이 노트북에서만) ----------
+// ---------- 휴대폰에서 접속 (이 노트북에서만) ----------
 function drawPhone() {
   if (!canListen) { openSettings("base"); return; }
   setBody.innerHTML = `<div class="set-card"><h2>1. 비밀번호 <span class="ph-pw"></span></h2><p class="sub">외부 주소로 열 때 넣어요. 이 노트북에서는 묻지 않아요. 아는 사람은 모든 회의를 보고 고치고 지울 수 있어요.</p>

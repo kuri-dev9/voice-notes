@@ -11,7 +11,7 @@ enum State: Equatable {
         switch self {
         case .off: return "power"
         case .moving: return "hourglass"
-        case .ready: return "mic"
+        case .ready: return "captions.bubble"
         case .recording: return "record.circle.fill"
         case .processing: return "gearshape.2"
         case .error: return "exclamationmark.triangle.fill"
@@ -209,8 +209,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
         menu.removeAllItems()
         let idle = moving == nil && want == nil
         if server.exists {
-            big("이 맥에서 녹음·번역", up ? "맥 화면을 열어요" : "켜고 맥 화면을 열어요", "laptopcomputer", idle ? #selector(useMac) : nil)
-            big("휴대폰에서 녹음·번역", tunnel ? "QR을 보여 줘요" : up ? "외부 주소를 켜고 QR을 보여 줘요" : "켜고, 외부 주소와 QR을 보여 줘요", "iphone", idle ? #selector(usePhone) : nil)
+            big("웹페이지 열기", up ? "이 맥의 브라우저로 열어요" : "켜고, 이 맥의 브라우저로 열어요", "laptopcomputer", idle ? #selector(useMac) : nil)
+            big("휴대폰에서 접속", tunnel ? "QR을 보여 줘요" : up ? "외부 주소를 켜고 QR을 보여 줘요" : "켜고, 외부 주소와 QR을 보여 줘요", "iphone", idle ? #selector(usePhone) : nil)
             menu.addItem(.separator())
         }
         let head = add("지금: " + state.text, nil)
@@ -305,7 +305,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
     /// 비밀번호가 없으면 켜지 않고 설정 화면으로 보낸다 (vn.sh도 한 번 더 막는다)
     func openTunnel() {
         guard server.hasPassword else {
-            if ask("먼저 비밀번호를 정해 주세요", "휴대폰은 비밀번호로만 열 수 있어요. 설정 화면에서 정한 뒤 [휴대폰에서 녹음·번역]을 다시 눌러 주세요.", "설정 화면 열기") { openPassword() }
+            if ask("먼저 비밀번호를 정해 주세요", "휴대폰은 비밀번호로만 열 수 있어요. 설정 화면에서 정한 뒤 [휴대폰에서 접속]을 다시 눌러 주세요.", "설정 화면 열기") { openPassword() }
             return
         }
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }  // 주소가 바뀌면 알리려고

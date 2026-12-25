@@ -24,8 +24,8 @@ func writeIcon(to dir: String) {
         NSColor(red: 0.15, green: 0.39, blue: 0.92, alpha: 1).setFill()
         NSBezierPath(roundedRect: box, xRadius: s * 0.18, yRadius: s * 0.18).fill()
         let conf = NSImage.SymbolConfiguration(pointSize: s * 0.42, weight: .medium).applying(.init(paletteColors: [.white]))
-        if let mic = NSImage(systemSymbolName: "mic.fill", accessibilityDescription: nil)?.withSymbolConfiguration(conf) {
-            mic.draw(in: NSRect(x: (s - mic.size.width) / 2, y: (s - mic.size.height) / 2, width: mic.size.width, height: mic.size.height))
+        if let mark = NSImage(systemSymbolName: "captions.bubble", accessibilityDescription: nil)?.withSymbolConfiguration(conf) {
+            mark.draw(in: NSRect(x: (s - mark.size.width) / 2, y: (s - mark.size.height) / 2, width: mark.size.width, height: mark.size.height))
         }
         NSGraphicsContext.restoreGraphicsState()
         try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/icon_\(name).png"))
@@ -82,7 +82,7 @@ final class PhoneWindow: NSObject, NSWindowDelegate {
         st.edgeInsets = NSEdgeInsets(top: 20, left: 24, bottom: 20, right: 24)
         st.translatesAutoresizingMaskIntoConstraints = false
         let w = NSWindow(contentRect: .init(x: 0, y: 0, width: 368, height: 300), styleMask: [.titled, .closable], backing: .buffered, defer: true)
-        w.title = "휴대폰에서 열기"
+        w.title = "휴대폰에서 접속"
         w.isReleasedWhenClosed = false
         w.delegate = self
         let v = NSView()
@@ -120,7 +120,7 @@ final class PhoneWindow: NSObject, NSWindowDelegate {
         } else if !app.up {
             title.stringValue = "voice-notes가 꺼져 있어요"
             button.isHidden = true
-            note.stringValue = "메뉴에서 [휴대폰에서 녹음·번역]을 눌러 주세요."
+            note.stringValue = "메뉴에서 [휴대폰에서 접속]을 눌러 주세요."
         } else {
             title.stringValue = pw ? "외부 주소가 꺼져 있어요" : "먼저 비밀번호를 정해 주세요"
             button.title = pw ? "외부 주소 켜기" : "비밀번호 정하러 가기"
