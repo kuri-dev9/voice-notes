@@ -361,8 +361,17 @@ open_tunnel() {
   start_watch >/dev/null
 }
 
+# 명령이 똑같은 프로그램을 끝낸다. pid 파일이 없어져 놓친 것이 남아 외부 주소를 열어 두지 않게
+end_leftover() {
+  local pid cmd
+  ps -axww -o pid=,command= | while read -r pid cmd; do
+    [ "$cmd" != "$1" ] || kill "$pid" 2>/dev/null || true
+  done
+}
+
 start_tunnel() {
   may_tunnel || return 1
+  end_leftover "cloudflared tunnel --url http://127.0.0.1:${PORT}"
   rm -f "$TUNNEL_LOG"
   nohup cloudflared tunnel --url "http://127.0.0.1:${PORT}" > "$TUNNEL_LOG" 2>&1 &
   echo $! > "$TUNNEL_PID_FILE"
@@ -424,6 +433,7 @@ stop_tunnel() {
     kill "$(cat "$TUNNEL_PID_FILE")" 2>/dev/null || true
     rm -f "$TUNNEL_PID_FILE"
   fi
+  end_leftover "cloudflared tunnel --url http://127.0.0.1:${PORT}"
   rm -f "$TUNNEL_FILE"
 }
 
@@ -478,6 +488,7 @@ start_watch() {
   if watch_running; then
     return 0
   fi
+  end_leftover "bash $SELF _watch"
   nohup "$SELF" _watch >> "$WATCH_LOG" 2>&1 &
   echo $! > "$WATCH_PID_FILE"
   echo "터널 감시 시작: 주소가 죽으면 새로 띄워요 (기록: $WATCH_LOG)"
@@ -487,6 +498,7 @@ stop_watch() {
   if watch_running; then
     kill "$(cat "$WATCH_PID_FILE")" 2>/dev/null || true
   fi
+  end_leftover "bash $SELF _watch"
   rm -f "$WATCH_PID_FILE"
 }
 
@@ -505,6 +517,8 @@ watch_loop() {
   echo "$(date '+%F %T') 감시 시작 (pid $$)"
   while true; do
     sleep "$wait"
+    # macOS는 /tmp에서 3일 동안 안 건드린 파일을 지운다. 없어지면 켜져 있는 터널을 꺼진 것으로 안다
+    touch -c "$TUNNEL_PID_FILE" "$WATCH_PID_FILE" "$TUNNEL_LOG" "$WATCH_LOG"
     if ! curl -s -m 5 -o /dev/null "http://127.0.0.1:${PORT}/health"; then
       fails=0; wait=$WATCH_SEC
       continue
