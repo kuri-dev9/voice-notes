@@ -54,6 +54,8 @@ final class PhoneWindow: NSObject, NSWindowDelegate {
         window?.makeKeyAndOrderFront(nil)
     }
 
+    func close() { window?.close() }
+
     private func build() {
         title.font = .boldSystemFont(ofSize: 17)
         notice.font = .boldSystemFont(ofSize: 13)
@@ -96,7 +98,7 @@ final class PhoneWindow: NSObject, NSWindowDelegate {
     func draw() {
         guard window != nil else { return }
         let url = app.server.tunnelURL, on = app.server.tunnelOn, pw = app.server.hasPassword
-        let key = "\(url ?? "")|\(on)|\(pw)|\(app.up)|\(app.moving ?? "")|\(changed)|\(copied)"
+        let key = "\(url ?? "")|\(on)|\(pw)|\(app.up)|\(app.moving ?? "")|\(app.want != nil)|\(app.state)|\(changed)|\(copied)"
         if key == shown { return }
         shown = key
         notice.stringValue = "주소가 바뀌었어요. QR을 다시 찍어 주세요."
@@ -110,15 +112,15 @@ final class PhoneWindow: NSObject, NSWindowDelegate {
             qr.image = qrImage(url)
             address.stringValue = url
             button.title = copied ? "복사했어요" : "주소 복사"
-            note.stringValue = "비밀번호를 넣어야 열려요. 방금 켠 주소는 열리기까지 1분쯤 걸릴 수 있어요. 녹음하려면 Chrome이나 Safari로 열어 주세요."
-        } else if on || app.moving != nil {
-            title.stringValue = on ? "새 주소를 받는 중이에요" : app.moving!
+            note.stringValue = "비밀번호를 넣어야 열려요. 방금 켠 주소는 열리기까지 1분쯤 걸릴 수 있어요. 녹음하려면 Chrome이나 Safari로 열어 주세요.\n\n녹음하는 동안 휴대폰 화면을 켜 두고, 맥 덮개는 닫지 마세요."
+        } else if on || app.moving != nil || app.want != nil {
+            title.stringValue = app.moving == nil && on ? "새 주소를 받는 중이에요" : app.state.text
             button.isHidden = true
-            note.stringValue = "받으면 여기에 QR이 나와요."
+            note.stringValue = "준비되면 여기에 QR이 나와요."
         } else if !app.up {
             title.stringValue = "voice-notes가 꺼져 있어요"
             button.isHidden = true
-            note.stringValue = "메뉴에서 [켜기]를 누른 뒤 다시 열어 주세요."
+            note.stringValue = "메뉴에서 [휴대폰에서 녹음·번역]을 눌러 주세요."
         } else {
             title.stringValue = pw ? "외부 주소가 꺼져 있어요" : "먼저 비밀번호를 정해 주세요"
             button.title = pw ? "외부 주소 켜기" : "비밀번호 정하러 가기"

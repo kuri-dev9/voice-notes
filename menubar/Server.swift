@@ -63,6 +63,17 @@ final class Server {
 
     // ---------- vn.sh 부르기 ----------
     var logPath: String { root + "/data/menubar.log" }
+    private var ranFrom: UInt64 = 0
+
+    /// 켜는 동안 지금 하는 일 (vn.sh가 적은 마지막 단계)
+    var step: String? {
+        guard let f = FileHandle(forReadingAtPath: logPath) else { return nil }
+        defer { try? f.close() }
+        try? f.seek(toOffset: ranFrom)
+        let text = String(decoding: (try? f.readToEnd()) ?? Data(), as: UTF8.self)
+        let steps = [("[2/3]", "화면을 켜는 중 (처음에는 몇 분 걸려요)"), ("워커 패키지 설치", "받아쓰기 프로그램을 설치하는 중"), ("[1/3]", "받아쓰기 프로그램을 준비하는 중"), ("창이 뜨면 안내대로", "Docker를 켜는 중 (창이 뜨면 안내대로 눌러 주세요)")]
+        return steps.first { text.contains($0.0) }?.1
+    }
 
     /// vn.sh를 새 세션에서 돌린다: 앱을 종료해도 하던 일과 켠 서버가 끝나지 않는다. done(성공, 마지막 글)
     func run(_ args: [String], done: @escaping (Bool, String) -> Void) {
@@ -70,6 +81,7 @@ final class Server {
         let size = { ((try? FileManager.default.attributesOfItem(atPath: self.logPath))?[.size] as? UInt64) ?? 0 }
         if size() > 1_000_000 { try? FileManager.default.removeItem(atPath: logPath) }
         let from = size(), log = logPath
+        ranFrom = from
 
         var acts: posix_spawn_file_actions_t?, attr: posix_spawnattr_t?
         posix_spawn_file_actions_init(&acts)

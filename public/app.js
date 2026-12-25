@@ -959,7 +959,7 @@ function connect(params, first) {
     const ws = new WebSocket(wsUrl(params));
     ws.binaryType = "arraybuffer";
     let opened = false;
-    const timer = setTimeout(() => { if (!opened) { ws.close(); reject(new Error("연결 시간 초과")); } }, 5000);
+    const timer = setTimeout(() => { if (!opened) { ws.close(); reject(new Error("연결 시간 초과")); } }, 15000);  // 휴대폰은 외부 주소를 거쳐 느릴 수 있다
 
     ws.onmessage = ev => {
       const m = JSON.parse(ev.data);
@@ -1194,6 +1194,8 @@ async function stopStream() {
     renderLive();
   }
   if (rec.finalMsg) localStorage.removeItem("vn.active");  // 마무리 못 했으면 다음에 열 때 이어서/마무리할 수 있게 남긴다
+  // 번역 화면에는 이 글이 그대로 남아 아직 안 끝난 것처럼 보인다
+  setStatus(rec.finalMsg ? "녹음을 저장했어요." : "받은 데까지는 서버가 곧 마무리해요.");
   rec = null;
   ended();
   flushNotes();
@@ -1285,6 +1287,7 @@ let tabStream = null;      // 지금 섞고 있는 탭 소리
 trTabChk.checked = localStorage.getItem("vn.tabaudio") === "1";
 const drawTabNote = () => { trTabNote.hidden = !trTabChk.checked; };
 trTabChk.addEventListener("change", () => { localStorage.setItem("vn.tabaudio", trTabChk.checked ? "1" : "0"); drawTabNote(); });
+if (!navigator.mediaDevices?.getDisplayMedia) { trTabChk.checked = false; trTabChk.parentElement.hidden = true; }  // 휴대폰 브라우저에는 없다
 drawTabNote();
 
 // ---------- 가볍게 (번역 속도 우선, 한·일(+영어)만) ----------
