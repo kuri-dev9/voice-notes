@@ -13,10 +13,15 @@ import urllib.request
 from pathlib import Path
 
 import numpy as np
-import torch
 from sklearn.cluster import AgglomerativeClustering
 
 from worker import cancel
+from worker.paths import native
+
+try:
+    import torch
+except ImportError:  # Windows에는 깔지 않는다: 기본 모델(CAM++)은 torch 없이 돈다
+    torch = None
 
 SR = 16000
 WIN = 2.0    # 임베딩 창 길이(초). 1.5초는 화자 구분 경계값 근처에서 결과가 흔들려서 늘렸다
@@ -36,7 +41,7 @@ _campp_lock = threading.Lock()
 
 
 def device() -> str:
-    return "mps" if torch.backends.mps.is_available() else "cpu"
+    return "mps" if torch and torch.backends.mps.is_available() else "cpu"
 
 
 def load_encoder(savedir: str):
@@ -47,7 +52,7 @@ def load_encoder(savedir: str):
             CAMPP_PATH.parent.mkdir(parents=True, exist_ok=True)
             urllib.request.urlretrieve(CAMPP_URL, CAMPP_PATH)
         _campp = sherpa_onnx.SpeakerEmbeddingExtractor(
-            sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=str(CAMPP_PATH), num_threads=4))
+            sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=native(CAMPP_PATH), num_threads=4))
         return
     from speechbrain.inference.speaker import EncoderClassifier
 
@@ -83,6 +88,9 @@ def _windows(regions, total: float, win: float | None = None, hop: float | None 
     return wins
 
 
+_inference = torch.inference_mode() if torch else lambda f: f
+
+
 def _campp_embed(clip: np.ndarray) -> np.ndarray:
     cancel.check()
     st = _campp.create_stream()
@@ -92,7 +100,7 @@ def _campp_embed(clip: np.ndarray) -> np.ndarray:
         return np.asarray(_campp.compute(st), dtype=np.float32)
 
 
-@torch.inference_mode()
+@_inference
 def _embed(audio: np.ndarray, wins) -> np.ndarray:
     if _campp is not None:
         embs = np.stack([_campp_embed(audio[int(s * SR):int(e * SR)]) for s, e in wins])
@@ -107,7 +115,7 @@ def _embed(audio: np.ndarray, wins) -> np.ndarray:
     return embs / np.linalg.norm(embs, axis=1, keepdims=True)
 
 
-@torch.inference_mode()
+@_inference
 def embed_one(audio: np.ndarray) -> np.ndarray:
     """발화 하나 전체의 임베딩. 너무 짧으면 MIN_WIN까지 0으로 채운다."""
     if len(audio) < int(MIN_WIN * SR):

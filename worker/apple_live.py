@@ -12,6 +12,7 @@ import json
 import os
 import struct
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -40,7 +41,7 @@ def available() -> bool:
 def locale_info() -> dict:
     """{"available", "supported": [...], "installed": [...]} (도우미가 없으면 available False)"""
     if not available():
-        return {"available": False, "supported": [], "installed": [], "reason": "도우미가 빌드되지 않았어요"}
+        return {"available": False, "supported": [], "installed": [], "reason": "도우미가 빌드되지 않았어요" if sys.platform == "darwin" else "Apple 받아쓰기는 맥에서만 돼요"}
     try:
         out = subprocess.run([str(BIN), "--locales"], capture_output=True, text=True, timeout=20).stdout
         return json.loads(out.strip().splitlines()[-1])
@@ -348,6 +349,8 @@ def close_all() -> None:
 
 def kill_strays() -> int:
     """워커가 켜질 때: 예전 워커가 남긴 도우미를 끈다 (이 워커가 띄운 것은 아직 없다). 끈 수"""
+    if sys.platform != "darwin":
+        return 0
     r = subprocess.run(["pkill", "-f", str(BIN)], capture_output=True)
     return 0 if r.returncode else 1
 

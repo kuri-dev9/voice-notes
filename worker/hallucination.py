@@ -18,6 +18,7 @@ from pathlib import Path
 import numpy as np
 
 from worker import cancel
+from worker.paths import native
 
 SR = 16000
 VAD_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
@@ -88,7 +89,7 @@ def speech_spans(audio: np.ndarray, gain: float = 0.0, threshold: float = 0.5) -
                NOISE_TARGET / max(float(np.percentile(frames, 10)), 1e-5), 100.0)
     a = (audio * gain).astype(np.float32)
     cfg = sherpa_onnx.VadModelConfig()
-    cfg.silero_vad.model = str(VAD_PATH)
+    cfg.silero_vad.model = native(VAD_PATH)
     cfg.silero_vad.threshold = threshold
     cfg.silero_vad.min_silence_duration = 0.25
     cfg.silero_vad.min_speech_duration = 0.1

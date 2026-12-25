@@ -12,6 +12,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -24,17 +25,22 @@ router = APIRouter()
 NAMES = {"claude": "Claude", "codex": "Codex"}
 LOGIN = {"claude": "claude auth login", "codex": "codex login"}
 MAX_SEC = 600
+WIN = sys.platform == "win32"
 PATHS = ["/opt/homebrew/bin", "/usr/local/bin", str(Path.home() / ".local/bin"), "/usr/bin", "/bin"]
 # 워커의 환경 변수 가운데 이것만 넘긴다 (.env의 키나 토큰이 섞여 들어가지 않게)
 KEEP_ENV = ("HOME", "USER", "LOGNAME", "TMPDIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "SSL_CERT_FILE")
 RUNNING: dict[str, subprocess.Popen] = {}
 STOPPED: dict[str, float] = {}   # 중지한 작업. 시작하기 직전에 중지를 눌러도 돌지 않게 잠시 기억한다
+if WIN:
+    PATHS = [str(Path.home() / ".local/bin")]
+    KEEP_ENV += ("USERPROFILE", "USERNAME", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES", "SYSTEMROOT", "SYSTEMDRIVE",
+                 "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "CLAUDE_CODE_GIT_BASH_PATH")
 _lock = threading.Lock()
 _slots = threading.Semaphore(2)
 
 
 def _path() -> str:
-    return ":".join(dict.fromkeys([*PATHS, *os.environ.get("PATH", "").split(":")]))
+    return os.pathsep.join(dict.fromkeys([*PATHS, *os.environ.get("PATH", "").split(os.pathsep)]))
 
 
 def _env() -> dict:
@@ -43,7 +49,8 @@ def _env() -> dict:
 
 
 def _find(name: str) -> str | None:
-    return shutil.which(name, path=_path())
+    # Windows의 .cmd는 부르지 않는다: cmd.exe를 거치면 넘기는 글이 명령으로 읽힐 수 있다
+    return shutil.which(name + ".exe" if WIN else name, path=_path())
 
 
 def _ask_cli(args: list[str], timeout: float = 20) -> tuple[int, str]:
@@ -162,6 +169,16 @@ def _read(name: str, out: str, err: str, rc: int) -> dict:
 
 
 def _kill(p: subprocess.Popen) -> None:
+    if WIN:
+        import psutil
+        try:
+            top = psutil.Process(p.pid)
+            for x in [*top.children(recursive=True), top]:
+                x.kill()
+        except psutil.Error:
+            pass
+        p.wait(5)
+        return
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
             os.killpg(p.pid, sig)
@@ -261,6 +278,9 @@ def cli_stop(job: str, request: Request):
 @router.get("/host")
 def host_info():
     """이 맥의 메모리 크기 (컨테이너에서는 알 수 없다). 새 Ollama 모델이 무거운지 알려 주는 데 쓴다"""
+    if WIN:
+        import psutil
+        return {"mem": psutil.virtual_memory().total}
     return {"mem": os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")}
 
 

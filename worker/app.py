@@ -1,4 +1,4 @@
-"""voice-notes 추론 워커 (macOS 네이티브 실행, Apple Silicon GPU 사용).
+"""voice-notes 추론 워커 (macOS 네이티브 실행, Apple Silicon GPU 사용. Windows에서는 NVIDIA GPU나 CPU: worker/engine.py).
 
 Docker 컨테이너는 Mac GPU(Metal)에 접근할 수 없어서, 모델 추론만 이 프로세스가 맡는다.
 상태를 저장하지 않는다: 오디오를 받아 결과만 돌려준다. 저장/재시도/요약/스트리밍 세션은 웹 서버(컨테이너) 몫.
@@ -20,22 +20,16 @@ from concurrent.futures import CancelledError, Future
 from difflib import SequenceMatcher
 from pathlib import Path
 
-import mlx_whisper
-import mlx.core as mx
 import numpy as np
-from mlx_whisper.tokenizer import get_tokenizer
-from mlx_whisper.audio import N_FRAMES, N_SAMPLES, log_mel_spectrogram, pad_or_trim
-from mlx_whisper.transcribe import ModelHolder
 import soundfile as sf
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel
 
-from worker import apple_live, cancel, cli_llm, ollama_chat
+from worker import apple_live, cancel, cli_llm, engine, ollama_chat
 from worker import diarize as dz
 from worker import hallucination
 from worker import mt
 
-MODEL = os.environ.get("WORKER_WHISPER_MODEL", "mlx-community/whisper-large-v3-turbo")
 MODELS_DIR = Path(__file__).resolve().parent.parent / "data" / "worker" / "models"
 
 app = FastAPI(title="voice-notes-worker")
@@ -101,7 +95,7 @@ ready = False
 
 def _warmup() -> None:
     # 첫 요청이 모델 다운로드/로드를 떠안지 않도록 기동 시 미리 올려둔다.
-    mlx_whisper.transcribe(np.zeros(16000, dtype=np.float32), path_or_hf_repo=MODEL, language="ko")
+    engine.load()
     dz.load_encoder(str(MODELS_DIR / "ecapa"))
 
 
@@ -205,7 +199,7 @@ def _hint(glossary: str, context: str) -> str:
     """용어집 힌트 + 제목·내용. 쉼표로 나눈 항목 단위로 앞에서부터 한도까지 담는다 (용어집은 앞쪽이 중요한 용어다)"""
     if not context.strip():
         return glossary
-    tok = get_tokenizer(True, num_languages=100, language="ko", task="transcribe")
+    tok = engine.tokenizer()
 
     def fit(text: str, limit: int) -> str:
         out = ""
@@ -263,7 +257,7 @@ def _hint_spoiled(hinted: list[dict], audio: np.ndarray, hint: str, opts: dict) 
     leak, again = look(hinted)
     if max(leak, again) < LEAK_MIN:
         return None
-    plain = mlx_whisper.transcribe(audio, **opts)
+    plain = engine.transcribe(audio, **opts)
     leak2, again2 = look(plain["segments"])
     return plain if (leak >= LEAK_MIN and leak2 < leak / 2) or (again >= LEAK_MIN and again2 < again / 2) else None
 
@@ -275,7 +269,6 @@ def _transcribe(audio: np.ndarray, language: str, initial_prompt: str, words: bo
                 on_chunk=None, guard: bool = False) -> dict:
     """guard: 힌트 글이 새어 나오거나 되풀이가 생기지 않았는지 조각마다 확인한다 (사용자가 적은 글을 힌트로 줄 때)"""
     opts = dict(
-        path_or_hf_repo=MODEL,
         language=language,
         word_timestamps=words,
         condition_on_previous_text=False,  # 한 번 틀리면 같은 문장을 반복하는 환각이 번지는 걸 막는다
@@ -286,7 +279,7 @@ def _transcribe(audio: np.ndarray, language: str, initial_prompt: str, words: bo
         # 한 번에 5~10초 걸렸고(실제 스피커 녹음), 2초마다 다시 받아쓰는 실시간이 밀렸다. 틀린 글자는 다음 틱이 고친다
         opts["temperature"] = 0.0
     if not initial_prompt:
-        r = mlx_whisper.transcribe(audio, **opts)
+        r = engine.transcribe(audio, **opts)
         r["segments"] = _clean(r["segments"])
         r["text"] = "".join(s["text"] for s in r["segments"])
         if on_chunk:
@@ -299,10 +292,10 @@ def _transcribe(audio: np.ndarray, language: str, initial_prompt: str, words: bo
     segments, texts, rejected, leaks = [], [], 0, 0
     for start, end in _split_at_silence(audio):
         # 힌트를 준 첫 시도는 온도 재시도(fallback) 없이 한 번만: 실패하면 어차피 힌트 없이 다시 받아쓴다
-        r = mlx_whisper.transcribe(audio[start:end], initial_prompt=initial_prompt, **{**opts, "temperature": 0.0})
+        r = engine.transcribe(audio[start:end], initial_prompt=initial_prompt, **{**opts, "temperature": 0.0})
         if _bad(r["segments"]):
             rejected += 1
-            r = mlx_whisper.transcribe(audio[start:end], **opts)
+            r = engine.transcribe(audio[start:end], **opts)
         elif guard and (plain := _hint_spoiled(r["segments"], audio[start:end], initial_prompt, opts)):
             leaks += 1
             r = plain
@@ -402,12 +395,10 @@ LANG_MIN_SEC = 1.0
 def _pick_language(audio: np.ndarray, cands: list[str], prev: str, start_sec: float, switch: float) -> tuple[str, dict | None]:
     cancel.check()
     prev = prev if prev in cands else ""
-    seg = audio[int(max(0.0, start_sec) * dz.SR):][-N_SAMPLES:]
+    seg = audio[int(max(0.0, start_sec) * dz.SR):][-engine.N_SAMPLES:]
     if len(seg) < LANG_MIN_SEC * dz.SR:
         return prev or cands[0], None
-    model = ModelHolder.get_model(MODEL, mx.float16)
-    mel = pad_or_trim(log_mel_spectrogram(seg, n_mels=model.dims.n_mels), N_FRAMES, axis=-2).astype(mx.float16)
-    _, probs = model.detect_language(mel)
+    probs = engine.lang_probs(seg)
     raw = {c: float(probs.get(c, 0.0)) for c in cands}
     total = sum(raw.values()) or 1.0
     p = {c: round(v / total, 3) for c, v in raw.items()}
@@ -606,7 +597,7 @@ def _run(audio: np.ndarray, language: str, initial_prompt: str, word_timestamps:
 
 @app.get("/health")
 def health():
-    return {"ok": ready, "model": MODEL, "diarization": dz.MODEL, "device": dz.device(), "draft_mt": mt.current()}
+    return {"ok": ready, **engine.info(), "diarization": dz.MODEL, "device": dz.device(), "draft_mt": mt.current()}
 
 
 @app.get("/busy")
