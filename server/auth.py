@@ -25,6 +25,8 @@ from pydantic import BaseModel
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
+from server.words import here
+
 DATA = Path(os.environ.get("DATA_DIR", "/app/data"))
 FILE, TUNNEL = DATA / "auth.json", DATA / "tunnel.json"   # tunnel.json은 vn.sh가 적는다
 COOKIE, DAYS, MIN_LEN = "__Host-vn", 30, 8
@@ -208,7 +210,7 @@ async def _outside(request: Request) -> Response | None:
         return JSONResponse({"ok": True})
     page = method in ("GET", "HEAD") and "text/html" in request.headers.get("accept", "")
     if not has_password():
-        why = "아직 열 수 없어요. 노트북의 [설정] → [휴대폰]에서 비밀번호를 먼저 정해 주세요."
+        why = here("아직 열 수 없어요. 노트북의 [설정] → [휴대폰]에서 비밀번호를 먼저 정해 주세요.")
         return _page("음성 노트", f"<p>{why}</p>", 403) if page else JSONResponse({"detail": why}, 403)
     if path == "/login":
         if method == "POST":
@@ -280,7 +282,7 @@ def tunnel() -> dict:
 
 
 def make_router(only_this_mac) -> APIRouter:
-    api, what = APIRouter(prefix="/api/remote"), "이 설정은 이 노트북에서 localhost 주소로 열었을 때만 볼 수 있어요"
+    api, what = APIRouter(prefix="/api/remote"), here("이 설정은 이 노트북에서 localhost 주소로 열었을 때만 볼 수 있어요")
 
     @api.get("")
     def view(request: Request):

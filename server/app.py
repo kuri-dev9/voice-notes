@@ -25,6 +25,7 @@ from server.glossary import Glossary
 from server import auth, glossary_fix, power, publish, quality, settings, settings_api, speakers, sumdoc, summary, suspect, voices
 from server import translate as tr
 from server.stream import StreamSession, pcm_to_wav
+from server.words import WINDOWS, here
 
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/app/data"))
 RECORDINGS_DIR = DATA_DIR / "recordings"
@@ -1484,7 +1485,7 @@ def _set_speakers(rec_id: str, background_tasks: BackgroundTasks, num_speakers: 
 
 # ---------- 등록한 목소리 (server/voices.py) ----------
 # 모두 이 노트북에서만. 목소리 특징은 data/voices.json과 이 서버의 메모리에만 있고 응답에 넣지 않는다
-VOICE_LOCAL = "목소리 등록은 이 노트북에서 localhost 주소로 열었을 때만 할 수 있어요"
+VOICE_LOCAL = here("목소리 등록은 이 노트북에서 localhost 주소로 열었을 때만 할 수 있어요")
 _voice_clips: dict[str, list[dict]] = {}           # 회의마다 들려줄 구간 (목소리 특징까지). 최근 두 회의만
 _voice_windows: dict[tuple, tuple] = {}            # (하는 일, 회의)마다 (열쇠, 창, 목소리 특징). 미리 보고 바로 적용하거나 창을 닫았다 열 때 다시 뽑지 않게
 
@@ -2030,7 +2031,7 @@ def undo_change(rec_id: str):
 AUDIO_MAX_SEC = 900
 
 
-def _only_this_mac(request: Request, what: str = "소리는 이 노트북에서 localhost 주소로 열었을 때만 들을 수 있어요") -> None:
+def _only_this_mac(request: Request, what: str = here("소리는 이 노트북에서 localhost 주소로 열었을 때만 들을 수 있어요")) -> None:
     """회의 소리·설정·게시는 이 Mac의 브라우저에서만. 외부 주소로 로그인한 기기에도 열지 않는다"""
     if not auth.is_local(request.scope) or request.headers.get("sec-fetch-site") in ("cross-site", "same-site"):
         raise HTTPException(403, what)
@@ -2080,7 +2081,7 @@ def get_audio(rec_id: str, request: Request, start: float = 0, end: float = 0):
 @app.delete("/api/recordings/{rec_id}/audio")
 def delete_audio(rec_id: str, request: Request, dry: bool = False):
     """소리만 지운다: 녹음과 올린 원본(파생 파일 포함). 글·요약·이름은 남고, 되살릴 수 없다. dry: 지우지 않고 줄어들 크기만 센다"""
-    _only_this_mac(request, "음성 삭제는 이 노트북에서 localhost 주소로 열었을 때만 할 수 있어요")
+    _only_this_mac(request, here("음성 삭제는 이 노트북에서 localhost 주소로 열었을 때만 할 수 있어요"))
     if not re.fullmatch(r"[0-9A-Za-z_]+", rec_id):
         raise HTTPException(404, "not found")
     with _edit_lock, _meta_lock:
@@ -2345,7 +2346,7 @@ def get_summary_text(rec_id: str, kind: str, fmt: str = "plain"):
 
 
 # ---------- 게시: 요약 하나를 .env에 정해 둔 곳으로 보낸다 (보내는 방법은 server/publish.py) ----------
-PUBLISH_LOCAL = "게시는 이 노트북에서 localhost 주소로 열었을 때만 할 수 있어요"
+PUBLISH_LOCAL = here("게시는 이 노트북에서 localhost 주소로 열었을 때만 할 수 있어요")
 _publishing: set[str] = set()  # 보내는 중인 녹음
 
 
@@ -2521,7 +2522,7 @@ def stt_status(pair: list[str], notes: bool = False) -> dict:
     """{"setting": 고른 값, "engine": 쓸 엔진, "reason": whisper인 까닭, "missing": 언어팩이 없는 언어, "installable": 받을 수 있는 언어}"""
     setting = settings.stt_engine("notes" if notes else "translate")
     if setting == "whisper":
-        return {"setting": setting, "engine": "whisper", "reason": "설정에서 고름", "missing": [], "installable": []}
+        return {"setting": setting, "engine": "whisper", "reason": power.whisper_name() if WINDOWS else "설정에서 고름", "missing": [], "installable": []}
     return {"setting": setting, **apple_status(pair)}
 
 
@@ -3056,4 +3057,4 @@ def why_busy(name: str) -> str | None:
 
 
 app.include_router(settings_api.make_router(_only_this_mac, DATA_DIR, stt_status, why_busy))
-app.mount("/", StaticFiles(directory="/app/public", html=True), name="public")
+app.mount("/", StaticFiles(directory=os.environ.get("PUBLIC_DIR", "/app/public"), html=True), name="public")

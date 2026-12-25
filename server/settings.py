@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from server.words import WINDOWS, here
+
 FILE = Path(os.environ.get("DATA_DIR", "/app/data")) / "settings.json"
 ENV_OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://host.docker.internal:11434").rstrip("/")
 ENV_OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "gemma4:12b")
@@ -146,7 +148,7 @@ class Engine:
     def label(self) -> str:
         """버튼 옆에 보일 이름"""
         if self.backend == "ollama":
-            where = "이 맥" if is_this_mac(self.url) else f"다른 컴퓨터 {urlsplit(self.url).hostname}"
+            where = here("이 맥") if is_this_mac(self.url) else f"다른 컴퓨터 {urlsplit(self.url).hostname}"
             return f"{where} · {self.model}"
         name = CLI[self.backend]["name"] if self.backend in CLI else "Claude API"
         return f"{name} · {self.model or '기본 모델'}"
@@ -216,7 +218,7 @@ def summary_engine() -> Engine | None:
 def stt_engine(kind: str) -> str:
     """실시간 받아쓰기 엔진: auto·apple(Apple 먼저, 안 되면 Whisper) | whisper(Whisper만). kind: notes(일반 녹음) | translate(실시간 번역).
     화면에서 고른 적이 없으면 .env. 녹음을 시작할 때만 읽으므로 하고 있는 녹음은 바뀌지 않는다"""
-    return load().get(kind + "_stt") or ENV_STT[kind]
+    return "whisper" if WINDOWS else load().get(kind + "_stt") or ENV_STT[kind]
 
 
 def translate_model() -> str:

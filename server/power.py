@@ -15,6 +15,7 @@ from pathlib import Path
 import requests
 
 from server import settings
+from server.words import WINDOWS
 
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/app/data"))
 WORKER_URL = os.environ.get("WORKER_URL", "http://host.docker.internal:8096").rstrip("/")
@@ -22,7 +23,8 @@ MANAGER_URL = os.environ.get("MANAGER_URL", "http://host.docker.internal:8094").
 SETTLE_SEC = 0.5    # 일이 하나도 없는 것이 이만큼 이어지면 끈다 (바로 이어지는 일 사이에 껐다 켜지 않을 만큼만)
 START_SEC = 600.0   # 켜지기를 기다리는 한도. 처음에는 모델을 내려받는다 (실패하면 관리 프로그램이 바로 알려 준다)
 WORKER_OFF = "받아쓰기 프로그램이 꺼져 있어요. [설정] → [기본]에서 켜 주세요"
-MANAGER_OFF = "관리 프로그램이 꺼져 있어요. 터미널의 voice-notes 폴더에서 ./vn.sh start 를 한 번 실행해 주세요"
+MANAGER_OFF = ("관리 프로그램이 꺼져 있어요. 작업 표시줄의 Voice Notes 아이콘에서 [받아쓰기 프로그램 다시 켜기]를 눌러 주세요" if WINDOWS
+               else "관리 프로그램이 꺼져 있어요. 터미널의 voice-notes 폴더에서 ./vn.sh start 를 한 번 실행해 주세요")
 
 
 class Failed(RuntimeError):
@@ -205,6 +207,21 @@ def info(name: str, path: str, timeout: float) -> dict | None:
     if got != saved.get(name):
         keep(name, got)
     return got
+
+
+def whisper_name() -> str | None:
+    """Windows에서 실제로 쓰는 Whisper: "small, CPU". 켠 적이 없으면 설치할 때 정한 것"""
+    now = info("health", "/health", 2) or {}
+    model, device, why = str(now.get("model") or "").removeprefix("faster-whisper-"), now.get("whisper_device"), now.get("why")
+    if not model:
+        try:
+            d = json.loads((DATA_DIR / "worker" / "engine.json").read_text(encoding="utf-8"))
+            model, device, why = d.get("model"), d.get("device"), d.get("why")
+        except (OSError, ValueError, AttributeError):
+            pass
+    if not model:
+        return None
+    return f"{model}, {'그래픽카드' if device == 'cuda' else 'CPU'}" + (f". {why}" if why else "")
 
 
 def keep(name: str, value: dict) -> None:

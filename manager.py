@@ -23,6 +23,7 @@ PORT, WORKER_PORT = int(os.environ.get("MANAGER_PORT", "8094")), int(os.environ.
 PIDS = {"worker": ROOT / "data/worker/worker.pid", "tunnel": Path("/tmp/vn_cf_tunnel.pid"), "watch": Path("/tmp/vn_cf_watch.pid")}
 COMMANDS = {f"/{name}/{act}": (name, act) for name in ("worker", "tunnel") for act in ("start", "stop")}
 HOST = re.compile(r"(127\.0\.0\.1|localhost|host\.docker\.internal)(:\d+)?")
+VN = [str(ROOT / "vn.sh")]  # Windows에서는 win/manager.py가 win/vn.py로 바꾼다
 BUSY: dict = {}    # 하는 중인 일 {worker|tunnel: start|stop}
 FAILED: dict = {}  # 마지막으로 실패한 까닭
 _lock = threading.Lock()
@@ -71,7 +72,7 @@ def state(name: str) -> dict:
 def run(name: str, act: str) -> None:
     try:
         with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as out:  # 파이프로 받으면 뒤에 남는 프로그램 때문에 끝나지 않는다
-            code = subprocess.run([str(ROOT / "vn.sh"), name, act], cwd=str(ROOT), stdin=subprocess.DEVNULL, stdout=out,
+            code = subprocess.run([*VN, name, act], cwd=str(ROOT), stdin=subprocess.DEVNULL, stdout=out,
                                   stderr=subprocess.STDOUT, start_new_session=True).returncode
             out.seek(0)
             lines = [x.strip() for x in out.read().splitlines() if x.strip()]

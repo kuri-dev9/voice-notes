@@ -13,8 +13,9 @@ from pydantic import BaseModel
 
 from server import auth, power, settings
 from server import translate as tr
+from server.words import WINDOWS, here
 
-LOCAL = "설정은 이 노트북에서 localhost 주소로 열었을 때만 바꿀 수 있어요"
+LOCAL = here("설정은 이 노트북에서 localhost 주소로 열었을 때만 바꿀 수 있어요")
 WORKER_HEAD = {"X-Voice-Notes": "1"}
 REGISTRY = os.environ.get("OLLAMA_REGISTRY", "https://registry.ollama.ai").rstrip("/")
 NAME = re.compile(r"(?:([a-z0-9][\w.-]{0,60})/)?([a-z0-9][\w.-]{0,80})(?::([\w.-]{1,80}))?", re.I)
@@ -176,7 +177,7 @@ def make_router(only_this_mac, data_dir, stt_status, why_busy) -> APIRouter:
             except ValueError as e:
                 raise HTTPException(400, str(e))
             if not settings.is_this_mac(url) and not body.ok:
-                raise HTTPException(409, "이 맥 밖의 주소예요. 회의 글이 그 컴퓨터로 전송된다는 것을 확인해 주세요")
+                raise HTTPException(409, here("이 맥 밖의 주소예요. 회의 글이 그 컴퓨터로 전송된다는 것을 확인해 주세요"))
             new["ollama_url"] = url
         if body.translate_model:
             if body.translate_model not in {m["name"] for m in tags(settings.ollama_url())}:
@@ -383,8 +384,8 @@ def make_router(only_this_mac, data_dir, stt_status, why_busy) -> APIRouter:
         order = [e.public() for e in settings.engines()]
         return {"stt": {"notes": [stt_status(["ko"], notes=True)],
                         "translate": [{"langs": f"한국어·{n}", **stt_status(["ko", x])} for x, n in (("en", "영어"), ("ja", "일본어"))]},
-                "whisper": (health or {}).get("model"), "speaker": (health or {}).get("diarization"),
-                "draft": (health or {}).get("draft_mt") or {"name": "apple", "note": None},
+                "whisper": power.whisper_name() if WINDOWS else (health or {}).get("model"), "speaker": (health or {}).get("diarization"),
+                "draft": (health or {}).get("draft_mt") or {"name": None if WINDOWS else "apple", "note": None},
                 "translate": tr.BACKEND, "translate_model": settings.translate_model(), "summary": order,
                 "glossary_model": settings.local_engine().model if order else None}
 
