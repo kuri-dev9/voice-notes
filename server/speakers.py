@@ -13,8 +13,14 @@ from server import suspect
 SAMPLES = 3                       # 화자마다 보여 줄 대표 발언 수
 SAMPLE_MIN, SAMPLE_MAX = 1.5, 10.0  # 대표 발언 길이(초)
 EDGE = 0.4                        # 다른 사람 말과 이보다 가까우면 소리가 겹쳤을 수 있다
-UNKNOWN = "모르는 목소리"          # 등록한 누구와도 닮지 않은 줄을 묶는 이름 (server/voices.py)
+UNKNOWN = "모르는 목소리"          # 등록한 누구와도 닮지 않은 줄의 이름. 여럿이면 뒤에 번호가 붙는다 (server/voices.py)
+_UNKNOWN_N = re.compile(rf"{UNKNOWN}(?: \d+)?")
 PIN_SLACK = 0.05                  # 낱말이 직접 정한 구간 안인지 볼 때의 여유(초)
+
+
+def is_unknown(name) -> bool:
+    """"모르는 목소리"나 "모르는 목소리 2"인가 (등록한 사람이 아니라 이번 녹음에서 나뉜 묶음)"""
+    return isinstance(name, str) and bool(_UNKNOWN_N.fullmatch(name))
 
 
 def _by_line(log: list[dict]) -> list[dict]:
@@ -49,7 +55,7 @@ def name_anchors(entry: dict, lines: list[dict]) -> dict:
     직접 정한 줄은 따로 다시 입히므로 기준에서 뺀다 (남의 말 묶음에 이름이 통째로 붙지 않게)"""
     anchors = dict(entry.get("speaker_anchors") or {})
     for n, name in (entry.get("speaker_names") or {}).items():
-        if name not in anchors and name != UNKNOWN:  # 기준 구간이 없는 이름(이전 방식)은 지금 줄로 만든다
+        if name not in anchors and not is_unknown(name):  # 기준 구간이 없는 이름(이전 방식)은 지금 줄로 만든다
             anchors[name] = _spans(_auto(lines, n))
     return anchors
 
@@ -58,7 +64,7 @@ def refresh_anchors(names: dict, anchors: dict, lines: list[dict]) -> dict:
     """지금 화면에 붙어 있는 이름은 지금 줄 시각으로 기준 구간을 새로 잡는다 (붙지 못한 이름의 기준은 그대로 둔다)"""
     out = dict(anchors)
     for n, name in names.items():
-        if name != UNKNOWN:  # 한 사람이 아니라서 다시 나눌 때 이어 붙이지 않는다
+        if not is_unknown(name):  # 누구인지 모르는 묶음이라 다시 나눌 때 이어 붙이지 않는다
             out[name] = _spans(_auto(lines, n))
     return {k: v for k, v in out.items() if v}
 

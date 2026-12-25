@@ -22,7 +22,7 @@ import httpx
 
 from server import glossary as glossary_ai
 from server.glossary import Glossary
-from server import auth, glossary_fix, power, publish, settings, settings_api, speakers, sumdoc, summary, suspect, voices
+from server import auth, glossary_fix, power, publish, quality, settings, settings_api, speakers, sumdoc, summary, suspect, voices
 from server import translate as tr
 from server.stream import StreamSession, pcm_to_wav
 
@@ -70,6 +70,8 @@ class Job:
     waking: bool = False                                       # 받아쓰기 프로그램이 켜지기를 기다리는 중
     saving: bool = False                                       # 결과를 저장하기 시작했다: 이때부터는 멈추지 않는다
     at: float = field(default_factory=time.monotonic)          # 시작한 때 (화면의 "지난 시간")
+    next: "Job | None" = None                                  # 이어서 할 요약
+    then: dict | None = None                                   # 글을 다 만든 뒤 이어서 요약할 때 {by: 허락한 순위, over: 직접 고친 요약도 바꾸나, tz}
 
     def check(self) -> None:
         if self.stop.is_set():
@@ -803,9 +805,13 @@ def process_recording(rec_id: str, audio_path: Path, job: Job, attempt: int = 1)
         entry.update(duration=result.get("duration"), speakers=result.get("speakers"),
                      voices=len(result.get("voices") or []),
                      timing={**result.get("timing", {}), "total": round(time.perf_counter() - started, 3)},
-                     processed_at=utc_now(), status="summarizing" if len(langs) > 1 else "done")
-        for k in ("glossary_update", "summary_error", "summary_fail", "tr_failed"):  # 앞서 처리한 결과의 기록
+                     processed_at=utc_now())
+        for k in ("glossary_update", "summary_error", "summary_fail", "tr_failed", "text_check"):  # 앞서 처리한 결과의 기록
             entry.pop(k, None)
+        engs = follow_engines(rec_id, job) if summary_source(rec_id).strip() else []
+        entry["status"] = "summarizing" if len(langs) > 1 or engs else "done"
+        if engs:
+            entry["summary_run"] = engs[0].public()
         if len(langs) > 1:
             entry["translating"] = True
         else:
@@ -817,11 +823,24 @@ def process_recording(rec_id: str, audio_path: Path, job: Job, attempt: int = 1)
         job.check()  # 멈추는 중에 난 오류(워커 연결이 끊김 등)는 오류로 남기지 않는다
         process_failed(rec_id, audio_path, job, attempt, e)
         return
-    end_job(rec_id, job)
-    if len(langs) > 1:
-        translate_new_lines(rec_id)
+    if engs:  # 요약은 받아쓰기 프로그램을 놓은 뒤에 (run_text_job). 그동안에도 [중지]할 수 있게 일은 지금 바꿔 둔다
+        job.next = start_job(rec_id, engs)
     else:
+        end_job(rec_id, job)
+    if len(langs) == 1:
         check_language(rec_id, audio_path, entry["processed_at"])
+    elif not engs:
+        translate_new_lines(rec_id)  # 요약할 때는 요약이 번역부터 채운다
+
+
+def follow_engines(rec_id: str, job: Job) -> list[settings.Engine]:
+    """글을 다시 만든 뒤 이어서 요약할 AI들. 시작할 때 허락한 순위와 달라졌거나, 묻지 않은 직접 고친 요약이 있으면 요약하지 않는다"""
+    engs = settings.engines() if job.then else []
+    if not engs or job.then["by"] != ",".join(e.backend for e in engs):
+        return []
+    if not job.then["over"] and any(s and s.get("edited") for s in read_summaries(rec_id).values()):
+        return []
+    return engs
 
 
 def new_voices(entry: dict, audio_path: Path, result: dict, job: Job) -> tuple[dict, tuple | None]:
@@ -1069,7 +1088,7 @@ def remake_summary(rec_id: str, background_tasks: BackgroundTasks, what: str = "
             engs = summary.same_maker(info, engs)
             if not engs:
                 raise HTTPException(409, f"상세를 만든 AI({info.get('model') or info['backend']})가 지금 순위에 없어요. 간략만 만들면 서로 다른 AI가 섞이니, ⋯ 메뉴의 '요약 다시 만들기'로 둘 다 만들어 주세요")
-        patch_meta(rec_id, status="summarizing", summary_error=None, summary_fail=None, summary_run=engs[0].public())
+        patch_meta(rec_id, status="summarizing", summary_error=None, summary_fail=None, text_check=None, summary_run=engs[0].public())
         job = start_job(rec_id, engs)
     background_tasks.add_task(resummarize, rec_id, what, max(-840, min(840, tz)), job)
     return {"id": rec_id, "status": "summarizing"}
@@ -1096,6 +1115,8 @@ def run_text_job(rec_id: str, audio_path: Path, job: Job, wait: bool = True) -> 
     """글 만들기를 끝까지 한다. 멈추면 시작하기 전 상태로"""
     with power.use(wake=False):  # 받아쓰기와 외국어 확인 사이에 워커가 꺼졌다 켜지지 않게
         _run_text_job(rec_id, audio_path, job, wait)
+    if job.next:
+        resummarize(rec_id, "both", job.then["tz"], job.next)
 
 
 def _run_text_job(rec_id: str, audio_path: Path, job: Job, wait: bool) -> None:
@@ -1317,7 +1338,7 @@ def transcribe_partial(
 # ---------- 다시 처리 / 되돌리기 ----------
 # 끝난 녹음을 지금 용어집·거르기·VAD 건너뛰기로 처음부터 다시 받아쓴다. 덮어쓰기 전 결과를 직전 1개 보관한다.
 RESULT_FIELDS = ("speakers", "voices", "timing", "processed_at", "glossary_update", "summary_info", "summary_error", "speaker_names", "speaker_anchors",
-                 "brief", "summary_title", "stt_langs", "tr_failed", "summary_orig", "summary_sig", "names_dropped", "pins_lost", "summary_spk", "undo", "voice_match")
+                 "brief", "summary_title", "stt_langs", "tr_failed", "summary_orig", "summary_sig", "names_dropped", "pins_lost", "summary_spk", "undo", "voice_match", "text_check")
 
 
 def _result_files(rec_id: str, suffix: str = "") -> list[tuple[Path, Path]]:
@@ -1334,8 +1355,12 @@ def live_recording_active() -> bool:
 
 
 @app.post("/api/recordings/{rec_id}/reprocess")
-def reprocess_recording(rec_id: str, background_tasks: BackgroundTasks, langs: str = Form("")):
-    """langs: 받아쓸 언어(ko | ko,ja | ko,ja,en). 비우면 지난번에 고른 것(없으면 한국어)"""
+def reprocess_recording(rec_id: str, background_tasks: BackgroundTasks, langs: str = Form(""), by: str = Form(""), over: bool = Form(False),
+                        tz: int = Form(-540)):
+    """langs: 받아쓸 언어(ko | ko,ja | ko,ja,en). 비우면 지난번에 고른 것(없으면 한국어).
+    by: 화면이 보여 준 요약 순위. 있으면 다 만든 뒤 새 글로 요약까지 한다 (비우면 글만). over: 직접 고친 요약도 새 요약으로 바꾼다"""
+    if by and by != ",".join(e.backend for e in settings.engines()):
+        raise HTTPException(409, "요약에 쓸 AI의 순위가 바뀌었어요. 화면을 새로 고친 뒤 다시 눌러 주세요")
     with _meta_lock:  # 두 번 눌러도 한 번만
         entry = _must_meta(rec_id)
         if entry.get("status") not in ("done", "error"):
@@ -1355,6 +1380,7 @@ def reprocess_recording(rec_id: str, background_tasks: BackgroundTasks, langs: s
             entry.pop(k, None)
         upsert_meta(entry)
         job = start_job(rec_id)
+        job.then = {"by": by, "over": over, "tz": max(-840, min(840, tz))} if by else None
     background_tasks.add_task(run_text_job, rec_id, audio_path, job)
     return {"id": rec_id, "status": "queued"}
 
@@ -1606,7 +1632,7 @@ def voice_rename(body: VoiceName, request: Request):
 
 def _voice_name(name: str) -> str:
     name = _speaker_name(name)
-    if not name or name == speakers.UNKNOWN:
+    if not name or speakers.is_unknown(name):
         raise HTTPException(400, "이름을 적어 주세요")
     return name
 
@@ -1674,8 +1700,8 @@ def voice_open(rec_id: str, request: Request):
     mine = [*speakers.attendees(entry.get("note") or ""), *(entry.get("speaker_names") or {}).values(), *used]
     screen = _voice_screen(rec_id)
     ready = {p["name"] for p in screen["people"] if p["ready"]}
-    few = [n for n in dict.fromkeys([*mine[:len(mine) - len(used)], *(p["name"] for p in screen["people"])]) if n not in ready and n != speakers.UNKNOWN]
-    return {**screen, "suggest": [n for n in dict.fromkeys(mine) if n != speakers.UNKNOWN][:12], "elsewhere": _voice_elsewhere(entry, few)}
+    few = [n for n in dict.fromkeys([*mine[:len(mine) - len(used)], *(p["name"] for p in screen["people"])]) if n not in ready and not speakers.is_unknown(n)]
+    return {**screen, "suggest": [n for n in dict.fromkeys(mine) if not speakers.is_unknown(n)][:12], "elsewhere": _voice_elsewhere(entry, few)}
 
 
 class VoiceMore(BaseModel):
@@ -2633,8 +2659,8 @@ async def finalize_translate(sess: StreamSession) -> None:
     sess._close_zero()
     entry = dict(get_meta(sess.id) or {"id": sess.id, "created_at": utc_now()})
     # 실시간 결과(원문·번역)가 그대로 최종 결과다 (한국어 정밀 처리를 하면 영어 줄이 망가진다). 요약은 버튼으로 만든다
-    if sess.names:  # 등록한 목소리로 붙인 이름 (이미 정한 이름은 그대로 둔다)
-        entry["speaker_names"] = {str(k): v for k, v in sess.names.items()} | (entry.get("speaker_names") or {})
+    if names := sess.speaker_names():  # 등록한 목소리로 붙인 이름 (이미 정한 이름은 그대로 둔다)
+        entry["speaker_names"] = {str(k): v for k, v in names.items()} | (entry.get("speaker_names") or {})
     entry.update(status="done", processed_at=utc_now(), duration=round(sess.now, 3), speakers=speakers,
                  muted=sess.muted or None, gaps=sess.gaps or None, translation=stats,
                  live_stats={**sess.stats, "stt_sec": round(sess.stats["stt_sec"], 2),
@@ -2649,8 +2675,8 @@ async def finalize_notes(sess: StreamSession) -> None:
     sess._close_zero()
     result = sess.notes_result()
     entry = dict(get_meta(sess.id) or {"id": sess.id, "created_at": utc_now()})
-    if sess.names:  # 녹음 중에 등록한 목소리로 붙인 이름 (이미 정한 이름은 그대로 둔다)
-        entry["speaker_names"] = {str(k): v for k, v in sess.names.items()} | (entry.get("speaker_names") or {})
+    if names := sess.speaker_names():  # 녹음 중에 등록한 목소리로 붙인 이름 (이미 정한 이름은 그대로 둔다)
+        entry["speaker_names"] = {str(k): v for k, v in names.items()} | (entry.get("speaker_names") or {})
     people = VOICES.ready(entry.get("voice_people")) if result["words"] else {}
     if not people:
         fix_terms(result)  # 목소리로 다시 맞추면 줄을 새로 만드니 그 뒤에 고친다
@@ -2689,8 +2715,12 @@ def after_notes(rec_id: str, match: bool) -> None:
             finally:
                 end_job(rec_id, job)
             patch_meta(rec_id, voice_step=None)
-        engs = settings.engines()
-        if not engs or not summary_source(rec_id).strip():
+        engs = settings.engines() if summary_source(rec_id).strip() else []
+        bad = poor_text(rec_id) if engs else None
+        if bad:  # 엉뚱한 글로 요약하지 않는다. 다시 만들지 그대로 요약할지는 화면에서 고른다
+            print(f"[voice-notes] {rec_id} 받아쓴 글이 정확하지 않은 것 같아 요약을 멈춤: {bad}")
+            patch_meta(rec_id, text_check=bad)
+        if not engs or bad:
             if untranslated(rec_id):
                 translate_new_lines(rec_id)  # 끝나면 done
             else:
@@ -2703,6 +2733,18 @@ def after_notes(rec_id: str, match: bool) -> None:
     except Exception as e:
         print(f"[voice-notes] {rec_id} 녹음 뒤 처리 실패: {type(e).__name__}: {e}")
         patch_meta(rec_id, status="done", voice_step=None)
+
+
+def poor_text(rec_id: str) -> dict | None:
+    """방금 받아쓴 글이 나빠 보이면 그 숫자들. 확인하지 못하면 괜찮은 것으로 본다"""
+    try:
+        result = json.loads((TRANSCRIPTS_DIR / f"{rec_id}.json").read_text(encoding="utf-8"))
+        m = quality.measure(result, speech_spans(rec_id, result))
+        print(f"[voice-notes] {rec_id} 글 상태: {m} 확신 {(result.get('live') or {}).get('conf')}")
+        return m if quality.poor(m) else None
+    except Exception as e:
+        print(f"[voice-notes] {rec_id} 글 상태를 확인하지 못함: {type(e).__name__}: {e}")
+        return None
 
 
 def auto_match(rec_id: str, job: Job) -> None:

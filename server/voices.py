@@ -217,6 +217,7 @@ def apply(entry: dict, old: dict, new: dict, people: dict[str, np.ndarray], wins
     """new의 줄을 등록한 목소리로 다시 만든다. (meta에 쓸 값, 센 것)을 돌려준다.
     old is new이면 지금 글 그대로 화자만 다시 정하는 것이고(직접 정한 줄과 직접 고친 글은 줄째로 지킨다),
     아니면 다시 받아쓴 새 결과에 old에서 직접 정한 화자를 시각으로 찾아 입힌다. 용어 고치기(fix_terms) 전에 부른다.
+    등록한 누구와도 닮지 않은 말은 목소리로 나뉘어 있던 원래 화자를 지켜 "모르는 목소리 1, 2…"로 둔다.
     little: 조금만 등록한 사람. 그 사람으로 정해진 줄은 모두 "확인 필요"로 둔다"""
     names0, words, who = entry.get("speaker_names") or {}, new.get("words") or [], list(people)
     old_lines = old.get("lines") or []
@@ -243,6 +244,22 @@ def apply(entry: dict, old: dict, new: dict, people: dict[str, np.ndarray], wins
                 keep[k] = hit
     lost = [] if old is new else [ln for i, ln in enumerate(old_lines) if ln.get("edited") and i not in set(keep.values())]
 
+    # 낱말마다 목소리로 나뉘어 있던 원래 화자. 예전에 "모르는 목소리" 하나로 합쳐진 줄은 낱말의 목소리 묶음으로 되찾는다
+    origin: list = [None] * len(words)
+    for ln, ws in zip(new.get("lines") or [], suspect._line_words(new)):
+        for w in ws:
+            was = names0.get(str(ln["speaker"])) if old is new else None
+            origin[at[id(w)]] = was if speakers.is_unknown(was) and was != speakers.UNKNOWN else \
+                ("voice", w["voice"]) if was == speakers.UNKNOWN and "voice" in w else ("line", ln["speaker"])
+    # 낯선 사람: 그 화자의 말을 모두 모아 봐도 등록한 누구와도 닮지 않은 원래 화자. 등록한 사람끼리의 회의에는 없어서 결과가 전과 같다
+    strange, spoken = set(), {}
+    for k, o in enumerate(origin):
+        if o is not None and not (k in keep and old_lines[keep[k]].get("edited")):
+            spoken.setdefault(o, []).append(k)
+    for o, ks in spoken.items():
+        if sum(words[k]["end"] - words[k]["start"] for k in ks) >= SURE_SEC and sims[np.unique(near[ks])].mean(0).max() < UNKNOWN:
+            strange.add(o)
+
     def by_hand(ln):  # 직접 정한 줄의 사람. 이름이 없으면 앞 번호로 구별한다
         return names0.get(str(ln["speaker"])) or ("old", ln["speaker"])
 
@@ -256,10 +273,16 @@ def apply(entry: dict, old: dict, new: dict, people: dict[str, np.ndarray], wins
             return speakers.UNKNOWN, None
         return who[k], who[second] if m[k] - m[second] < GAP or m.max() < UNKNOWN or who[k] in little else None
 
-    labs = [("keep", keep[k]) if k in keep else int(path[near[k]]) for k in range(len(words))]
+    labs: list = [("keep", keep[k]) if k in keep else int(path[near[k]]) for k in range(len(words))]
+    if strange:  # 낯선 사람의 말은 "아무도 아님"까지 넣어 다시 견준다: 등록한 사람과 닮은 곳만 그 사람으로
+        path2 = viterbi(np.column_stack([sims, np.full(len(sims), UNKNOWN)]), wins)
+        for k, o in enumerate(origin):
+            if o in strange and k not in keep:
+                labs[k] = int(path2[near[k]]) if path2[near[k]] < len(who) else ("strange", o)
+    kept = lambda lab: isinstance(lab, tuple) and lab[0] == "keep"
     runs: list[list] = []
     for k, (w, lab) in enumerate(zip(words, labs)):
-        if runs and runs[-1][0] == lab and (isinstance(lab, tuple) or words[runs[-1][1][-1]].get("lang") == w.get("lang")):
+        if runs and runs[-1][0] == lab and (kept(lab) or words[runs[-1][1][-1]].get("lang") == w.get("lang")):
             runs[-1][1].append(k)
         else:
             runs.append([lab, [k]])
@@ -267,7 +290,7 @@ def apply(entry: dict, old: dict, new: dict, people: dict[str, np.ndarray], wins
     cut: list[tuple] = []  # 쉼으로 끊은 조각
     for lab, ks in runs:
         a = 0
-        for k in range(1, len(ks) if not isinstance(lab, tuple) else 0):
+        for k in range(1, len(ks) if not kept(lab) else 0):
             if words[ks[k]]["start"] - words[ks[k - 1]]["end"] >= PIECE_PAUSE and words[ks[k - 1]]["end"] - words[ks[a]]["start"] >= SURE_SEC \
                     and words[ks[-1]]["end"] - words[ks[k]]["start"] >= SURE_SEC:
                 cut.append((lab, ks[a:k]))
@@ -282,7 +305,7 @@ def apply(entry: dict, old: dict, new: dict, people: dict[str, np.ndarray], wins
         raw = "".join(words[k]["word"] for k in ks)
         text = raw.strip()
         base = {"start": round(a, 3), "end": round(b, 3), "text": text, **({"lang": words[ks[0]]["lang"]} if words[ks[0]].get("lang") else {})}
-        if isinstance(lab, tuple):
+        if kept(lab):
             ln = old_lines[lab[1]]
             base = {k: v for k, v in ln.items() if k != "unsure"} if old is new else {**base, "edited": True}
             if ln.get("edited"):
@@ -292,7 +315,9 @@ def apply(entry: dict, old: dict, new: dict, people: dict[str, np.ndarray], wins
             lab = None
         elif not text:
             continue
-        name, maybe = judge(near[ks], b - a, lab)
+        name, maybe = (lab, None) if isinstance(lab, tuple) else judge(near[ks], b - a, lab)
+        if not isinstance(lab, tuple) and {origin[k] for k in ks} <= strange and (maybe and name not in little or name == speakers.UNKNOWN):
+            name, maybe = ("strange", origin[ks[0]]), None  # 등록한 한 사람과 뚜렷이 닮지 않았으면 원래 화자로
         ln = {**base, **({"unsure": maybe} if maybe else {})}
         short = b - a < SHORT
         if short:
@@ -313,9 +338,17 @@ def apply(entry: dict, old: dict, new: dict, people: dict[str, np.ndarray], wins
     for i, (ln, own) in enumerate(out):
         if id(ln) in weak:  # 시각이 가장 가까운 긴 말의 사람을 따른다. 목소리로는 달랐으면 그 사람을 둘째로 적는다
             name = min(firm, key=lambda x: max(x[0]["start"] - ln["end"], ln["start"] - x[0]["end"]), default=(ln, own))[1]
-            other = own if own not in (name, speakers.UNKNOWN) else weak[id(ln)]
+            other = own if isinstance(own, str) and own != name and not speakers.is_unknown(own) else weak[id(ln)]
             ln["unsure"] = other if isinstance(other, str) and other != name else next(n for n in who if n != name)
             out[i] = (ln, name)
+
+    # 모르는 목소리의 이름: 하나뿐이면 번호 없이, 여럿이면 처음 나온 순서대로 (앞서 붙은 번호는 그대로 둔다)
+    title = {n: n[1] if isinstance(n, tuple) and n[0] == "strange" and isinstance(n[1], str) else n
+             for n in dict.fromkeys(name for _, name in out) if speakers.is_unknown(n) or isinstance(n, tuple) and n[0] == "strange"}
+    used = {n for n in title.values() if isinstance(n, str) and n != speakers.UNKNOWN}
+    free = (f"{speakers.UNKNOWN} {i}" for i in range(1, len(title) + len(used) + 2) if f"{speakers.UNKNOWN} {i}" not in used)
+    title = {n: t if t in used else speakers.UNKNOWN if len(title) == 1 else next(free) for n, t in title.items()}
+    out = [(ln, title.get(name, name)) for ln, name in out]
 
     num: dict = {}
     for ln, name in out:
@@ -346,6 +379,6 @@ def apply(entry: dict, old: dict, new: dict, people: dict[str, np.ndarray], wins
     fields = {"speaker_names": names or None, "speaker_anchors": anchors or None, "names_dropped": None, "pins_lost": lost or None,
               "voice_match": {"people": who}}
     count = {"lines": len(out), "changed": changed, "unsure": sum("unsure" in ln for ln, _ in out),
-             "unknown": sum(name == speakers.UNKNOWN for _, name in out), "pins": sum(bool(ln.get("edited")) for ln, _ in out),
+             "unknown": sum(speakers.is_unknown(name) for _, name in out), "pins": sum(bool(ln.get("edited")) for ln, _ in out),
              "talk": [[n, round(a), round(b)] for n, (a, b) in sorted(talk.items(), key=lambda x: -x[1][1])]}
     return fields, count

@@ -2234,6 +2234,13 @@ function drawStep(data, opened) {
     stepBar.innerHTML = `<div class="nx">${escapeHtml(tries.length ? tries.map(t => t.name).join(", ") : cli)}로 요약하지 못했어요. 회의 글${hasSummary(data) ? "과 앞서 만든 요약" : ""}은 그대로 있어요. ${by}</div><button class="btn${local ? "" : " btn-primary"} sum-again">다시 만들기</button>${local ? `<button class="btn btn-primary sum-local">이 맥의 모델로 만들기</button>` : ""}`;
     stepBar.querySelector(".sum-again").addEventListener("click", () => askSummary(data, fail.what));
     if (local) stepBar.querySelector(".sum-local").addEventListener("click", () => askSummary(data, fail.what, true));
+  } else if (st === "done" && data.text_check && data.transcript && !data.summary_error) {
+    // 말소리에 비해 받아쓴 글이 너무 적거나 조각나 있어서 자동 요약을 멈췄다 (server/quality.py). Whisper는 여기서 눌러야만 돈다
+    const redo = !data.audio_deleted;
+    stepBar.innerHTML = `<div class="nx"><b class="text-bad">받아쓴 글이 정확하지 않은 것 같아요.</b> 그래서 요약을 만들지 않았어요.
+        <span class="step-sub">${redo ? "녹음 전체를 다시 들어서 글을 새로 만들 수 있어요. 끝나면 요약까지 이어서 해요." : "녹음 파일을 지워서 글을 새로 만들 수는 없어요."}</span> ${by}</div>
+      ${redo ? `<button class="btn btn-primary text-redo">정확하게 다시 만들기</button>` : ""}<button class="btn make-sum">그대로 요약</button>`;
+    if (redo) stepBar.querySelector(".text-redo").addEventListener("click", () => { if (!taskHost.querySelector(".reproc-panel")) toggleReprocPanel(data); });
   } else if (st === "done" && data.transcript && !hasSummary(data)) {
     stepBar.innerHTML = `<div class="nx">화자 이름을 확인한 뒤 요약을 만드세요. ${by}</div><button class="btn btn-primary make-sum">요약 만들기</button>`;
   } else if (st === "done" && data.summary_stale) {
@@ -2303,6 +2310,7 @@ function toggleReprocPanel(data, preset) {
   const cur = preset || (data.stt_langs || ["ko"]).join(",");
   const edited = (data.lines || []).filter(l => l.orig != null).length, pins = data.pins || 0;
   const named = Object.keys(data.speaker_names || {}).length;
+  const fixed = Object.keys(SUM_NAMES).filter(k => ((data.summaries || {})[k] || {}).edited).map(k => SUM_NAMES[k]).join("과 ");  // 직접 고친 요약
   taskHost.insertAdjacentHTML("beforeend", `<div class="reproc-panel">
     <b>정확하게 다시 만들기: 저장된 녹음을 Whisper로 처음부터 다시 받아쓰고 화자를 나눠요</b>
     <div class="reproc-hint">녹음 길이만큼 오래 걸리고 노트북이 뜨거워질 수 있어요. 녹음 중에는 할 수 없어요.</div>
@@ -2311,7 +2319,9 @@ function toggleReprocPanel(data, preset) {
     ${edited ? `<div class="reproc-warn">직접 고친 줄 ${edited}개의 고친 내용이 사라져요.</div>` : ""}
     ${data.removed ? `<div class="reproc-warn">지운 대화 ${data.removed}개가 되살아나요.</div>` : ""}
     ${pins || named ? `<div class="reproc-hint">${[named && `이름 ${named}개`, pins && `직접 정한 화자 ${pins}줄`].filter(Boolean).join("와 ")}은 시각을 맞춰 새 글에 다시 붙여요. 맞는 자리가 없는 곳은 끝난 뒤 몇 곳인지 알려 줘요.</div>` : ""}
-    <div class="reproc-hint">지금 용어집과 위에 적은 제목·메모로 다시 해요. ${hasSummary(data) ? "요약은 그대로 두고, 끝나면 다시 만들지 물어봐요. " : ""} 지금 결과는 하나 보관해서 되돌릴 수 있어요.</div>
+    <div class="reproc-hint">지금 용어집과 위에 적은 제목·메모로 다시 해요. ${engineNow ? `끝나면 새 글로 요약까지 이어서 만들어요 (${escapeHtml(engineText())}).` : ""} 지금 결과는 하나 보관해서 되돌릴 수 있어요.</div>
+    ${fixed && engineNow ? `<div class="reproc-warn">직접 고친 ${fixed}이 있어요. 새 글로 요약도 다시 만들까요?
+      <label><input type="checkbox" class="reproc-over"> 새 요약으로 바꾸기 (고친 요약은 하나 보관해요)</label> 고르지 않으면 글만 다시 만들고 요약은 그대로 둬요.</div>` : ""}
     <div class="reproc-row"><button class="btn btn-primary reproc-go">다시 만들기 시작</button><button class="btn reproc-cancel">취소</button></div></div>`);
   const panel = taskHost.querySelector(".reproc-panel");
   const sel = panel.querySelector(".reproc-langs");
@@ -2320,7 +2330,7 @@ function toggleReprocPanel(data, preset) {
   sel.addEventListener("change", note);
   note();
   panel.querySelector(".reproc-cancel").addEventListener("click", () => panel.remove());
-  const go = panel.querySelector(".reproc-go"), start = () => { if (rec) { setStatus("녹음이 끝난 뒤에 할 수 있어요."); return; } panel.querySelectorAll(".reproc-row button").forEach(b => { b.disabled = true; }); reprocessRecording(data.id, sel.value); };
+  const go = panel.querySelector(".reproc-go"), start = () => { if (rec) { setStatus("녹음이 끝난 뒤에 할 수 있어요."); return; } panel.querySelectorAll(".reproc-row button").forEach(b => { b.disabled = true; }); const over = panel.querySelector(".reproc-over"); reprocessRecording(data.id, sel.value, !over || over.checked, !!over); };
   go.addEventListener("click", () => {
     if (!hasSound() || !fewVoices() || panel.querySelector(".reproc-voice")) { start(); return; }
     // 등록한 목소리가 없으면 화자는 지금과 비슷하게 나온다: 시작하기 전에 한 번 묻는다
@@ -2366,11 +2376,17 @@ function drawLangHint(data) {
   });
 }
 
-async function reprocessRecording(id, langs) {
+// summary: 다 만든 뒤 새 글로 요약까지. over: 직접 고친 요약을 바꿔도 된다고 골랐다
+async function reprocessRecording(id, langs, summary = true, over = false) {
   await sentNotes();
   try {
     const body = new FormData();
     body.append("langs", langs);
+    if (summary && engineNow) {
+      body.append("by", (engineNow.order || [engineNow]).map(e => e.backend).join(","));
+      body.append("over", over);
+      body.append("tz", new Date().getTimezoneOffset());
+    }
     await safeFetchJson(`/api/recordings/${id}/reprocess`, { method: "POST", body }, 0);
     setStatus("차례 기다리는 중");
     loadHistory();

@@ -724,8 +724,7 @@ class StreamSession:
                 self._set_speaker(self._pos(v), self._voice_speaker(v["emb"]) or self.speakers.assign(v["emb"]) + len(self.voice_names))
                 v["spk_lag"] = round(self.now - v["end"], 2)
                 self.stats.setdefault("spk_lags", []).append(v["spk_lag"])
-            if not self.people:  # 등록한 목소리로 붙인 번호는 다시 묶지 않는다
-                await self._recluster()
+            await self._recluster()
 
     def _voice_speaker(self, emb: np.ndarray) -> int | None:
         """등록한 목소리 가운데 뚜렷이 가장 닮은 사람의 번호 (없거나 애매하면 None: 지금 방식으로 붙인다)"""
@@ -735,17 +734,24 @@ class StreamSession:
         k = int(np.argmax(sims))
         second = float(np.max(np.delete(sims, k))) if len(sims) > 1 else -1.0
         if self.notes:
-            # 회의 녹음: 누구와도 닮지 않았으면 "모르는 목소리"(마지막 번호) 하나로 묶고, 애매하면 가장 닮은 사람으로 둔다.
+            # 회의 녹음: 누구와도 닮지 않았으면 등록 안 한 사람끼리 목소리로 나누고(None), 애매하면 가장 닮은 사람으로 둔다.
             # 녹음이 끝나면 등록한 목소리로 다시 맞추기(voices.apply)가 녹음 전체로 다시 정한다
             if float(sims[k]) < voices.UNKNOWN:
-                self.names[len(self.voice_names) + 1] = speakers.UNKNOWN
-                return len(self.voice_names) + 1
+                return None
             self.names[k + 1] = self.voice_names[k]
             return k + 1
         if float(sims[k]) < voices.UNKNOWN or float(sims[k]) - second < voices.GAP:
             return None
         self.names[k + 1] = self.voice_names[k]
         return k + 1
+
+    def speaker_names(self) -> dict[int, str]:
+        """화면과 결과에 붙일 이름. 회의 녹음에서 등록하지 않은 사람은 "모르는 목소리"(여럿이면 1, 2…)"""
+        if not (self.people and self.notes):
+            return dict(self.names)
+        base = len(self.voice_names)
+        new = sorted({n for n in (*(u["speaker"] for u in self.utts if u["text"]), self.open_speaker or 0) if n > base})
+        return self.names | {n: speakers.UNKNOWN + (f" {n - base}" if len(new) > 1 else "") for n in new}
 
     def _pos(self, u: dict) -> int:
         """발화의 지금 자리 (앞 발화를 나누면 뒤로 밀린다)"""
@@ -1072,7 +1078,8 @@ class StreamSession:
                 "backend": getattr(self.translator, "name", None), "model": getattr(self.translator, "model", None)}
 
     async def _recluster(self, force: bool = False) -> None:
-        idx = [i for i, u in enumerate(self.utts) if u["emb"] is not None]
+        base = len(self.voice_names)  # 등록한 목소리로 붙인 번호(1..base)는 그대로 두고 나머지 사람만 다시 묶는다
+        idx = [i for i, u in enumerate(self.utts) if u["emb"] is not None and u["speaker"] > base]
         if len(idx) < 2 or len(idx) == self.reclustered_n:
             return
         if not force and self.now - self.last_recluster < RECLUSTER_SEC:
@@ -1082,7 +1089,7 @@ class StreamSession:
         try:
             r = await self.http.post(f"{self.worker_url}/cluster", json={
                 "embeddings": [[round(float(x), 5) for x in self.utts[i]["emb"]] for i in idx],
-                "num_speakers": self.num_speakers, "threshold": SPK_THRESHOLD})
+                "num_speakers": 0 if base else self.num_speakers, "threshold": SPK_THRESHOLD})
             r.raise_for_status()
         except httpx.HTTPError as e:
             # 다시 묶기는 보정일 뿐이라 실패해도 실시간 표시는 계속한다 (녹음 후 정밀 처리가 바로잡음)
@@ -1097,15 +1104,15 @@ class StreamSession:
         # 처음 말한 순서대로 1, 2, 3… 번호를 붙인다. 앞쪽 화자 번호가 녹음 중에 자꾸 바뀌지 않게 한다.
         order: dict[int, int] = {}
         for i in idx:
-            order.setdefault(labels[i], len(order) + 1)
-        prev = 1
+            order.setdefault(labels[i], base + len(order) + 1)
+        prev = self.utts[0]["speaker"] if base else 1
         for i, u in enumerate(self.utts):
             # 임베딩이 없는 짧은 발화는 바로 앞 발화의 화자를 따른다 (처음 정할 때와 같은 규칙)
-            new = order[labels[i]] if i in labels else prev
+            new = order[labels[i]] if i in labels else prev if u["emb"] is None else u["speaker"]
             if new != u["speaker"]:
                 self.stats["relabels"] += 1
             u["speaker"] = prev = new
-        groups = [[self.utts[i]["emb"] for i in idx if order[labels[i]] == k] for k in range(1, len(order) + 1)]
+        groups = [[self.utts[i]["emb"] for i in idx if order[labels[i]] == k] for k in sorted(order.values())]
         self.speakers.reset([np.mean(g, axis=0) for g in groups], [len(g) for g in groups])
         self.last_speaker = self.utts[-1]["speaker"]
         self._rebuild_lines()
@@ -1696,7 +1703,7 @@ class StreamSession:
             "open": {"speaker": self.open_speaker, "text": "".join(w["word"] for w in self.open_utt).strip()},
             "tentative": self.tentative,
             "engine": self.engine, "engine_note": self.engine_note,
-            **({"lang": self._live_lang(), "draft": self.draft["tr"], "names": self.names} if self.langs else {}),
+            **({"lang": self._live_lang(), "draft": self.draft["tr"], "names": self.speaker_names()} if self.langs else {}),
             "audio_sec": round(self.now, 2),
             "committed_end": round(self.committed_end, 2),
         }
@@ -1726,7 +1733,9 @@ class StreamSession:
             if ws and words and not ws[0]["word"][:1].isspace():
                 ws[0]["word"] = " " + ws[0]["word"]  # 발화 사이 띄어쓰기 (줄 글 = 낱말을 이은 것)
             words += ws
+        confs = [(u["conf"], len(norm_word(u["text"]))) for u in self.utts if "conf" in u and u["text"]]
+        conf = round(sum(c * n for c, n in confs) / max(1, sum(n for _, n in confs)), 3) if confs else None  # Apple의 확신 (0~1)
         return {"text": " ".join(ln["text"] for ln in lines), "lines": lines, "words": words,
                 "speakers": len({ln["speaker"] for ln in lines}), "duration": round(self.now, 3),
-                "live": {"engine": self.engine, **({"engine_note": self.engine_note} if self.engine_note else {})},
+                "live": {"engine": self.engine, **({"conf": conf} if conf is not None else {}), **({"engine_note": self.engine_note} if self.engine_note else {})},
                 **({"stt_langs": self.langs} if len(self.langs or []) > 1 else {})}

@@ -46,7 +46,7 @@ function missingNames(id, d, names = []) {
   const m = viewedData && viewedData.id === id ? viewedData : allItems.find(i => i.id === id) || {};
   const ready = d.people.filter(p => p.ready).map(p => p.name), some = d.people.filter(p => !p.ready).map(p => p.name);
   const came = [...Object.values(m.speaker_names || {}), ...names.filter(n => (m.note || "").includes(n)), ...some];
-  return [...new Set(came)].filter(n => n !== UNKNOWN_VOICE && !ready.includes(n));
+  return [...new Set(came)].filter(n => !new RegExp(`^${UNKNOWN_VOICE}( \\d+)?$`).test(n) && !ready.includes(n));
 }
 function missingVoices(id, d, names) {
   const left = missingNames(id, d, names);
