@@ -3,6 +3,7 @@
 대화를 녹음해 두고, 버튼으로 텍스트(화자 구분 포함)와 요약을 만드는 개인용 웹 앱.
 PC와 폰 브라우저 양쪽에서 쓸 수 있도록 반응형으로 만들어졌습니다. 웹 서버는 Docker Compose로,
 모델 추론은 Apple Silicon GPU를 쓰기 위해 macOS에서 직접 도는 워커로 나눠 `vn.sh` 하나로 관리합니다.
+Windows 10/11(x64)에서도 Docker 없이 쓸 수 있습니다(시험 단계, 아래 "Windows에 설치").
 
 ## 기능
 
@@ -281,7 +282,7 @@ curl -fsSL https://raw.githubusercontent.com/kuri-dev9/voice-notes/main/install.
 | 메모리 | 24GB 권장. 16GB 이하면 `gemma4:12b`(실행할 때 약 8GB)를 받을지 물어봄 (안 받으면 이 맥에서 요약·번역만 안 됨) |
 | 빈 공간 | 아무것도 없는 맥이면 약 20GB (받는 크기 약 12GB: `gemma4:12b` 7.7GB, Whisper 1.6GB, 나머지는 프로그램) |
 
-**Windows PC와 휴대폰에는 설치하지 않습니다.** 설치한 맥의 외부 주소와 비밀번호로 접속해서 씁니다(아래 "휴대폰에서 접속").
+**휴대폰에는 설치하지 않습니다.** 설치한 컴퓨터의 외부 주소와 비밀번호로 접속해서 씁니다(아래 "휴대폰에서 접속"). Windows PC는 아래 "Windows에 설치"를 봅니다.
 
 없으면 설치하는 것: 개발 도구(Command Line Tools), Homebrew, OrbStack(Docker가 없을 때만. 회사에서 쓰면 유료 라이선스가 필요할 수 있음), Python 3.13, ffmpeg, cloudflared, Ollama.
 이미 있는 프로그램, `.env`, `data/`는 바꾸지 않습니다.
@@ -298,6 +299,35 @@ curl -fsSL https://raw.githubusercontent.com/kuri-dev9/voice-notes/main/install.
 - **그래도 안 될 때**: `./vn.sh status`와 `./vn.sh logs`, 받아쓰기는 `data/worker/worker.log`를 봅니다.
 
 설정은 바꾸지 않아도 됩니다. 바꾸려면 아래 "환경 변수"를 보고 `.env`를 고칩니다. 휴대폰까지 쓰려면 `./vn.sh start`가 터널도 함께 켭니다.
+
+### Windows에 설치 (시험 단계)
+
+시작 메뉴에서 **PowerShell**을 열고 아래 한 줄을 붙여 넣은 뒤 Enter를 누릅니다. 관리자 권한과 Docker는 필요 없습니다.
+
+```powershell
+irm https://raw.githubusercontent.com/kuri-dev9/voice-notes/windows/install.ps1 | iex
+```
+
+PC의 메모리와 그래픽카드를 보고 어떤 모델을 쓸지, 없는 것과 받을 크기를 보여 준 뒤 한 번만 묻습니다(모두 / 요약·번역 빼고 / 취소). `%LOCALAPPDATA%\VoiceNotes`에 설치하고 시작 메뉴에 "Voice Notes"를 넣습니다.
+끊기면 같은 명령을 다시 실행합니다(이어서 받음). 새 버전으로 바꿀 때도 같은 명령입니다. `.env`와 `data`는 덮어쓰지 않습니다.
+
+- **켜기·끄기, 휴대폰 QR**: 작업 표시줄 오른쪽 아래의 말풍선 아이콘을 누릅니다. 메뉴는 맥의 메뉴 막대 앱과 같습니다. "PC를 켤 때 자동 실행"은 처음에 꺼져 있습니다.
+- **준비 상태만 보기**(아무것도 바꾸지 않음): `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/kuri-dev9/voice-notes/windows/install.ps1))) -Check`
+- **요약·번역 빼고**: 물을 때 2를 고르거나, 위 명령 끝의 `-Check` 대신 `-NoLlm`. 나중에 다시 실행해 넣을 수 있습니다.
+- **받은 폴더에 설치**: 그 폴더에서 `install.cmd`
+
+| | 받아쓰기 | 받는 크기 (어림) |
+|---|---|---|
+| NVIDIA 그래픽카드(메모리 4GB 이상, 드라이버 528 이상) | 그래픽카드로 `large-v3-turbo` | 약 3.3GB |
+| 그 밖의 PC | CPU로 `small` (메모리 8GB 미만이거나 스레드 4개 이하면 `base`). 실시간은 늦을 수 있어 "저전력"으로 녹음한 뒤 글로 만드는 것을 권함 | 약 0.8GB |
+| 요약·번역 (Ollama + `gemma4:12b`) | 메모리 16GB 이상. 빠르게 쓰려면 그래픽카드 메모리 10GB 이상 | 약 9.8GB 더 |
+
+사양은 어림값이고 실제 Windows PC에서 재지 않았습니다. 맥과 다른 점: Apple 받아쓰기·번역이 없어 실시간도 Whisper로 하고, 말하는 도중의 흐린 번역이 없습니다. 화자 구분은 같은 모델(CAM++, CPU)입니다.
+AMD·Intel 그래픽카드는 받아쓰기에 쓰지 않습니다. Claude·Codex 연결은 `claude.exe`·`codex.exe`로 설치한 것만 됩니다(npm의 `.cmd`는 안 됨).
+
+- **안 될 때**: 설치 폴더의 `data\run\*.log`와 `data\worker\worker.log`를 봅니다. 아이콘이 안 보이면 작업 표시줄의 `^`를 누릅니다.
+- **지우기**: 아이콘 메뉴에서 자동 실행을 끄고 [끄기], [앱 종료]를 누른 뒤 설치 폴더와 시작 메뉴의 "Voice Notes"를 지웁니다. 녹음도 그 폴더의 `data`에 있으니 필요하면 먼저 옮깁니다. Ollama는 [설정] → [앱]에서 지웁니다.
+- **시험**: `bench/scripts/win_check.py`(모델 없이 몇 초, 맥에서도 됨), `.github/workflows/windows.yml`(진짜 Windows에 설치해 봄)
 
 ### 메뉴 막대 앱
 
@@ -461,6 +491,8 @@ voice-notes/
 ├── install.sh                # 설치 (없는 것만 설치, --check는 살펴보기만)
 ├── menubar/                   # 메뉴 막대 앱 (Swift, ./vn.sh app으로 빌드)
 ├── vn.sh                     # 운영 스크립트 (워커 + docker compose + cloudflared)
+├── install.ps1, install.cmd   # Windows 설치 (-Check는 살펴보기만)
+├── win/                       # Windows에서만 쓰는 것: vn.py(켜고 끄기), run.py(서버·워커 실행), tunnel.py, tray.py(트레이 앱), pages.py(화면 글), 패키지 목록
 ├── docker-compose.yml
 ├── Dockerfile
 ├── .env.example
@@ -482,6 +514,7 @@ voice-notes/
 │   └── requirements.txt
 ├── worker/                    # [macOS 직접 실행] 추론 워커
 │   ├── app.py                 # /transcribe, /regroup, /cluster, /embed, /embed_spans, /partial, /vad, /langcheck, /speech, /llm, /progress/{job}, /health
+│   ├── engine.py              # Whisper 고르기: engine_mlx.py(맥) | engine_faster.py(Windows)
 │   ├── diarize.py             # 화자 분리 (CAM++/ECAPA 임베딩 + 군집화, 단어 단위 화자 매칭)
 │   ├── hallucination.py       # 무음에서 지어낸 조각 거르기 (Silero VAD)
 │   └── requirements.txt

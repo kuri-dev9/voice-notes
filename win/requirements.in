@@ -1,0 +1,25 @@
+# Windows에서 쓰는 패키지. 버전과 해시까지 고정한 목록은 requirements.txt (아래 명령으로 다시 만든다. 맥에서도 된다)
+#   uv pip compile win/requirements.in --python-platform x86_64-pc-windows-msvc --python-version 3.13 --only-binary :all: --generate-hashes --no-annotate -o win/requirements.txt
+# 웹 서버: 버전은 server/requirements.txt와 같게
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+python-multipart==0.0.20
+anthropic==0.125.0
+requests==2.32.3
+numpy==2.2.6
+httpx==0.28.1
+segno==1.6.6
+# 받아쓰기·화자 구분 (torch 없음)
+soundfile==0.14.0
+scikit-learn==1.9.1
+sherpa-onnx==2.0.3
+faster-whisper==1.2.1
+ctranslate2==4.9.2
+imageio-ffmpeg==0.8.2
+# 켜고 끄기, 트레이 앱, 주소 확인
+psutil==7.2.2
+pystray==0.19.5
+pillow==13.0.0
+dnspython==2.9.2
+# ctranslate2·onnxruntime이 쓰는 Visual C++ 런타임. python.exe 옆에만 놓는다 (관리자 권한이 필요한 설치 프로그램 대신)
+msvc-runtime==14.51.36231

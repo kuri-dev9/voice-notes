@@ -3,7 +3,7 @@
   python win\\vn.py start [--local]   관리 프로그램 -> 웹 서버 -> 외부 주소와 감시 (--local이면 외부 주소는 건드리지 않음)
   python win\\vn.py stop              외부 주소, 웹 서버, 워커, 관리 프로그램을 모두 끈다
   python win\\vn.py restart [--local] .env를 바꾼 뒤 다시 켠다 (외부 주소는 유지)
-  python win\\vn.py status | busy | url
+  python win\\vn.py status | busy | url | secure
   python win\\vn.py worker|manager start|stop|restart
   python win\\vn.py tunnel start|stop|restart|status
 """
@@ -104,10 +104,15 @@ def open_ollama() -> None:
         c.spawn([exe, "serve"], c.log_file("ollama"), env)
 
 
-def prepare() -> None:
+def secure() -> None:
+    """data 폴더(녹음, 비밀번호, 열쇠)와 .env를 이 사용자만 읽게"""
     c.RUN.mkdir(parents=True, exist_ok=True)
     if not all([c.private(c.DATA), c.private(ROOT / ".env")]):
         print("주의: 이 사용자만 읽게 하는 설정을 하지 못했어요 (data 폴더, .env)", file=sys.stderr)
+
+
+def prepare() -> None:
+    secure()
     open_ollama()
     start_manager()
     if c.read_json(c.DATA / "settings.json").get("worker_auto") is False:
@@ -171,6 +176,8 @@ def main(args: list[str]) -> None:
         main(["start", *rest])
     elif what == "status":
         status()
+    elif what == "secure":
+        secure()
     elif what == "busy":
         print(busy())
     elif what == "url":

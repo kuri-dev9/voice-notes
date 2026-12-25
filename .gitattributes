@@ -1,0 +1,3 @@
+install.cmd -text
+*.ico binary
+*.sh text eol=lf

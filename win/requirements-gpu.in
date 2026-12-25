@@ -1,0 +1,3 @@
+# NVIDIA 그래픽카드가 있을 때만 더 받는다. ctranslate2 4.9.2 휠에 든 cudnn64_9.dll과 같은 버전이어야 한다
+nvidia-cudnn-cu12==9.10.2.21
+nvidia-cublas-cu12==12.9.2.10

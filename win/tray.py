@@ -555,8 +555,9 @@ def check() -> None:
     assert len(app.phone.qr.find_all()) > 200, "QR이 그려지지 않음"
     app.icon.run_detached()
     time.sleep(1.5)
-    app.icon.visible = True
     app.icon._update_menu()
+    assert app.icon._menu_handle, "메뉴가 만들어지지 않음"
+    print("트레이 아이콘:", "보임" if app.icon.visible else "이 PC에는 작업 표시줄이 없어 확인 못 함")
     app.icon.stop()
     before = auto_on()
     set_auto(True)

@@ -64,6 +64,8 @@ def _find_cuda() -> None:
     if sys.platform == "win32":
         dirs = [str(p) for s in site.getsitepackages() for p in Path(s).glob("nvidia/*/bin")]
         os.environ["PATH"] = os.pathsep.join([*dirs, os.environ.get("PATH", "")])
+        for d in dirs:
+            os.add_dll_directory(d)
 
 
 def _open(name: str, device: str, kind: str):
