@@ -5,7 +5,7 @@ import UserNotifications
 
 /// 상태마다 말풍선에 붙는 표시가 다르다 (Icon.swift)
 enum State: Equatable {
-    case off, moving(String), ready, recording, processing(String), error(String)
+    case off, moving(String), ready, recording, translating, processing(String), error(String)
 
     var mark: Mark {
         switch self {
@@ -13,6 +13,7 @@ enum State: Equatable {
         case .moving: return .moving
         case .ready: return .ready
         case .recording: return .recording
+        case .translating: return .translating
         case .processing: return .processing
         case .error: return .error
         }
@@ -23,6 +24,7 @@ enum State: Equatable {
         case .moving(let s), .processing(let s): return s
         case .ready: return "준비됨"
         case .recording: return "녹음 중"
+        case .translating: return "번역 중"
         case .error(let s): return s
         }
     }
@@ -42,6 +44,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
     private var failed: String?          // 켜거나 끄지 못한 까닭
     private var misses = 0, unusable = 0 // 한 번 답이 없다고 바로 바꾸지 않는다
     private var asked = Date.distantPast, asking = false
+    private var view: (id: String, translate: Bool)?, viewing = false  // 지금 녹음이 번역 화면인가 (서버의 답)
     private var menuOpen = false
     private var lastURL: String?
     private(set) var want: Want?         // 서버가 준비되면 할 일
@@ -112,7 +115,19 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
                 draw()
             }
         }
+        lookView()
         draw()
+    }
+
+    /// 녹음하는 동안 2초마다 녹음 화면인지 번역 화면인지 묻는다 (도중에 바꿀 수 있다)
+    private func lookView() {
+        guard up, !viewing, server.work == .recording, let id = server.recording?.id else { return }
+        viewing = true
+        server.translating(id) { [self] on in
+            viewing = false
+            if let on { view = (id, on) }
+            draw()
+        }
     }
 
     /// 외부 주소를 켜 두었거나 녹음·처리하는 동안은 맥이 저절로 잠들지 않게 한다 (잠들면 휴대폰 녹음이 끊긴다).
@@ -167,7 +182,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
         if want != nil && !up { return .moving("화면을 기다리는 중") }
         if up {
             switch server.work {
-            case .recording: return .recording
+            case .recording:
+                guard let r = server.recording else { return .recording }
+                return (view?.id == r.id ? view!.translate : r.translate) ? .translating : .recording
+            case .finishing: return .processing("녹음을 마무리하는 중")
             case .processing(let s): return .processing(s)
             case .none: break
             }
@@ -268,7 +286,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
     @objc func stop() {
         let now: String
         switch server.work {
-        case .recording: now = "녹음하거나 마무리하는 중"
+        case .recording, .finishing: now = "녹음하거나 마무리하는 중"
         case .processing(let s): now = s
         case .none: now = ""
         }
@@ -285,7 +303,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
 
     // ---------- 외부 주소 ----------
     @objc func closeTunnel() {
-        if server.work == .recording && !ask("지금 녹음 중이에요. 외부 주소를 끌까요?", "휴대폰으로 녹음하고 있다면 거기서 끊겨요. 이 맥에서 하는 녹음은 그대로예요.", "외부 주소 끄기") { return }
+        if server.work.live && !ask(server.work == .finishing ? "녹음을 마무리하는 중이에요. 외부 주소를 끌까요?" : "지금 녹음 중이에요. 외부 주소를 끌까요?", "휴대폰으로 녹음하고 있다면 거기서 끊겨요. 이 맥에서 하는 녹음은 그대로예요.", "외부 주소 끄기") { return }
         run(["tunnel", "stop"], "외부 주소를 끄는 중") { [self] ok, text in
             lastURL = nil
             if !ok { tell("외부 주소를 끄지 못했어요", text) }

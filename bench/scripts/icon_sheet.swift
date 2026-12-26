@@ -2,7 +2,7 @@
 // 사용법: d=$(mktemp -d); cp bench/scripts/icon_sheet.swift $d/main.swift; swiftc menubar/Icon.swift $d/main.swift -o $d/sheet && $d/sheet <저장할 PNG>
 import AppKit
 
-let names: [(Mark, String)] = [(.off, "꺼짐"), (.ready, "준비됨"), (.moving, "켜고 끄는 중"), (.recording, "녹음 중"), (.processing, "처리 중"), (.error, "오류")]
+let names: [(Mark, String)] = [(.off, "꺼짐"), (.ready, "준비됨"), (.moving, "켜고 끄는 중"), (.recording, "녹음 중"), (.translating, "번역 중"), (.processing, "처리 중"), (.error, "오류")]
 func tinted(_ m: Mark, _ color: NSColor, _ scale: CGFloat) -> NSImage {  // macOS가 template을 칠하는 것처럼. scale: 18pt를 몇 배 화소로 그리나
     let src = markImage(m, nil), w = Int(21 * scale), h = Int(18 * scale)
     let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
@@ -10,14 +10,13 @@ func tinted(_ m: Mark, _ color: NSColor, _ scale: CGFloat) -> NSImage {  // macO
     NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
     let r = NSRect(x: 0, y: 0, width: w, height: h)
     src.draw(in: r)
-    color.set()
-    r.fill(using: .sourceIn)
+    if src.isTemplate { color.set(); r.fill(using: .sourceIn) }
     NSGraphicsContext.restoreGraphicsState()
     let out = NSImage(size: r.size)
     out.addRepresentation(rep)
     return out
 }
-let W = 1320, H = 1040
+let W = 1536, H = 1040
 let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: W, pixelsHigh: H, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
 NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
 let cg = NSGraphicsContext.current!

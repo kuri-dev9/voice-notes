@@ -1,0 +1,96 @@
+/* 시작 화면의 사용법 카드 (guide.js). 적어 둔 모습이 장면의 끝 그림이고, .play일 때만 거기까지 한 번 움직인다. 끝없이 도는 애니메이션은 쓰지 않는다 */
+.guide { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--border); }
+.gd-fold { display: inline-flex; align-items: center; gap: 7px; padding: 4px 0; border: none; background: none; color: var(--accent); font-size: 0.9375rem; }
+.gd-tri { width: 0; height: 0; border: 5px solid transparent; border-left: 8px solid currentColor; border-right: 0; }
+.gd-fold[aria-expanded=true] .gd-tri { transform: rotate(90deg); }
+.gd-chips { display: flex; gap: 6px; margin: 8px 0; }
+.gd-chip { position: relative; overflow: hidden; flex: 1 1 auto; min-height: 32px; padding: 4px 8px; border: 1px solid var(--border); border-radius: var(--pill); background: var(--card); color: var(--muted); font-size: max(12px, 0.8125rem); white-space: nowrap; }
+.gd-chip.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+.gd-chip i { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--accent); transform: scaleX(0); transform-origin: left; }
+.gd-stage { position: relative; overflow: hidden; height: 200px; border-radius: var(--rl); background: var(--sidebar); }
+.gd-st { position: absolute; left: 0; top: 0; width: 520px; height: 200px; transform-origin: 0 0; font-size: 15px; line-height: 1.5; }
+.gd-scene { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 14px; }
+.gd-text { margin: 8px 0 0; min-height: 3em; color: var(--muted); font-size: max(12px, 0.875rem); line-height: 1.5; }
+
+.gd-scene p { margin: 0; }
+.gd-in { display: inline-block; }
+.gd-row, .gd-two { display: flex; align-items: center; justify-content: center; gap: 16px; }
+.gd-col { display: flex; flex-direction: column; align-items: center; gap: 14px; width: 260px; }
+.gd-scene small { color: var(--muted); font-size: 13px; }
+.gd-btn { padding: 9px 18px; border-radius: 99px; background: var(--accent); color: #fff; font-weight: 600; text-align: center; white-space: nowrap; }
+.gd-btn.gd-full { width: 100%; }
+.gd-arrow { color: var(--muted); font-size: 20px; }
+
+/* a에서 b로 바뀌는 자리 */
+.swap { display: inline-grid; }
+.swap > span { grid-area: 1 / 1; }
+.swap > .a { opacity: 0; }
+.gd-btn.swap { background: var(--danger); }
+
+.gd-wave { display: flex; align-items: center; gap: 4px; height: 36px; }
+.gd-wave i { width: 4px; border-radius: 4px; background: var(--accent); }
+.gd-lines { display: flex; flex-direction: column; gap: 8px; width: 300px; padding: 12px 16px; border-radius: 14px; background: var(--card); }
+.gd-lines.talk { gap: 10px; }
+.gd-lines.talk p { display: flex; align-items: center; }
+.gd-lines.talk b { min-width: 64px; margin-right: 4px; font-size: 13px; }
+.gd-lines.talk p::before { content: ""; flex: none; width: 10px; height: 10px; margin-right: 7px; border-radius: 50%; background: #0066cc; }
+.gd-lines.talk .s2::before { background: #c2570c; }
+.gd-lines.big { width: 320px; gap: 12px; }
+.gd-lines.big small, .gd-lines.big strong { display: block; }
+.gd-lines.big strong { font-size: 18px; line-height: 1.4; }
+
+.gd-paper { display: flex; flex-direction: column; gap: 3px; width: 190px; padding: 12px 14px; border-radius: 12px; background: var(--card); font-size: 13px; }
+.gd-paper b { color: var(--accent); font-size: 12px; }
+.gd-paper.gray { width: 76px; gap: 9px; }
+.gd-paper.gray i { height: 5px; border-radius: 3px; background: var(--border); }
+.gd-paper.gray i:nth-child(even) { width: 65%; }
+
+.gd-qrbox { position: relative; overflow: hidden; width: 124px; height: 124px; padding: 8px; border-radius: 12px; background: #fff; }
+.gd-qr { display: block; width: 100%; height: 100%; fill: #1d1d1f; }
+.gd-scan { position: absolute; left: 8px; right: 8px; top: 8px; height: 3px; border-radius: 3px; background: var(--accent); opacity: 0; }
+.gd-phone { display: flex; flex-direction: column; justify-content: center; gap: 8px; width: 116px; height: 168px; padding: 12px 10px; border: 4px solid #1d1d1f; border-radius: 20px; background: var(--card); }
+.gd-phone small { color: var(--text); font-size: 12px; font-weight: 600; }
+.gd-phone i { height: 16px; border: 1px solid var(--border); border-radius: 5px; }
+.gd-phone .gd-btn { padding: 7px 0; font-size: 12px; }
+
+.gd-select { width: 100%; padding: 9px 14px; border: 1px solid var(--border); border-radius: 11px; background: var(--card); }
+.gd-two.mix { gap: 10px; }
+.gd-src { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.gd-meet { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; width: 76px; height: 60px; padding: 6px; border-radius: 10px; background: #1d1d1f; }
+.gd-meet i { border-radius: 4px; background: #8e8e93; }
+.gd-meet i:first-child { background: #7fd1b0; }
+.gd-mic { display: grid; place-items: center; width: 60px; height: 60px; border-radius: 50%; background: var(--card); }
+.gd-mic svg { width: 28px; fill: var(--accent); }
+.gd-out { padding: 14px 10px; border-radius: 12px; background: var(--card); color: var(--accent-text); font-size: 14px; white-space: nowrap; }
+
+.gd-tabs { position: relative; display: grid; grid-template-columns: 1fr 1fr; width: 200px; padding: 4px; border-radius: 99px; background: var(--seg); text-align: center; }
+.gd-tabs b { position: relative; padding: 5px 0; font-weight: 600; }
+.gd-knob { position: absolute; left: 4px; top: 4px; bottom: 4px; width: 96px; border-radius: 99px; background: var(--card); }
+.gd-track { display: flex; width: 100%; height: 12px; overflow: hidden; border-radius: 12px; background: var(--border); }
+.gd-track i { flex: 1; background: #0066cc; transform-origin: left; }
+.gd-track .t { background: #0b7552; }
+
+/* 움직임: 모두 한 번만 */
+.play .gd-chip.on i { animation: gd-grow var(--sec) linear; }
+.play .gd-in { animation: gd-in .35s ease-out var(--d, 0s) backwards; }
+.play .swap > .a { animation: gd-out .25s ease var(--d, .7s) backwards; }
+.play .swap > .b { animation: gd-fade .25s ease var(--d, .7s) backwards; }
+.play .gd-btn.swap { animation: gd-tap .3s ease .45s, gd-blue .25s ease .7s backwards; }
+.play .tap { animation: gd-tap .3s ease var(--d); }
+.play .gd-wave i { animation: gd-wave .5s ease-in-out var(--d) 5 alternate backwards; }
+.play .gd-scan { animation: gd-scan 1.3s ease-in-out .3s; }
+.play .gd-knob { animation: gd-knob 3s ease; }
+.play .gd-track i { animation: gd-grow .9s linear backwards; }
+.play .gd-track .t { animation-delay: .9s; }
+.play .gd-track .last { animation-delay: 1.8s; }
+@keyframes gd-in { from { opacity: 0; transform: translateY(6px); } }
+@keyframes gd-fade { from { opacity: 0; } }
+@keyframes gd-out { from { opacity: 1; } }
+@keyframes gd-tap { 50% { transform: scale(.93); } }
+@keyframes gd-blue { from { background: var(--accent); } }
+@keyframes gd-wave { from { transform: scaleY(.25); } }
+@keyframes gd-scan { 0%, 100% { opacity: 1; transform: none; } 50% { opacity: 1; transform: translateY(105px); } }
+@keyframes gd-knob { 0%, 28% { transform: none; } 34%, 58% { transform: translateX(96px); } 64%, 100% { transform: none; } }
+@keyframes gd-grow { from { transform: scaleX(0); } }
+@media (prefers-reduced-motion: reduce) { .guide *, .guide *::before { animation: none !important; } }
+@media (max-width: 860px) { .gd-chip { min-height: 44px; } }
