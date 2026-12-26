@@ -1,8 +1,8 @@
 // 아이콘은 하나다: public/icon.svg. 앱 아이콘과 휴대폰용 PNG는 그 파일을 그대로 그리고, 메뉴 막대는 같은 좌표의 말풍선을 한 가지 색으로 그린다.
 import AppKit
 
-/// 메뉴 막대 아이콘의 상태. 말풍선은 그대로 두고 오른쪽 아래의 작은 표시 모양으로 나눈다 (색으로 나누지 않는다)
-enum Mark: CaseIterable { case off, ready, moving, recording, processing, error }
+/// 메뉴 막대 아이콘의 상태. 오른쪽 아래의 작은 표시 모양으로 나누고, 녹음 중(파랑)과 번역 중(초록)만 바탕색을 깐다
+enum Mark: CaseIterable { case off, ready, moving, recording, translating, processing, error }
 
 /// icon.svg의 말풍선. 좌표는 원본 그대로(위가 0)
 private func bubble() -> CGPath {
@@ -24,8 +24,49 @@ private func bubble() -> CGPath {
     return p
 }
 
+/// 채운 말풍선. 소리 막대 세 개는 뚫는다
+private func fullBubble(_ c: CGContext) {
+    c.addPath(bubble()); c.fillPath()
+    c.setBlendMode(.clear)
+    for (x, y, h) in [(352, 408, 120), (478, 348, 240), (604, 388, 160)] as [(CGFloat, CGFloat, CGFloat)] {
+        c.addPath(CGPath(roundedRect: CGRect(x: x, y: y, width: 68, height: h), cornerWidth: 34, cornerHeight: 34, transform: nil))
+    }
+    c.fillPath()
+}
+
+/// 녹음 중·번역 중: 웹 화면과 같은 색(public/index.html의 #0066cc, #0b7552) 바탕에 흰 말풍선과 빨간 점.
+/// 크기는 다른 상태와 같아 옆 아이콘이 밀리지 않는다. 색을 그대로 보이려고 template으로 두지 않는다
+private func liveImage(_ mark: Mark, _ says: String?) -> NSImage {
+    let img = NSImage(size: NSSize(width: 21, height: 18), flipped: true) { _ in
+        guard let c = NSGraphicsContext.current?.cgContext else { return false }
+        let back = mark == .recording ? CGColor(srgbRed: 0, green: 0.4, blue: 0.8, alpha: 1) : CGColor(srgbRed: 11 / 255, green: 117 / 255, blue: 82 / 255, alpha: 1)
+        let white = CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
+        c.setFillColor(back)
+        c.addPath(CGPath(roundedRect: CGRect(x: 0, y: 0, width: 21, height: 18), cornerWidth: 5, cornerHeight: 5, transform: nil)); c.fillPath()
+        c.beginTransparencyLayer(auxiliaryInfo: nil)
+        c.setFillColor(white)
+        let k: CGFloat = 0.0255
+        c.saveGState()
+        c.translateBy(x: 2.6 - 232 * k, y: 2.2 - 268 * k)
+        c.scaleBy(x: k, y: k)
+        fullBubble(c)
+        c.restoreGState()
+        c.endTransparencyLayer()
+        // 빨간 점: 흰 테두리, 그 바깥은 바탕색으로 조금 띄워 흰 말풍선과 나눈다
+        for (r, color) in [(5, back), (4.2, white), (3, CGColor(srgbRed: 0.9, green: 0.1, blue: 0.13, alpha: 1))] as [(CGFloat, CGColor)] {
+            c.setFillColor(color)
+            c.fillEllipse(in: CGRect(x: 16 - r, y: 13 - r, width: 2 * r, height: 2 * r))
+        }
+        return true
+    }
+    img.isTemplate = false
+    img.accessibilityDescription = says
+    return img
+}
+
 /// 메뉴 막대용 template 이미지 (21×18pt). 밝고 어두운 화면에 맞는 색은 macOS가 칠한다
 func markImage(_ mark: Mark, _ says: String?) -> NSImage {
+    if mark == .recording || mark == .translating { return liveImage(mark, says) }
     let img = NSImage(size: NSSize(width: 21, height: 18), flipped: true) { _ in
         guard let c = NSGraphicsContext.current?.cgContext else { return false }
         c.beginTransparencyLayer(auxiliaryInfo: nil)  // 뚫는 곳이 뒤 바탕까지 지우지 않게
@@ -40,12 +81,7 @@ func markImage(_ mark: Mark, _ says: String?) -> NSImage {
             c.addPath(bubble()); c.clip()
             c.addPath(bubble()); c.setLineWidth(2 * 1.4 / k); c.strokePath()
         } else {
-            c.addPath(bubble()); c.fillPath()
-            c.setBlendMode(.clear)
-            for (x, y, h) in [(352, 408, 120), (478, 348, 240), (604, 388, 160)] as [(CGFloat, CGFloat, CGFloat)] {
-                c.addPath(CGPath(roundedRect: CGRect(x: x, y: y, width: 68, height: h), cornerWidth: 34, cornerHeight: 34, transform: nil))
-            }
-            c.fillPath()
+            fullBubble(c)
         }
         c.restoreGState()
         badge(mark, c)
@@ -57,14 +93,13 @@ func markImage(_ mark: Mark, _ says: String?) -> NSImage {
     return img
 }
 
-/// 오른쪽 아래 표시: 모래시계(켜고 끄는 중), 동그라미(녹음 중), 점 세 개(처리 중), 느낌표 세모(오류). 둘레는 조금 비워 말풍선과 떼어 놓는다
+/// 오른쪽 아래 표시: 모래시계(켜고 끄는 중), 점 세 개(처리 중), 느낌표 세모(오류). 둘레는 조금 비워 말풍선과 떼어 놓는다
 private func badge(_ mark: Mark, _ c: CGContext) {
     let p = CGMutablePath()
     func line(_ xy: [(CGFloat, CGFloat)]) { p.addLines(between: xy.map { CGPoint(x: $0.0, y: $0.1) }); p.closeSubpath() }
     switch mark {
-    case .off, .ready: return
+    case .off, .ready, .recording, .translating: return
     case .moving: line([(14.2, 10.6), (20.2, 10.6), (17.8, 14), (20.2, 17.4), (14.2, 17.4), (16.6, 14)])
-    case .recording: p.addEllipse(in: CGRect(x: 13.3, y: 10.6, width: 7, height: 7))
     case .processing: for x in [10.6, 14.2, 17.8] as [CGFloat] { p.addEllipse(in: CGRect(x: x, y: 13.8, width: 2.6, height: 2.6)) }
     case .error: line([(16.4, 9.2), (20.7, 17.3), (12.1, 17.3)])
     }

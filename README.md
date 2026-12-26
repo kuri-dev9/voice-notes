@@ -305,7 +305,7 @@ curl -fsSL https://raw.githubusercontent.com/kuri-dev9/voice-notes/main/install.
 
 `./vn.sh app`이 이 맥에서 빌드해 `~/Applications/Voice Notes.app`에 넣습니다(`install.sh`가 마지막에 부름). 소스는 `menubar/`입니다.
 
-아이콘은 모든 곳에서 `public/icon.svg` 하나입니다. 메뉴 막대에서는 같은 말풍선을 한 가지 색으로 그리고 상태는 오른쪽 아래 표시로 나눕니다(`menubar/Icon.swift`).
+아이콘은 모든 곳에서 `public/icon.svg` 하나입니다. 메뉴 막대에서는 같은 말풍선을 한 가지 색으로 그리고 상태는 오른쪽 아래 표시로 나눕니다(`menubar/Icon.swift`). 녹음 중은 파란 바탕, 번역 중은 초록 바탕에 빨간 점이 붙습니다. 주황색 마이크는 macOS가 띄우는 표시라 앱에서 끌 수 없습니다.
 원본을 바꾸면 `VoiceNotes --touch-icon public/icon.svg public/apple-touch-icon.png`로 휴대폰용 PNG도 새로 만듭니다.
 
 | 말풍선 | 상태 |
