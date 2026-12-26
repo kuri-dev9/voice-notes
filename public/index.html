@@ -34,7 +34,7 @@
   .btn-primary:hover:not(:disabled) { background: var(--accent-text); }
   .btn-text { border-color: transparent; background: none; padding: 6px 8px; color: var(--muted); }
   .btn.recording, .btn.recording:hover:not(:disabled) { background: var(--danger); border-color: var(--danger); color: #fff; }
-  .btn.danger { color: var(--danger); }
+  .btn.danger, .trash .trash-all { color: var(--danger); }
   .link { border: none; background: none; padding: 0; color: inherit; text-decoration: underline; text-underline-offset: 3px; }
   .empty-hint, .status-text, .sub { color: var(--muted); font-size: max(12px, 0.8125rem); }
 
@@ -85,6 +85,9 @@
   .trash.open { background: #f3e4e2; border-color: #dfc6c3; }
   .trash.open .trash-btn { font-weight: 600; color: #7a2a22; background: none; }
   .trash.open .trash-body { grid-template-rows: 1fr; }
+  .trash-top { display: flex; align-items: center; gap: 8px; padding: 8px 8px 4px 0; }
+  .trash-top .trash-note { flex: 1; min-width: 0; }
+  .trash .trash-all { flex: 0 0 auto; padding: 5px 12px; font-size: 0.875rem; }
   .trash-list { max-height: 36vh; overflow-y: auto; padding: 4px; }
   .trash-list .hist-item:hover { background: #ead5d2; }
   .trash .meta, .trash .trash-note, .trash .hi-more, .trash .empty-hint { color: #5f5452; }
@@ -823,7 +826,7 @@
     .player .pl-bar { flex: 1; }
   }
 </style>
-<link rel="stylesheet" href="guide.css?v=20261231d">
+<link rel="stylesheet" href="guide.css?v=20261231e">
 </head>
 <body>
 <input type="file" class="upload-input" accept="audio/*,video/*,.m4a,.aac,.3gp,.3gpp,.amr,.mp3,.wav,.flac,.ogg,.oga,.opus,.webm,.mp4,.m4v,.mov,.mkv,.avi,.wma,.caf,.aiff,.aif" hidden>
@@ -848,7 +851,7 @@
     <!-- 휴지통: 머리를 누르면 아래에서 위로 펼쳐진다 -->
     <section class="trash">
       <button class="trash-btn" aria-expanded="false" aria-controls="trash-body"><span class="trash-name">휴지통</span><span class="trash-x" hidden>닫기</span></button>
-      <div class="trash-body" id="trash-body" inert><div class="trash-in"><div class="trash-note">⋯에서 되살리거나 완전히 지울 수 있어요.</div><div class="trash-list"></div></div></div>
+      <div class="trash-body" id="trash-body" inert><div class="trash-in"><div class="trash-top"><div class="trash-note">⋯에서 되살리거나 완전히 지울 수 있어요.</div><button class="btn danger trash-all" hidden>모두 지우기</button></div><div class="trash-list"></div></div></div>
     </section>
   </aside>
   <div class="side-back"></div>
@@ -993,14 +996,14 @@
 <button class="toast" hidden></button>
 
 <!-- v는 화면을 크게 바꿨을 때 올린다 (브라우저에 남은 옛 JS가 새 화면과 섞이지 않게) -->
-<script src="speakers.js?v=20261231d"></script>
-<script src="calendar.js?v=20261231d"></script>
-<script src="app.js?v=20261231d"></script>
-<script src="summary.js?v=20261231d"></script>
-<script src="sumedit.js?v=20261231d"></script>
-<script src="share.js?v=20261231d"></script>
-<script src="settings.js?v=20261231d"></script>
-<script src="voices.js?v=20261231d"></script>
-<script src="guide.js?v=20261231d"></script>
+<script src="speakers.js?v=20261231e"></script>
+<script src="calendar.js?v=20261231e"></script>
+<script src="app.js?v=20261231e"></script>
+<script src="summary.js?v=20261231e"></script>
+<script src="sumedit.js?v=20261231e"></script>
+<script src="share.js?v=20261231e"></script>
+<script src="settings.js?v=20261231e"></script>
+<script src="voices.js?v=20261231e"></script>
+<script src="guide.js?v=20261231e"></script>
 </body>
 </html>

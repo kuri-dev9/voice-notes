@@ -1682,7 +1682,7 @@ async function safeFetchJson(url, options, retries = 2) {
       const contentType = res.headers.get("content-type") || "";
       if (!contentType.includes("application/json")) throw new Error("일시적 연결 문제");
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "요청 실패");
+      if (!res.ok) throw Object.assign(new Error(data.detail || "요청 실패"), { status: res.status });
       return data;
     } catch (e) {
       if (i === retries) throw e;
@@ -2752,6 +2752,7 @@ function drawLists() {
   listSelect.hidden = listHead.querySelector(".list-more").hidden = !userLists.length;
   listSelect.innerHTML = rows.map(r => `<option value="${r.id}"${listFilter === r.id ? " selected" : ""}>${escapeHtml(r.name)} (${r.n})</option>`).join("");
   trashBtn.querySelector(".trash-name").textContent = gone ? `휴지통 (${gone})` : "휴지통";
+  trashAllBtn.hidden = !gone;
   listRowsEl.innerHTML = userLists.map(l => `<div class="list-row" data-list="${l.id}">${escapeHtml(l.name)}</div>`).join("");
   listRowsEl.querySelectorAll(".list-row").forEach(dropTarget);
 }
@@ -2779,6 +2780,27 @@ function dropTarget(el) {
   });
 }
 dropTarget(trashBtn);
+// 휴지통 비우기: 물어볼 때 보이던 것만 하나씩 지운다 (서버가 휴지통에 있는 것만 받는다). 못 지운 것은 남는다
+const trashAllBtn = document.querySelector(".trash-all");
+trashAllBtn.addEventListener("click", async () => {
+  const gone = allItems.filter(i => i.deleted_at);
+  if (!gone.length || !confirm(`휴지통의 녹음 ${gone.length}개를 완전히 지울까요? 녹음 파일과 받아쓴 글, 요약이 모두 지워지고 되돌릴 수 없어요.`)) return;
+  trashAllBtn.disabled = true;
+  let left = 0;
+  for (const [n, i] of gone.entries()) {
+    trashAllBtn.textContent = `${n + 1}/${gone.length} 지우는 중`;
+    try {
+      await safeFetchJson(`/api/recordings/${i.id}`, { method: "DELETE" }, 0);
+    } catch (e) {
+      if (e.status !== 404) { left++; continue; }  // 이미 없는 것은 지워진 것으로 본다
+    }
+    if (viewedId === i.id) renderResult({});
+  }
+  trashAllBtn.disabled = false;
+  trashAllBtn.textContent = "모두 지우기";
+  setStatus(left ? `${gone.length - left}개를 지웠고 ${left}개는 못 지웠어요` : `${gone.length}개를 완전히 지웠어요`);
+  loadHistory();
+});
 // 휴지통은 회의 목록을 그대로 둔 채 왼쪽 맨 아래에서 위로 펼쳐진다
 trashBtn.addEventListener("click", () => {
   trashOpen = !trashOpen;
