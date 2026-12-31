@@ -280,7 +280,12 @@ def part3():
     A.settings.engines = lambda order=None: [A.settings.Engine("ollama", "fake-model", "http://127.0.0.1:9")]
     tap("글과 통역 보기"); see("끝난 녹음의 글을 다시 봄", "발표 자료부터"); shot("note")
     ok("휴대폰의 소리를 들을 수 있음", find("휴대폰에 저장된 소리 듣기", 3) is not None)
-    tap("휴대폰에 저장된 소리 듣기"); see("소리를 틂", "멈추기"); tap("멈추기")
+    # 재생 막대가 계속 움직이는 동안에는 uiautomator가 화면을 읽지 못한다: 소리가 나는지는 시스템에 묻고, 같은 자리를 눌러 멈춘다
+    uid = re.search(r"uid:(\d+)", shell(f"pm list packages -U {P}")).group(1)
+    playing = lambda: [x.strip() for x in shell("dumpsys audio").splitlines() if "AudioPlaybackConfiguration" in x and f"u/pid:{uid}/" in x and "state:started" in x]
+    x, y = find("휴대폰에 저장된 소리 듣기"); ok("틀기 전에는 조용함", not playing()); shell(f"input tap {x} {y}")
+    ok("소리를 틂", until(playing, 8), [l for l in shell("dumpsys audio").splitlines() if "u/pid" in l][-5:]); shot("play")
+    shell(f"input tap {x} {y}"); ok("다시 누르면 멈춤", until(lambda: not playing(), 5)); see("단추가 돌아옴", "휴대폰에 저장된 소리 듣기")
     tap("요약"); see("아직 요약이 없음", "아직 요약이 없어요"); tap("요약 만들기")
     see("어디서 만드는지 알려 줌", "밖으로 나가지 않아요"); shot("engine"); tap("만들기")
     see("만드는 중", "요약을 만드는 중"); see("다 만들면 저절로 보임", "가짜 간략이에요", 25); see("상세도 보임", "가짜 상세예요"); shot("summary")
