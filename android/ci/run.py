@@ -218,7 +218,11 @@ def part1():
     s = start(); rid = s.id
     see("보내는 중 표시", "노트북으로 보내는 중"); time.sleep(4)
     see("받은 글이 보임", "발표 자료부터"); shot("rec")
-    s._level_check, s.quiet = (lambda: None), True; see("소리가 작다고 알림", "소리가 작아요"); shot("quiet")
+    s._level_check, s.quiet = (lambda: None), True
+    # 에뮬레이터 마이크가 0만 내면 앱은 더 급한 "소리가 안 들어와요"를 먼저 보여 준다: 그때는 그 안내가 나오는지 본다
+    if find("소리가 작아요", 12, True): ok("소리가 작다고 알림", True)
+    else: see("소리가 작다고 알림 (마이크가 0만 내서 안 들어온다는 안내로 확인)", "마이크에서 소리가 안 들어와요")
+    shot("quiet")
     s.quiet = False; time.sleep(1.5); ok("괜찮아지면 안내가 사라짐", find("소리가 작아요", 1, True) is None)
     print(shell(f"dumpsys activity services {P} | grep -m1 isForeground=true").strip()[:60])
     shell("input keyevent KEYCODE_SLEEP"); time.sleep(2)

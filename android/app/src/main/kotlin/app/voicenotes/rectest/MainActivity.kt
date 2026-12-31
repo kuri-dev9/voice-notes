@@ -44,6 +44,8 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import kotlin.concurrent.thread
 
+private const val CLOCK = 52f       // main.xml의 시간 글씨 크기
+
 class MainActivity : Activity() {
     private val ui = Handler(Looper.getMainLooper())
     private val store by lazy { Store(this) }
@@ -147,6 +149,9 @@ class MainActivity : Activity() {
         val origin = net.origin
         val ready = origin != null && net.auth() != null
         if (s == State.REC) set(R.id.clock, fmtClock(sec))
+        // 번역하는 동안에는 시간과 주소를 줄여 번역 자리를 넓힌다
+        val wide = s == State.REC && mode == "translate"
+        v<TextView>(R.id.clock).let { val z = if (wide) 28f else CLOCK; if (it.tag != z) { it.tag = z; it.textSize = z } }
         set(R.id.now, when {
             s == State.IDLE -> if (ready) "화면을 꺼도 녹음하고 노트북으로 보내요" else "노트북에 연결하지 않으면\n휴대폰에만 저장돼요"
             s == State.SAVING -> "저장하고 있어요"
@@ -173,6 +178,7 @@ class MainActivity : Activity() {
             l == Link.GONE && s == State.REC -> "연결이 오래 끊겨 노트북이 먼저 마무리했어요. 녹음을 마친 뒤 전체 소리를 올릴 수 있어요."
             else -> Uri.parse(origin).host ?: ""
         })
+        show(R.id.linkNote, !(wide && l == Link.ON && Live.server == null))
         show(R.id.login, origin != null && !ready && busy == null)
         show(R.id.scan, !ready && busy == null)
         show(R.id.paste, !ready && busy == null)
@@ -235,11 +241,14 @@ class MainActivity : Activity() {
                 if (draft.isNotEmpty()) add(tail(draft, 90) + "\n", big(), ForegroundColorSpan(gray))
                 if (now.isNotEmpty()) add(tail(now, 90) + "\n", ForegroundColorSpan(gray))
             }
-            rows.reversed().forEachIndexed { i, r ->
+            val latest = rows.indexOfLast { it.tr != null }
+            for (i in rows.indices.reversed()) {
+                val r = rows[i]
                 if (t.isNotEmpty()) t.append("\n")
-                val spans = listOfNotNull(if (i == 0 || i == 1 && now.isNotEmpty()) big() else null, if (r.soft) ForegroundColorSpan(gray) else null).toTypedArray()
-                add(tail(r.tr ?: r.text, 120) + "\n", *spans)
-                if (r.tr != null) add(tail(r.text, 90) + "\n", ForegroundColorSpan(gray))
+                // 크게 보이는 것은 가장 최근 번역 하나. 번역이 없는 말(한국어)은 짧게 작은 글씨로 두어 번역을 밀어내지 않는다
+                if (r.tr == null) { add(tail(r.text, 60) + "\n", ForegroundColorSpan(gray)); continue }
+                add(tail(r.tr, 120) + "\n", *listOfNotNull(if (i == latest) big() else null, if (r.soft) ForegroundColorSpan(gray) else null).toTypedArray())
+                add(tail(r.text, 60) + "\n", ForegroundColorSpan(gray))
             }
             while (t.isNotEmpty() && t[t.length - 1] == '\n') t.delete(t.length - 1, t.length)
         } else {
