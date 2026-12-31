@@ -316,6 +316,11 @@ def part3():
     ok("노트북 소리가 짧으면 휴대폰에 그대로 둠", len(phone()) == 1, phone())
     A.read_meta = real; A.patch_meta(rid, duration=s.total / 16000)
     ok("맞는 것을 확인하면 지움", until(lambda: not phone(), 70), phone())
+    # 노트북에서 소리만 지운 녹음이면 휴대폰의 마지막 소리를 지우지 않는다
+    s = start(); rid = s.id; time.sleep(6); A.read_meta = lambda: [{**m, "audio_deleted": "x"} if m["id"] == rid else m for m in real()]
+    tap("중지"); ok("마무리됨", until(lambda: rid not in A.SESSIONS, 60)); see("저장했다고 알림", "노트북에 저장했어요", 20); time.sleep(8)
+    ok("노트북에 소리가 없으면 휴대폰에 그대로 둠", len(phone()) == 1, phone()); A.read_meta = real
+    tap("휴대폰에 남은 소리 지우기"); see("지우기 전에 확인되지 않았다고 알림", "확인되지 않았어요"); shot("only"); tap("취소")
 
 
 def part2():

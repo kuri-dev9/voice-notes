@@ -44,17 +44,16 @@ class Store(private val ctx: Context) {
     /** 다 보낸 뒤에도 소리를 휴대폰에 남긴다 */
     var keep: Boolean get() = prefs.getBoolean("keep", false); set(x) = prefs.edit().putBoolean("keep", x).apply()
 
-    /** 노트북이 다 받은 소리. 남기기를 켜지 않았으면 지울 차례에 넣는다 */
-    fun sent(j: Job) = synchronized(LOCK) {
+    /** 다 보낸 소리: 노트북에 온전히 있는지 확인할 차례에 넣는다. 확인하기 전에는 노트북에 있다고 보지 않는다 */
+    fun check(j: Job) = synchronized(LOCK) {
         val id = j.recId
-        if (id != null) prefs.edit().putStringSet("sent", sent() + j.uri).apply { if (!keep) putString("clear", clears().filter { it.uri != j.uri }.plus(Clear(id, j.uri, j.size, j.upload != null)).let(::clearsText)) }.commit()
+        if (id != null) prefs.edit().putString("clear", clearsText(clears().filter { it.uri != j.uri } + Clear(id, j.uri, j.size, j.upload != null))).commit()
     }
+    /** 노트북에 온전히 있는 것을 확인했다 */
+    fun safe(uri: String) = synchronized(LOCK) { prefs.edit().putStringSet("sent", sent() + uri).commit() }
     private fun sent(): Set<String> = prefs.getStringSet("sent", null) ?: setOf()
     fun clears(): List<Clear> = clearsOf(prefs.getString("clear", null) ?: "[]")
-    /** 지울 차례에서 뺀다. gone: 노트북에 없는 소리로 표시한다 */
-    fun unclear(c: Clear, gone: Boolean = false) = synchronized(LOCK) {
-        prefs.edit().putString("clear", clearsText(clears().filter { it.uri != c.uri })).apply { if (gone) putStringSet("sent", sent() - c.uri) }.commit()
-    }
+    fun unclear(c: Clear) = synchronized(LOCK) { prefs.edit().putString("clear", clearsText(clears().filter { it.uri != c.uri })).commit() }
     /** [나중에 보내기]를 누른 녹음: 저절로 다시 보내지 않는다 */
     var later: String? get() = prefs.getString("later", null); set(x) = prefs.edit().putString("later", x).apply()
 

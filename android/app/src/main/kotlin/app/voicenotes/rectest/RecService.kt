@@ -346,7 +346,7 @@ class RecService : Service() {
 
     /** 다 보냈다: 노트북에 저장된 것을 확인하고 휴대폰의 소리를 지운다. 지금 확인하지 못하면 앱 화면이 이어서 한다 */
     private fun clear(j: Job) {
-        store.sent(j)
+        store.check(j)
         for (i in 0 until 5) { if (quit) return; tidy(store, net); if (store.clears().isEmpty()) return; Thread.sleep(1000) }
     }
 

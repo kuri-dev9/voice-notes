@@ -54,6 +54,8 @@ class PastTest {
         assertFalse(at("""{"id":"a","status":"done","duration":9.0}""")); assertFalse(at("""{"id":"a","status":"finishing","duration":10.0}"""))
         assertFalse(at("""{"id":"a","status":"done","duration":null}""")); assertFalse(at("""{"id":"b","status":"done","duration":10.0}""")); assertFalse(at("{}"))
         assertTrue(holds(JSONObject("""{"id":"a","status":"converting"}"""), c.copy(up = true)))
+        for (gone in listOf("true", "\"2026-12-31T00:00:00+00:00\"")) for (up in listOf(true, false)) assertFalse(holds(JSONObject("""{"id":"a","status":"done","duration":10.0,"audio_deleted":$gone}"""), c.copy(up = up)))
+        assertTrue(at("""{"id":"a","status":"done","duration":10.0,"audio_deleted":null}"""))
         assertEquals(listOf(c, c.copy(up = true)), clearsOf(clearsText(listOf(c, c.copy(up = true))))); assertEquals("24MB", fmtSize(23_900_000)); assertEquals("1MB 미만", fmtSize(10))
     }
     @Test fun 까닭() {
