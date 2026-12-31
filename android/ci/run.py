@@ -36,8 +36,6 @@ A.auth.set_password(PW)
 _login = A.auth.login
 A.auth.login = lambda p: (lambda t: (t and tokens.append(t), t)[1])(_login(p))
 A.convert_upload = lambda rec_id, orig: A.patch_meta(rec_id, status="recorded", duration=1.0)
-A.settings.engines = lambda order=None: [A.settings.Engine("ollama", "fake-model", "http://127.0.0.1:9")]
-
 
 def fake_summary(rec_id, what="both", tz=-540, job=None):
     time.sleep(10)
@@ -268,6 +266,8 @@ def part1():
 def part3():
     """끝난 녹음을 휴대폰에서 다시 보고 요약하고 치운다"""
     connect(); s = start(); rid = s.id; time.sleep(12); tap("중지"); ok("마무리됨", until(lambda: rid not in A.SESSIONS, 60)); same("짧은 녹음", rid)
+    # 녹음이 끝난 뒤에 켠다: 미리 켜 두면 마무리하면서 저절로 요약한다
+    A.settings.engines = lambda order=None: [A.settings.Engine("ollama", "fake-model", "http://127.0.0.1:9")]
     tap("글과 통역 보기"); see("끝난 녹음의 글을 다시 봄", "발표 자료부터"); shot("note")
     ok("휴대폰의 소리를 들을 수 있음", find("휴대폰에 저장된 소리 듣기", 3) is not None)
     tap("휴대폰에 저장된 소리 듣기"); see("소리를 틂", "멈추기"); tap("멈추기")

@@ -28,8 +28,6 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import kotlin.concurrent.thread
 
-private const val CLOCK = 52f       // main.xml의 시간 글씨 크기
-
 class MainActivity : Page() {
     private lateinit var sound: Sound
     private var pick = Pick()
@@ -117,13 +115,14 @@ class MainActivity : Page() {
         val origin = net.origin
         val ready = origin != null && net.auth() != null
         if (s == State.REC) set(R.id.clock, fmtClock(sec))
-        // 번역하는 동안에는 시간과 주소를 줄여 번역 자리를 넓힌다
+        // 번역하는 동안에는 시간을 상태 줄에 합치고 주소와 소리 막대를 숨기고 단추를 낮춰, 통역 자리를 넓힌다
         val wide = s == State.REC && mode == "translate"
-        v<TextView>(R.id.clock).let { val z = if (wide) 28f else CLOCK; if (it.tag != z) { it.tag = z; it.textSize = z } }
+        show(R.id.clock, !wide)
         val sending = wide && l == Link.ON && Live.server == null
-        if (keep != wide) { keep = wide; if (wide) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); v<TextView>(R.id.now).minLines = if (wide) 1 else 2 }      // 들고 보는 동안 꺼지지 않게
+        if (keep != wide) { keep = wide; if (wide) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); v<TextView>(R.id.now).minLines = if (wide) 1 else 2
+            v<View>(R.id.go).apply { layoutParams = layoutParams.apply { height = ((if (wide) 52 else 68) * resources.displayMetrics.density).toInt() } } }      // 들고 보는 동안 꺼지지 않게
         show(R.id.linkCard, !sending)
-        set(R.id.now, when {
+        set(R.id.now, (if (wide) fmtClock(sec) + " · " else "") + when {
             s == State.IDLE -> if (ready) "화면을 꺼도 녹음하고 노트북으로 보내요" else "노트북에 연결하지 않으면\n휴대폰에만 저장돼요"
             s == State.SAVING -> "저장하고 있어요"
             s == State.SENDING -> if (Live.progress >= 0) "전체 소리를 올리는 중 ${Live.progress}%" else if (l == Link.ON) "남은 소리를 보내고 있어요" else "휴대폰에는 저장했어요\n노트북과 연결을 기다리는 중이에요"
@@ -134,7 +133,7 @@ class MainActivity : Page() {
             sending -> "노트북으로 보내는 중 · 화면을 꺼도 돼요"
             else -> (if (Live.rms < Meter.QUIET) "지금은 조용해요" else "소리가 들어와요") + "\n화면을 꺼도 돼요"
         })
-        show(R.id.level, s == State.REC)
+        show(R.id.level, s == State.REC && !wide)
         if (s == State.REC) v<ProgressBar>(R.id.level).progress = bar(Live.rms)
         set(R.id.link, busy ?: when {
             origin == null -> "노트북에 연결해 주세요"
