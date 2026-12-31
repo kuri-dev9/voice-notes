@@ -2976,7 +2976,8 @@ async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_
             if msg["type"] == "websocket.disconnect":
                 raise WebSocketDisconnect()
             if msg.get("bytes"):
-                sess.feed(msg["bytes"])
+                if sess.ws is ws:  # 새 연결로 바뀐 뒤에 온 옛 연결의 소리는 버린다 (received부터 다시 보내므로 두 번 들어간다)
+                    sess.feed(msg["bytes"])
             elif msg.get("text"):
                 data = json.loads(msg["text"])
                 if data.get("type") == "light":
