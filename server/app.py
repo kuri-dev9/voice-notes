@@ -2896,10 +2896,10 @@ async def ticker(sess: StreamSession) -> None:
         try:
             if changed or sess.take_tr_dirty():
                 await ws.send_json(sess.update_message())
-            if sess.activity != getattr(sess, "activity_sent", None):
+            if (sess.activity, sess.quiet) != getattr(sess, "activity_sent", None):
                 # 받아쓰는 중 / 조용함: 화면이 가만히 있지 않고 듣고 있다는 걸 보여 준다
-                sess.activity_sent = sess.activity
-                await ws.send_json({"type": "state", "state": sess.activity})
+                sess.activity_sent = (sess.activity, sess.quiet)
+                await ws.send_json({"type": "state", "state": sess.activity, "quiet": sess.quiet})  # quiet: 말소리가 작다
             if sess.total != acked:
                 acked = sess.total
                 await ws.send_json({"type": "ack", "received": sess.total})
