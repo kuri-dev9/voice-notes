@@ -15,6 +15,8 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioFormat
+import android.net.ConnectivityManager
+import android.net.Network
 import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioRecordingConfiguration
@@ -37,7 +39,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
-enum class State { IDLE, REC, SAVING }
+enum class State { IDLE, REC, SAVING, SENDING }
 
 /** 화면이 보는 지금 상태 */
 object Live {
@@ -47,6 +49,11 @@ object Live {
     @Volatile var zero = 0.0            // 0만 이어진 시간(초)
     @Volatile var silenced = false
     @Volatile var notice: String? = null
+    @Volatile var link = Link.OFF
+    @Volatile var server: String? = null       // 노트북이 알린 말
+    @Volatile var lines = listOf<Line>()
+    @Volatile var open = ""
+    @Volatile var progress = -1                 // 파일로 올리는 중이면 %
 }
 
 class RecService : Service() {
@@ -63,34 +70,48 @@ class RecService : Service() {
     private var offSince = 0L
     private var offTotal = 0L
     private var listening = false
+    private val net by lazy { Net(this) }
+    @Volatile private var sender: Sender? = null
+    @Volatile private var job: Job? = null
+    @Volatile private var quit = false
+    private var network: Network? = null
 
     override fun onBind(i: Intent?): IBinder? = null
 
     override fun onStartCommand(i: Intent?, flags: Int, id: Int): Int {
         when (i?.action) {
-            START -> if (Live.state == State.IDLE && worker == null) begin()
-            STOP -> if (worker != null) end("[중지]를 눌렀음") else stopSelf()
+            START -> if (Live.state == State.IDLE && worker == null) begin(State.REC) { record(i.getStringExtra("mode") ?: "notes", i.getStringExtra("langs") ?: "ko") }
+            SEND -> if (Live.state == State.IDLE && worker == null) begin(State.SENDING) { sendRest() }
+            UPLOAD -> if (Live.state == State.IDLE && worker == null) begin(State.SENDING) { upload() }
+            MODE -> change(i.getStringExtra("mode")!!, i.getStringExtra("langs")!!)
+            LATER -> { quit = true; if (Live.state == State.SENDING) sender?.giveUp() }
+            WAKE -> sender?.ring()
+            STOP -> if (Live.state == State.REC && worker != null) end("[중지]를 눌렀음") else if (worker == null) stopSelf()
             else -> if (worker == null) stopSelf()
         }
         return START_NOT_STICKY      // 마이크 서비스는 뒤에서 저절로 다시 시작할 수 없다. 끊기면 다음에 열 때 알린다
     }
 
-    private fun begin() {
+    private fun begin(first: State, work: () -> Unit) {
         begin = SystemClock.elapsedRealtime()
         Live.since = begin; Live.notice = null; Live.zero = 0.0; Live.rms = 0.0; Live.silenced = false
+        Live.lines = listOf(); Live.open = ""; Live.server = null; Live.progress = -1; Live.link = Link.OFF
+        quit = false; stopAt = 0; stopWhy = ""; silences.set(0); offSince = 0; offTotal = 0; opened = 0; sender = null; job = null; shownMode = "notes"
         try {
+            Live.state = first
             val n = note()
             if (Build.VERSION.SDK_INT >= 30) startForeground(NOTE, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE) else startForeground(NOTE, n)
         } catch (e: Exception) {
             Log.e(TAG, "서비스를 시작하지 못함", e)
-            Live.notice = "녹음을 시작하지 못했어요 (${e.javaClass.simpleName}). 앱 화면을 연 채로 다시 눌러 주세요."
+            Live.state = State.IDLE
+            Live.notice = "시작하지 못했어요 (${e.javaClass.simpleName}). 앱 화면을 연 채로 다시 눌러 주세요."
             stopSelf()
             return
         }
-        Live.state = State.REC
+        try { getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(online) } catch (e: Exception) { Log.w(TAG, "네트워크 상태를 못 봄", e) }
         @SuppressLint("WakelockTimeout")   // 녹음이 끝나면 clean()에서 반드시 푼다
         wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VoiceNotesTest:rec").apply { setReferenceCounted(false); acquire() }
-        worker = thread(name = "rec") { try { record() } catch (e: Throwable) { Log.e(TAG, "녹음 오류", e); Live.notice = e.message ?: e.javaClass.simpleName } finally { ui.post { clean() } } }
+        worker = thread(name = "rec") { try { work() } catch (e: Throwable) { Log.e(TAG, "녹음 오류", e); Live.notice = e.message ?: e.javaClass.simpleName } finally { ui.post { clean() } } }
     }
 
     private fun end(why: String) {
@@ -103,6 +124,8 @@ class RecService : Service() {
 
     private fun clean() {
         unlisten()
+        try { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(online) } catch (_: Exception) { }
+        network = null
         wake?.let { if (it.isHeld) it.release() }
         wake = null
         worker = null
@@ -115,6 +138,7 @@ class RecService : Service() {
     override fun onTaskRemoved(i: Intent?) { log("최근 앱에서 밀어냄 (녹음은 이어짐)") }
 
     override fun onDestroy() {
+        sender?.giveUp()
         if (worker != null) { log("시스템이 서비스를 끝냄"); end("시스템이 서비스를 끝냄"); worker?.join(3000) }
         wake?.let { if (it.isHeld) it.release() }
         unlisten()
@@ -135,17 +159,18 @@ class RecService : Service() {
         return r
     }
 
+    @Volatile private var opened = 0L      // 막혔던 마이크가 풀린 때
     private val silent = object : AudioManager.AudioRecordingCallback() {
         override fun onRecordingConfigChanged(c: List<AudioRecordingConfiguration>) {
             val s = c.any { it.clientAudioSessionId == rec?.audioSessionId && it.isClientSilenced }
             if (s == Live.silenced) return
             Live.silenced = s
-            if (s) silences.incrementAndGet()
+            if (s) silences.incrementAndGet() else opened = SystemClock.elapsedRealtime()
             log(if (s) "마이크가 막힘 (전화나 다른 앱)" else "마이크가 다시 열림")
         }
     }
 
-    private fun record() {
+    private fun record(mode: String, langs: String) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
         if (store.free() < NEED) error("저장 공간이 모자라요. 100MB 넘게 비운 뒤 다시 해 주세요.")
         var r = open()
@@ -155,6 +180,15 @@ class RecService : Service() {
             x to (try { WavOut(contentResolver.openFileDescriptor(x.first, "rw")!!) } catch (e: Exception) { store.discard(x.first); throw e })
         } catch (e: Exception) { r.release(); throw e }
         ui.post { if (stopAt == 0L) listen() }
+        shownMode = mode
+        val j = Job(made.first.toString(), made.second, mode, langs)
+        job = j
+        store.job = j
+        val pcm = PcmIn(out.copy)
+        val closed = java.util.concurrent.atomic.AtomicBoolean()
+        val s = Sender(net, j, pcm::read, { out.data }, closed::get, { store.job = j }, ::linked, ::log)
+        sender = s
+        val sending = thread(name = "send") { try { s.run() } catch (e: Throwable) { Log.e(TAG, "보내기 오류", e); log("보내기 오류 ${e.javaClass.simpleName}") } }
         val battery0 = battery()
         val setting = setting()
         log("녹음 시작 · 배터리 ${battery0}% · ${heat()} · $setting")
@@ -200,9 +234,15 @@ class RecService : Service() {
             if (n > 0) {
                 if (first == 0L) first = now
                 m.read(now, b, n)
+                Tap.mark(b, n, m.frames - n)
                 Live.rms = m.rms; Live.zero = m.zeroNow
                 if (!q.offer(if (n == CHUNK) b else b.copyOf(n))) m.drop(n)
                 val t = now / 1_000_000
+                // 통화가 끝났는데도 0만 들어오면 마이크를 새로 연다 (한 번 막힐 때마다 한 번)
+                if (opened > 0 && !Live.silenced && t - opened > 4000) {
+                    if (m.zeroNow > 3) { log("막힘이 풀렸는데 소리가 없어 마이크를 다시 엶"); r.release(); r = open(); ts0 = null }
+                    opened = 0
+                }
                 if (t >= stamp) {
                     stamp = t + 10_000
                     val x = AudioTimestamp()
@@ -231,7 +271,11 @@ class RecService : Service() {
         writer.join()
         try { out.close() } catch (e: Exception) { Log.e(TAG, "닫기 오류", e) }
 
+        j.size = out.data
+        closed.set(true)
+        s.ring()
         if (out.data == 0L) {
+            s.giveUp(); sending.join(); pcm.close(); store.job = null
             store.discard(made.first)
             if (Live.notice == null) Live.notice = "마이크에서 소리를 하나도 받지 못했어요."
             return
@@ -261,6 +305,64 @@ class RecService : Service() {
         }
         store.done(made.first, made.second, sum, why, text)
         Log.i(TAG, "끝: $sum")
+        sent(s, sending, j, pcm)
+    }
+
+    /** 녹음은 저장됐다. 남은 소리를 마저 보내고 결과를 적는다 */
+    private fun sent(s: Sender, t: Thread, j: Job, pcm: PcmIn) {
+        if (t.isAlive) { Live.state = State.SENDING; renote() }
+        t.join()
+        pcm.close()
+        sender = null
+        if (net.origin == null && j.recId == null) return
+        store.append("\n[노트북으로 보내기]\n" + when (j.state) { "DONE" -> "모두 보냄"; "GONE" -> "앞부분만 보냄"; "UNSENT" -> "보내지 못함"; else -> "보내다 멈춤" } +
+            " · 노트북이 받은 소리 ${f(j.acked / 2.0 / RATE)}초 / ${f(j.size / 2.0 / RATE)}초 · 끊긴 횟수 ${s.cuts}" + (if (s.odd > 0) " · 이상한 답 ${s.odd}" else "") + "\n")
+        Log.i(TAG, "보내기: ${j.state}")
+    }
+
+    /** 앱이 꺼졌거나 미뤄 둔 녹음의 나머지 */
+    private fun sendRest() {
+        val j = store.job ?: return
+        val (fd, n) = store.open(j.uri) ?: run { Live.notice = "휴대폰에 저장된 소리 파일을 찾지 못했어요."; store.job = null; return }
+        val pcm = PcmIn(fd)
+        j.size = n
+        job = j
+        val s = Sender(net, j, pcm::read, { n }, { true }, { store.job = j }, ::linked, ::log)
+        sender = s
+        sent(s, thread(name = "send") { s.run() }, j, pcm)
+    }
+
+    private fun upload() {
+        val j = store.job ?: return
+        val fd = store.open(j.uri)?.first ?: run { Live.notice = "휴대폰에 저장된 소리 파일을 찾지 못했어요."; store.job = null; return }
+        val ch = java.io.FileInputStream(fd.fileDescriptor).channel
+        Live.progress = 0
+        val ok = fd.use { uploadAll(net, j, { at, b -> ch.read(java.nio.ByteBuffer.wrap(b), at) }, it.statSize, { quit }, { store.job = j }) { p -> Live.progress = p } }
+        Live.progress = -1
+        if (ok) { j.state = "DONE"; store.job = j; store.append("\n[노트북으로 보내기]\n전체 소리를 파일로 올림\n") }
+        else if (!quit) Live.notice = "다 올리지 못했어요. 연결을 확인하고 다시 눌러 주세요. 올린 데부터 이어서 올려요."
+    }
+
+    private fun change(mode: String, langs: String) {
+        val j = job ?: return
+        if (Live.state != State.REC) return
+        val at = (SystemClock.elapsedRealtime() - begin) / 1000.0
+        sender?.change(mode, langs, at)
+        // 아직 붙기 전이면 처음 화면 그대로 시작하고, 붙은 뒤 그 자리부터 바꾼다
+        log(if (mode == "translate") "번역으로 바꿈" else "녹음으로 바꿈")
+        if (j.recId != null) { j.mode = mode; j.langs = langs }
+        shownMode = mode
+        renote()
+    }
+    private var shownMode = "notes"
+
+    private fun linked(l: Link) { Live.link = l; ui.post { renote() } }
+    private fun renote() { if (worker != null) getSystemService(NotificationManager::class.java).notify(NOTE, note()) }
+    private val online = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(n: Network) {      // 와이파이 ↔ LTE: 옛 연결을 기다리지 않고 바로 새로 붙는다
+            if (network != null && network != n) sender?.retryNow() else sender?.ring()
+            network = n
+        }
     }
 
     private fun f(x: Double) = String.format(Locale.US, "%.2f", x)
@@ -320,12 +422,14 @@ class RecService : Service() {
     private fun openApp() = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
 
     private fun note(): Notification {
-        val stop = PendingIntent.getService(this, 1, Intent(this, RecService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
+        val stop = PendingIntent.getService(this, 1, Intent(this, RecService::class.java).setAction(if (Live.state == State.REC) STOP else LATER), PendingIntent.FLAG_IMMUTABLE)
+        val rec = Live.state == State.REC
         val b = Notification.Builder(this, channel("rec", "녹음 중", NotificationManager.IMPORTANCE_LOW))
-            .setSmallIcon(R.drawable.ic_stat).setColor(getColor(R.color.blue)).setContentTitle("녹음 중").setContentText("화면을 꺼도 이어져요")
-            .setWhen(System.currentTimeMillis()).setShowWhen(true).setUsesChronometer(true).setOngoing(true).setOnlyAlertOnce(true)
+            .setSmallIcon(R.drawable.ic_stat).setColor(getColor(if (shownMode == "translate") R.color.green else R.color.blue)).setContentTitle(if (rec) if (shownMode == "translate") "번역 중" else "녹음 중" else "노트북으로 보내는 중")
+            .setContentText(when { !rec -> "녹음은 끝났고 휴대폰에 저장했어요"; Live.link == Link.ON -> "노트북으로 보내는 중"; Live.link == Link.OFF -> "휴대폰에 저장 중"; Live.link == Link.GONE -> "휴대폰에만 저장 중"; Live.link == Link.LOGIN -> "다시 로그인해 주세요 · 휴대폰에 저장 중"; else -> "연결을 기다리는 중 · 휴대폰에 저장 중" })
+            .setWhen(System.currentTimeMillis() - (SystemClock.elapsedRealtime() - begin)).setShowWhen(rec).setUsesChronometer(rec).setOngoing(true).setOnlyAlertOnce(true)
             .setVisibility(Notification.VISIBILITY_PUBLIC).setCategory(Notification.CATEGORY_SERVICE).setContentIntent(openApp())
-            .addAction(Notification.Action.Builder(null, "중지", stop).build())
+            .addAction(Notification.Action.Builder(null, if (rec) "중지" else "나중에 보내기", stop).build())
         if (Build.VERSION.SDK_INT >= 31) b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
         return b.build()
     }
@@ -341,6 +445,11 @@ class RecService : Service() {
     companion object {
         const val START = "start"
         const val STOP = "stop"
+        const val SEND = "send"
+        const val UPLOAD = "upload"
+        const val MODE = "mode"
+        const val LATER = "later"
+        const val WAKE = "wake"
         const val NOTE = 1
         const val CHUNK = RATE / 10
         const val NEED = 100L shl 20

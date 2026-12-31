@@ -1,0 +1,40 @@
+package app.voicenotes.rectest
+
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ProtoTest {
+    @Test fun 주소() {
+        assertEquals("https://a-b-c.trycloudflare.com", readAddress(" https://A-b-c.trycloudflare.com/ \n").first)
+        assertEquals("https://10.0.2.2:9443", readAddress("https://10.0.2.2:9443").first)
+        for (bad in listOf("http://a.trycloudflare.com", "https://user@a.com", "https://a.com/login", "https://a.com?x=1", "안녕", "", "ftp://a.com", "https://localhost:8095", "javascript:alert(1)", "https://a.com\\@b.com")) {
+            val (ok, why) = readAddress(bad)
+            assertNull(bad, ok); assertNotNull(bad, why)
+        }
+        assertTrue(readAddress("https://github.com/x/y/releases/download/t/voice-notes.apk").second!!.contains("설치하는 QR"))
+    }
+    @Test fun 로그인_답() {
+        assertEquals("abcdefghijklmnopqrstuvwxyz_-1", sessionOf(listOf("x=1", "__Host-vn=abcdefghijklmnopqrstuvwxyz_-1; Max-Age=1; Path=/; Secure; HttpOnly")))
+        assertNull(sessionOf(listOf("__Host-vn=; Path=/")))
+        assertEquals("비밀번호가 맞지 않아요.", loginError("<form><p class=\"e\" role=\"alert\">비밀번호가 맞지 않아요.</p></form>"))
+    }
+    private fun up(from: Int, vararg t: String) = JSONObject("""{"from":$from,"lines":[${t.joinToString(",") { "{\"speaker\":2,\"text\":\"$it\",\"tr\":null}" }}],"open":{"speaker":null,"text":"말"},"tentative":"하는 중"}""")
+    @Test fun 글_이어_붙이기() {
+        val l = Lines()
+        l.update(up(0, "가", "나")); l.update(up(1, "나나", "다"))
+        assertEquals(listOf("가", "나나", "다"), l.last(9).map { it.text })
+        l.update(up(9, "빠짐")); assertEquals(3, l.size)
+        assertEquals("말 하는 중", l.open); assertEquals("화자 2", l.last(1)[0].who); assertNull(l.last(1)[0].tr)
+        l.update(JSONObject("""{"from":3,"lines":[{"speaker":1,"text":"Hi","tr":"안녕"}],"names":{"1":"가나"},"open":{},"tentative":null}"""))
+        assertEquals(Line("가나", "Hi", "안녕"), l.last(1)[0]); assertEquals("", l.open)
+        l.update(up(0)); assertEquals(0, l.size)
+    }
+    @Test fun 다시_붙기() {
+        assertEquals(0L, retryWait(0)); assertEquals(1000L, retryWait(1)); assertEquals(5000L, retryWait(7)); assertEquals(15000L, retryWait(99))
+        assertEquals("ko,ja,en", plainLangs("translate", "ko,en")); assertEquals("ko", plainLangs("notes", "ko"))
+    }
+}

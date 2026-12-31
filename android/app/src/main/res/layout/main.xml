@@ -1,27 +1,57 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/root" android:layout_width="match_parent" android:layout_height="match_parent" android:clipToPadding="false" android:fillViewport="true">
-    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="20dp">
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/root"
+    android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical">
 
-        <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="화면 끄고 녹음 시험" android:textColor="@color/ink" android:textSize="24sp" android:textStyle="bold" android:accessibilityHeading="true" />
-        <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:text="[녹음 시작]을 누르고 화면을 끈 채 30분 두세요. 다시 열어 [중지]를 누르면 빠진 소리가 있는지 알려 줘요. 소리는 이 휴대폰에만 저장돼요." android:textColor="@color/gray" android:textSize="15sp" />
-
-        <TextView android:id="@+id/notice" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="14dp" android:background="@drawable/card" android:padding="14dp" android:textColor="@color/red" android:textSize="15sp" android:visibility="gone" />
-
-        <TextView android:id="@+id/clock" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="22dp" android:fontFeatureSettings="tnum" android:gravity="center" android:text="0:00" android:textColor="@color/ink" android:textSize="56sp" />
-        <TextView android:id="@+id/now" android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center" android:minLines="2" android:textColor="@color/gray" android:textSize="15sp" />
-        <Button android:id="@+id/go" android:layout_width="match_parent" android:layout_height="64dp" android:layout_marginTop="8dp" android:backgroundTint="@color/blue" android:text="녹음 시작" android:textColor="#ffffff" android:textSize="20sp" android:textStyle="bold" />
-
-        <LinearLayout android:id="@+id/result" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="20dp" android:background="@drawable/card" android:orientation="vertical" android:padding="16dp" android:visibility="gone">
-            <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="지난 시험 결과" android:textColor="@color/gray" android:textSize="14sp" />
-            <TextView android:id="@+id/summary" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:textColor="@color/ink" android:textSize="21sp" android:textStyle="bold" />
-            <TextView android:id="@+id/why" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:textColor="@color/ink" android:textSize="15sp" />
-            <Button android:id="@+id/play" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="10dp" android:minHeight="48dp" android:text="들어 보기" />
-            <SeekBar android:id="@+id/seek" android:layout_width="match_parent" android:layout_height="48dp" android:contentDescription="들을 곳 고르기" android:visibility="gone" />
-            <Button android:id="@+id/copy" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp" android:text="결과 복사" />
+    <LinearLayout android:id="@+id/head" android:layout_width="match_parent" android:layout_height="wrap_content" android:background="@color/blue" android:gravity="center" android:padding="12dp">
+        <LinearLayout android:layout_width="280dp" android:layout_height="wrap_content" android:background="@drawable/tabs" android:padding="3dp">
+            <Button android:id="@+id/tabNotes" style="@style/Tab" android:text="녹음" />
+            <Button android:id="@+id/tabTr" style="@style/Tab" android:text="번역" />
         </LinearLayout>
-
-        <Button android:id="@+id/battery" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="16dp" android:minHeight="48dp" android:text="배터리 설정 열기" />
-        <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="처음에는 배터리 설정을 바꾸지 말고 시험해 주세요. 소리가 빠지면 앱 정보의 [배터리]에서 &quot;제한 없음&quot;으로 바꾸고 다시 해 봐요." android:textColor="@color/gray" android:textSize="14sp" />
     </LinearLayout>
-</ScrollView>
+
+    <ScrollView android:id="@+id/scroll" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:clipToPadding="false">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="20dp">
+
+            <TextView android:id="@+id/notice" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="12dp" android:background="@drawable/card" android:padding="14dp" android:textColor="@color/red" android:textSize="15sp" android:visibility="gone" />
+
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:background="@drawable/card" android:orientation="vertical" android:padding="14dp">
+                <TextView android:id="@+id/link" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="@color/ink" android:textSize="17sp" android:textStyle="bold" />
+                <TextView android:id="@+id/linkNote" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:textColor="@color/gray" android:textSize="14sp" />
+                <Button android:id="@+id/login" style="@style/Plain" android:text="비밀번호 넣기" />
+                <Button android:id="@+id/scan" style="@style/Plain" android:text="노트북 QR 찍기" />
+                <Button android:id="@+id/paste" style="@style/Plain" android:text="주소 붙여넣기" />
+                <Button android:id="@+id/forget" style="@style/Plain" android:text="연결 바꾸기" />
+            </LinearLayout>
+
+            <Spinner android:id="@+id/langs" android:layout_width="match_parent" android:layout_height="52dp" android:layout_marginTop="12dp" android:background="@drawable/card" android:contentDescription="언어" android:paddingStart="6dp" android:paddingEnd="6dp" />
+
+            <!-- 1초마다 바뀌는 시간은 화면 읽기 프로그램이 되풀이해 읽지 않게 한다. 상태 글은 아래 now가 알린다 -->
+            <TextView android:id="@+id/clock" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="14dp" android:fontFeatureSettings="tnum" android:gravity="center" android:importantForAccessibility="no" android:text="0:00" android:textColor="@color/ink" android:textSize="52sp" />
+            <TextView android:id="@+id/now" android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center" android:minLines="2" android:textColor="@color/gray" android:textSize="15sp" />
+            <Button android:id="@+id/go" style="@style/Plain" android:layout_height="68dp" android:background="@drawable/pill" android:text="녹음 시작" android:textColor="#ffffff" android:textSize="20sp" android:textStyle="bold" />
+            <Button android:id="@+id/later" style="@style/Plain" android:text="나중에 보내기" android:visibility="gone" />
+
+            <TextView android:id="@+id/text" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="16dp" android:background="@drawable/card" android:lineSpacingMultiplier="1.15" android:padding="14dp" android:textColor="@color/ink" android:textSize="17sp" android:visibility="gone" />
+
+            <LinearLayout android:id="@+id/rest" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="16dp" android:background="@drawable/card" android:orientation="vertical" android:padding="14dp" android:visibility="gone">
+                <TextView android:id="@+id/restText" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="@color/ink" android:textSize="16sp" />
+                <Button android:id="@+id/send" style="@style/Plain" />
+                <Button android:id="@+id/leave" style="@style/Plain" android:text="휴대폰에만 두기" />
+            </LinearLayout>
+
+            <LinearLayout android:id="@+id/result" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="16dp" android:background="@drawable/card" android:orientation="vertical" android:padding="14dp" android:visibility="gone">
+                <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="지난 녹음" android:textColor="@color/gray" android:textSize="14sp" />
+                <TextView android:id="@+id/summary" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:textColor="@color/ink" android:textSize="18sp" android:textStyle="bold" />
+                <Button android:id="@+id/play" style="@style/Plain" android:text="들어 보기" />
+                <SeekBar android:id="@+id/seek" android:layout_width="match_parent" android:layout_height="48dp" android:contentDescription="들을 곳 고르기" android:visibility="gone" />
+                <Button android:id="@+id/more" style="@style/Plain" android:text="자세히" />
+                <LinearLayout android:id="@+id/detail" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:visibility="gone">
+                    <TextView android:id="@+id/why" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="10dp" android:textColor="@color/gray" android:textIsSelectable="true" android:textSize="13sp" />
+                    <Button android:id="@+id/copy" style="@style/Plain" android:text="결과 복사" />
+                    <Button android:id="@+id/battery" style="@style/Plain" android:text="배터리 설정 열기" />
+                    <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="소리가 빠질 때만 앱 정보의 [배터리]에서 &quot;제한 없음&quot;으로 바꿔 보세요." android:textColor="@color/gray" android:textSize="13sp" />
+                </LinearLayout>
+            </LinearLayout>
+        </LinearLayout>
+    </ScrollView>
+</LinearLayout>

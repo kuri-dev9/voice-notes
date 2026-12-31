@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches: [android]
-    paths: ['android/**', .github/workflows/android.yml]
+    paths: ['android/**', server/app.py, .github/workflows/android.yml]
 permissions:
   contents: read
 concurrency:
@@ -23,24 +23,40 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - name: Throwaway certificate     # 에뮬레이터 시험에만 쓰고 하루 뒤 못 쓰게 된다. 올리는 앱(release)에는 들어가지 않는다
+        run: |
+          mkdir -p tls android/app/src/ci/res/raw
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=voice-notes-ci' -keyout ca.key -out android/app/src/ci/res/raw/ci_ca.pem -addext basicConstraints=critical,CA:TRUE 2>/dev/null
+          openssl req -newkey rsa:2048 -nodes -subj '/CN=10.0.2.2' -keyout tls/key.pem -out s.csr 2>/dev/null
+          printf 'subjectAltName=IP:10.0.2.2\nextendedKeyUsage=serverAuth\n' > s.ext
+          openssl x509 -req -in s.csr -CA android/app/src/ci/res/raw/ci_ca.pem -CAkey ca.key -CAcreateserial -days 1 -extfile s.ext -out tls/cert.pem 2>/dev/null
+          rm ca.key
       - name: Build     # Gradle은 러너에 든 것을 쓴다
-        run: gradle -p android --no-daemon --stacktrace testDebugUnitTest lintDebug assembleDebug
+        run: gradle -p android --no-daemon --stacktrace testCiUnitTest lintRelease assembleRelease assembleCi
       - name: Permissions
         run: |
-          apk=android/app/build/outputs/apk/debug/app-debug.apk
+          apk=android/app/build/outputs/apk/release/app-release.apk
           tool=$(ls -d "$ANDROID_HOME"/build-tools/36.* | sort -V | tail -1)
           "$tool/aapt2" dump badging "$apk" | grep -E '^(package|minSdk|sdkVersion|targetSdk|uses-permission|application-label:)'
           got=$("$tool/aapt2" dump permissions "$apk" | grep -o "android.permission.[A-Z_]*" | sort -u | tr '\n' ' ')
-          want='android.permission.FOREGROUND_SERVICE android.permission.FOREGROUND_SERVICE_MICROPHONE android.permission.POST_NOTIFICATIONS android.permission.RECORD_AUDIO android.permission.WAKE_LOCK '
+          # 사용자에게 묻는 권한은 마이크와 알림뿐이다. DYNAMIC_RECEIVER…는 앱 안에서만 쓰는 이름이다
+          want='android.permission.ACCESS_NETWORK_STATE android.permission.FOREGROUND_SERVICE android.permission.FOREGROUND_SERVICE_MICROPHONE android.permission.INTERNET android.permission.POST_NOTIFICATIONS android.permission.RECORD_AUDIO android.permission.WAKE_LOCK '
           [ "$got" = "$want" ] || { echo "permissions: $got"; exit 1; }
           "$tool/apksigner" verify "$apk"
-          mkdir out && cp "$apk" out/voice-notes-test.apk
+          if "$tool/aapt2" dump badging "$apk" | grep -q application-debuggable; then echo 'debuggable'; exit 1; fi
+          if unzip -l "$apk" | grep -q ci_ca; then echo 'test certificate in the app'; exit 1; fi
+          mkdir out ci && cp "$apk" out/voice-notes-test.apk && cp android/app/build/outputs/apk/ci/app-ci.apk ci/ && cp -r tls ci/
           cd out && sha256sum voice-notes-test.apk | tee voice-notes-test.apk.sha256
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: apk
           retention-days: 7
           path: out/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ci
+          retention-days: 1
+          path: ci/
       - name: Reports
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
@@ -50,8 +66,12 @@ jobs:
           if-no-files-found: ignore
           path: android/app/build/reports/
   emulator:
-    name: Record with the screen off
+    name: Emulator ${{ matrix.part }}
     needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]     # 1: 연결, 화면 끄기, 끊김, 바꾸기  2: 만료, 강제 종료, 전화, 늦은 재연결
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -62,6 +82,14 @@ jobs:
         with:
           name: apk
           path: out
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: ci
+          path: ci
+      - name: Server
+        run: |
+          mv ci/tls tls
+          python3 -m venv .venv && .venv/bin/pip install -q -r server/requirements.txt
       - name: KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -74,11 +102,11 @@ jobs:
           profile: pixel_7
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
-          script: bash android/ci/emulator.sh out/voice-notes-test.apk emu || { adb logcat -d -t 3000 > emu/logcat.txt; exit 1; }
+          script: .venv/bin/python android/ci/run.py ${{ matrix.part }} ci/app-ci.apk out/voice-notes-test.apk emu
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: always()
         with:
-          name: emulator
+          name: emulator-${{ matrix.part }}
           retention-days: 7
           if-no-files-found: ignore
           path: emu/
@@ -92,7 +120,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      TAG: android-test-1
+      TAG: android-test-2
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
@@ -102,13 +130,13 @@ jobs:
         run: |
           (cd out && sha256sum -c voice-notes-test.apk.sha256)
           {
-            echo '안드로이드에서 **화면을 끄고 녹음이 이어지는지만** 보는 시험용 앱이에요. Voice Notes 본 프로그램이 아니고, 인터넷 권한이 없어요.'
+            echo '휴대폰 화면을 꺼도 녹음하고, **내 노트북의 Voice Notes로 실시간으로 보내는** 안드로이드 시험용 앱이에요. 노트북에 Voice Notes가 켜져 있고 외부 주소와 비밀번호가 있어야 해요. 소리는 휴대폰에 먼저 저장돼요.'
             echo
             echo '휴대폰에서 아래 `voice-notes-test.apk`를 눌러 받아요 (Android 10 이상).'
-            echo '새 시험판은 서명이 달라 먼저 깐 앱을 지워야 깔릴 수 있어요. 녹음한 소리(Music/VoiceNotes)는 앱을 지워도 남아요.'
+            echo 'android-test-1과는 다른 앱이라 그대로 깔려요. 옛 시험용 앱은 지워도 돼요. 다음 시험판은 서명이 달라 이 앱을 먼저 지워야 깔릴 수 있어요. 녹음한 소리(Music/VoiceNotes)는 앱을 지워도 남아요.'
             echo
             echo "SHA-256: \`$(cut -d' ' -f1 out/voice-notes-test.apk.sha256)\`"
             echo "커밋: ${GITHUB_SHA}"
           } > notes.md
           if gh release view "$TAG" >/dev/null 2>&1; then gh release delete "$TAG" --yes --cleanup-tag; sleep 3; fi
-          gh release create "$TAG" out/voice-notes-test.apk out/voice-notes-test.apk.sha256 --target "$GITHUB_SHA" --title '안드로이드 녹음 시험판 1' --notes-file notes.md --prerelease --latest=false
+          gh release create "$TAG" out/voice-notes-test.apk out/voice-notes-test.apk.sha256 --target "$GITHUB_SHA" --title '안드로이드 앱 시험판 2' --notes-file notes.md --prerelease --latest=false

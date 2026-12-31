@@ -35,6 +35,19 @@ class Store(private val ctx: Context) {
     val lastWhy get() = prefs.getString("lastWhy", "")!!
     val lastReport get() = if (report.exists()) report.readText() else ""
 
+    /** 노트북으로 보낼 녹음. 앱이 꺼져도 어디까지 보냈는지 남는다 */
+    var job: Job?
+        get() = prefs.getString("job", null)?.let { try { Job.of(it) } catch (_: Exception) { null } }
+        set(j) { prefs.edit().apply { if (j == null) remove("job") else putString("job", j.json()) }.commit() }
+    var mode: String get() = prefs.getString("mode", "notes")!!; set(x) = prefs.edit().putString("mode", x).apply()
+    fun langs(mode: String) = prefs.getString("langs_$mode", null) ?: if (mode == "translate") "ko,en" else "ko"
+    fun setLangs(mode: String, x: String) = prefs.edit().putString("langs_$mode", x).apply()
+
+    /** 끝난 녹음을 읽는다. 소리만(머리 44바이트를 빼고) */
+    fun open(uri: String): Pair<ParcelFileDescriptor, Long>? = try {
+        ctx.contentResolver.openFileDescriptor(Uri.parse(uri), "r")?.let { it to (it.statSize - WAV_HEAD).coerceAtLeast(0) / 2 * 2 }
+    } catch (_: Exception) { null }
+
     fun free() = StatFs((ctx.getExternalFilesDir(null) ?: ctx.filesDir).path).availableBytes
 
     fun create(): Pair<Uri, String> {
@@ -68,8 +81,16 @@ class Store(private val ctx: Context) {
                 put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
                 put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOCUMENTS + "/VoiceNotes")
             })
-            if (t != null) r.openOutputStream(t)?.use { it.write(text.toByteArray()) }
+            if (t != null) { r.openOutputStream(t)?.use { it.write(text.toByteArray()) }; prefs.edit().putString("lastText", t.toString()).commit() }
         } catch (e: Exception) { android.util.Log.w(TAG, "기록 파일을 만들지 못함", e) }
+    }
+
+    /** 노트북으로 보낸 결과를 기록에 덧붙인다 */
+    fun append(more: String) {
+        try {
+            report.appendText(more)
+            prefs.getString("lastText", null)?.let { ctx.contentResolver.openOutputStream(Uri.parse(it), "wa")?.use { o -> o.write(more.toByteArray()) } }
+        } catch (e: Exception) { android.util.Log.w(TAG, "기록을 덧붙이지 못함", e) }
     }
 
     /** 만들다 만 빈 파일을 지운다 (이 앱이 방금 만든 것만) */
@@ -88,6 +109,9 @@ class Store(private val ctx: Context) {
                 val data = (fd.statSize - WAV_HEAD).coerceAtLeast(0) / 2 * 2
                 if (data > 0) FileOutputStream(fd.fileDescriptor).channel.write(ByteBuffer.wrap(wavHead(data)), 0)
                 data / 2.0 / RATE
+            }
+            job?.takeIf { it.uri == uri.toString() }?.let { j ->
+                if (sec <= 0) job = null else { j.size = (sec * RATE).toLong() * 2; if (j.state == "ACTIVE" && j.recId == null) j.state = "UNSENT"; job = j }
             }
             if (sec <= 0) { discard(uri); return "지난 녹음이 시작하자마자 끊겨 남은 소리가 없어요." }
             publish(uri)
@@ -123,7 +147,9 @@ class Store(private val ctx: Context) {
 class WavOut(private val fd: ParcelFileDescriptor) {
     private val ch = FileOutputStream(fd.fileDescriptor).channel
     private var bb = ByteBuffer.allocate(3200).order(ByteOrder.LITTLE_ENDIAN)
-    var data = 0L; private set
+    @Volatile var data = 0L; private set
+    /** 보내는 쪽이 읽는 길. 자리를 정해 읽으므로 쓰는 자리를 건드리지 않고, 쓰기가 끝나 닫혀도 남는다 */
+    val copy: ParcelFileDescriptor = fd.dup()
 
     init { full(ByteBuffer.wrap(wavHead(0)), 0) }
 
@@ -139,4 +165,11 @@ class WavOut(private val fd: ParcelFileDescriptor) {
     }
     fun mark() { full(ByteBuffer.wrap(wavHead(data)), 0); ch.force(false) }
     fun close() { try { mark() } finally { fd.close() } }
+}
+
+/** 파일의 소리를 자리로 읽는다 */
+class PcmIn(private val fd: ParcelFileDescriptor) {
+    private val ch = java.io.FileInputStream(fd.fileDescriptor).channel
+    fun read(at: Long, b: ByteArray): Int = ch.read(ByteBuffer.wrap(b), WAV_HEAD + at) / 2 * 2
+    fun close() = try { fd.close() } catch (_: Exception) { }
 }

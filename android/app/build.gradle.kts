@@ -1,24 +1,39 @@
-// 화면을 끄고 녹음이 되는지만 보는 시험용 앱. 앱에 들어가는 외부 라이브러리는 없다 (junit은 시험에만)
+// Voice Notes 안드로이드 앱(시험판). release가 올리는 앱이고, ci는 에뮬레이터 시험에만 쓴다:
+// 시험용 인증서를 믿고, 에뮬레이터의 0뿐인 마이크 대신 정해진 잡음을 넣는다. 그 코드는 release에 들어가지 않는다
 plugins { id("com.android.application") }
 
 android {
     namespace = "app.voicenotes.rectest"
     compileSdk = 36
+    testBuildType = "ci"
     defaultConfig {
-        applicationId = "app.voicenotes.rectest"
+        applicationId = "app.voicenotes.phone"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "test-1"
+        versionCode = 2
+        versionName = "test-2"
+    }
+    buildTypes {
+        // 시험판이라 debug 키로 서명하지만, 저장한 로그인을 USB로 꺼내 볼 수 없게 debuggable은 끈다
+        getByName("release") { signingConfig = signingConfigs.getByName("debug") }
+        create("ci") { initWith(getByName("debug")) ; matchingFallbacks += "release" }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    packaging { resources.excludes += setOf("META-INF/*.version", "META-INF/versions/9/OSGI-INF/**", "okhttp3/internal/publicsuffix/NOTICE") }
     lint {
         abortOnError = true
-        disable += setOf("GradleDependency", "AndroidGradlePluginVersion", "OldTargetApi", "HardcodedText", "SetTextI18n")  // 한국어로만 쓴다
+        checkReleaseBuilds = false      // lintRelease를 따로 부른다
+        disable += setOf("GradleDependency", "NewerVersionAvailable", "AndroidGradlePluginVersion", "OldTargetApi", "HardcodedText", "SetTextI18n")  // 한국어로만 쓴다
     }
 }
+androidComponents { beforeVariants(selector().withBuildType("debug")) { it.enable = false } }
 
-dependencies { testImplementation("junit:junit:4.13.2") }
+dependencies {
+    implementation("com.squareup.okhttp3:okhttp:5.5.1")                                  // WebSocket (Android에는 없다)
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")          // 카메라 권한 없이 QR 찍기
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20261213")
+}

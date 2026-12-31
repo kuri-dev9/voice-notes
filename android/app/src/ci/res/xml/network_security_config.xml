@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 에뮬레이터 시험에서만: 시험할 때 만든 인증서도 믿는다 (올리는 앱에는 들어가지 않는다) -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors><certificates src="system" /><certificates src="@raw/ci_ca" /></trust-anchors>
+    </base-config>
+</network-security-config>

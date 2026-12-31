@@ -1,0 +1,317 @@
+"""에뮬레이터의 앱과 이 저장소의 진짜 서버 코드를 붙여 본다. 받아쓰기·번역은 가짜(bench/scripts/fake_server.py)라 모델과 외부 서비스를 쓰지 않는다.
+사용법: python android/ci/run.py <1|2> <ci.apk> <release.apk> <결과 폴더>   (cert.pem, key.pem은 결과 폴더의 옆 tls/에)
+앱은 https만 받으므로 시험용 인증서를 쓴다. 그 인증서는 ci용 앱만 믿고, 올리는 release 앱은 거절하는지도 본다.
+"""
+import json
+import re
+import secrets
+import socket
+import subprocess
+import sys
+import threading
+import time
+import wave
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "bench/scripts"))
+import uvicorn  # noqa: E402
+from fake_server import A, port  # noqa: E402
+
+PART, CI_APK, REL_APK, OUT = sys.argv[1], sys.argv[2], sys.argv[3], Path(sys.argv[4])
+OUT.mkdir(parents=True, exist_ok=True)
+P, PW, ORIGIN = "app.voicenotes.phone", secrets.token_hex(6), "https://10.0.2.2:9443"
+bad, tokens = [], []
+
+
+def ok(name, cond, extra=""):
+    print("통과" if cond else "실패", name, "" if cond else extra, flush=True)
+    if not cond:
+        bad.append(name)
+        shot("fail-" + re.sub(r"\W+", "_", name)[:30])
+
+
+# ---------- 서버와 끊을 수 있는 길 ----------
+A.auth.set_password(PW)
+_login = A.auth.login
+A.auth.login = lambda p: (lambda t: (t and tokens.append(t), t)[1])(_login(p))
+A.convert_upload = lambda rec_id, orig: A.patch_meta(rec_id, status="recorded", duration=1.0)
+TP = port()
+threading.Thread(target=uvicorn.Server(uvicorn.Config(A.app, host="127.0.0.1", port=TP, log_level="error", ssl_certfile="tls/cert.pem", ssl_keyfile="tls/key.pem")).run, daemon=True).start()
+
+
+class Road:
+    """에뮬레이터 → 서버. cut: 끊고 받지 않는다. hold: 지금 연결의 소리를 붙들어 두었다가 나중에 흘려보낸다 (터널에 밀린 소리 흉내)"""
+    def __init__(self):
+        self.up, self.pairs, self.held = True, set(), None
+        self.s = socket.create_server(("0.0.0.0", 9443))
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        while True:
+            c, _ = self.s.accept()
+            if not self.up:
+                c.close()
+                continue
+            u = socket.create_connection(("127.0.0.1", TP))
+            self.pairs.add((c, u))
+            for a, b, out in ((c, u, True), (u, c, False)):
+                threading.Thread(target=self.pump, args=(a, b, out, (c, u)), daemon=True).start()
+
+    def pump(self, a, b, out, pair):
+        try:
+            while d := a.recv(65536):
+                if out and self.held is not None and pair in self.held:
+                    self.held[pair].append(d)
+                    continue
+                b.sendall(d)
+        except OSError:
+            pass
+        if self.held is not None and pair in self.held:
+            return          # 붙들어 둔 연결은 서버 쪽을 열어 둔다
+        for x in pair:
+            try:
+                x.shutdown(2)
+            except OSError:
+                pass
+        self.pairs.discard(pair)
+
+    def cut(self):
+        self.up = False
+        for pair in list(self.pairs):
+            for x in pair:
+                try:
+                    x.shutdown(2)
+                except OSError:
+                    pass
+
+
+road = Road()
+
+
+# ---------- 에뮬레이터 ----------
+def sh(*a, check=True, raw=False):
+    r = subprocess.run(["adb", *a], capture_output=True, timeout=120)
+    if check and r.returncode:
+        raise SystemExit(f"adb {a[:3]} 실패: {r.stderr.decode(errors='replace')[:300]}")
+    return r.stdout if raw else r.stdout.decode(errors="replace")
+
+
+def shell(c, **k): return sh("shell", c, **k)
+def shot(n): (OUT / f"{PART}-{n}.png").write_bytes(sh("exec-out", "screencap", "-p", raw=True, check=False))
+
+
+def screen():
+    shell("uiautomator dump /sdcard/ui.xml", check=False)
+    x = shell("cat /sdcard/ui.xml; rm -f /sdcard/ui.xml", check=False)
+    return re.sub(r"&#10;", "\n", x)
+
+
+def find(text, tries=10, part=False):
+    pat = re.compile(r'<node [^>]*?text="%s"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"' % (("[^\"]*" + re.escape(text) + "[^\"]*") if part else re.escape(text)))
+    for _ in range(tries):
+        x = screen()
+        if m := pat.search(x):
+            a, b, c, d = map(int, m.groups())
+            return (a + c) // 2, (b + d) // 2
+        time.sleep(0.7)
+    return None
+
+
+def tap(text, part=False):
+    at = find(text, part=part)
+    if not at:
+        shell("input swipe 500 1700 500 700 300")
+        at = find(text, 4, part)
+    if not at:
+        shot("missing")
+        raise SystemExit(f"'{text}'을 화면에서 찾지 못함")
+    shell(f"input tap {at[0]} {at[1]}")
+
+
+def see(name, text, tries=12): ok(name, find(text, tries, part=True) is not None, f"화면에 '{text}' 없음")
+def until(f, sec=30):
+    end = time.time() + sec
+    while time.time() < end:
+        if v := f():
+            return v
+        time.sleep(0.2)
+    return f()
+
+
+def open_app(): shell(f"am start -W -n {P}/app.voicenotes.rectest.MainActivity"); time.sleep(1.5)
+
+
+def install(apk):
+    sh("uninstall", P, check=False)
+    sh("install", "-r", apk)
+    for p in ("RECORD_AUDIO", "POST_NOTIFICATIONS"):
+        shell(f"pm grant {P} android.permission.{p}")
+    open_app()
+
+
+def address(a):
+    tap("주소 붙여넣기")
+    find("다음")
+    shell(f"input text '{a}'")
+    tap("다음")
+
+
+def password(p):
+    find("로그인")
+    shell(f"input text '{p}'")
+    tap("로그인")
+
+
+def connect():
+    install(CI_APK)
+    address(ORIGIN)
+    tap("연결")
+    password(PW)
+    see("연결됨", "노트북에 연결돼 있어요")
+
+
+def sess(): return next(iter(A.SESSIONS.values()), None)
+def meta(i): return A.get_meta(i) or {}
+
+
+def last_wav():
+    """휴대폰에 저장된 가장 새 녹음의 소리"""
+    f = shell("ls -t /sdcard/Music/VoiceNotes").split()[0]
+    sh("pull", f"/sdcard/Music/VoiceNotes/{f}", str(OUT / "phone.wav"))
+    with wave.open(str(OUT / "phone.wav")) as w:
+        return w.readframes(w.getnframes())
+
+
+def same(name, rec_id):
+    until(lambda: meta(rec_id).get("status") in ("done", "recorded", "summarizing"), 40)
+    find("녹음 시작", 15)
+    with wave.open(str(A.RECORDINGS_DIR / f"{rec_id}.wav")) as w:
+        srv = w.readframes(w.getnframes())
+    ph = last_wav()
+    n = next((i for i in range(0, min(len(srv), len(ph)), 2) if srv[i:i + 2] != ph[i:i + 2]), None) if srv != ph else None
+    ok(f"{name}: 노트북과 휴대폰의 소리가 바이트까지 같음 ({len(ph) / 32000:.1f}초)", srv == ph and len(ph) > 32000 * 5 and len(set(ph)) > 200, (len(srv), len(ph), n))
+
+
+def start(what="녹음 시작"):
+    old = set(A.SESSIONS)
+    tap(what)
+    ok("노트북에 녹음이 생김", until(lambda: set(A.SESSIONS) - old, 20))
+    return sess()
+
+
+def report(): return shell("cat \"$(ls -t /sdcard/Documents/VoiceNotes/* | head -1)\"")
+
+
+def part1():
+    install(REL_APK)
+    address("http://a.trycloudflare.com"); see("http 주소는 거절", "https로 시작하는"); tap("확인")
+    address("https://github.com/a/b/releases/download/c/d.apk"); see("앱 설치 QR은 알려 줌", "앱을 설치하는 QR"); tap("확인")
+    address(ORIGIN); see("연결 전에 주소를 보여 줌", "10.0.2.2"); tap("연결")
+    see("올리는 앱은 시험용 인증서를 거절", "안전한 연결을 확인하지 못해"); shot("reject"); tap("확인")
+
+    install(CI_APK); shot("first")
+    address(ORIGIN); tap("연결"); password("wrong-" + PW)
+    see("틀린 비밀번호", "비밀번호가 맞지 않아요"); shot("wrong")
+    password(PW); see("맞는 비밀번호", "노트북에 연결돼 있어요"); shot("ready")
+
+    s = start(); rid = s.id
+    see("보내는 중 표시", "노트북으로 보내는 중"); time.sleep(4)
+    see("받은 글이 보임", "발표 자료부터"); shot("rec")
+    print(shell(f"dumpsys activity services {P} | grep -m1 isForeground=true").strip()[:60])
+    shell("input keyevent KEYCODE_SLEEP"); time.sleep(2)
+    shell("dumpsys battery unplug"); shell("dumpsys deviceidle force-idle", check=False); print("깊은 절전:", shell("dumpsys deviceidle get deep", check=False).strip())
+    a = s.total; time.sleep(15)
+    ok("화면이 꺼지고 깊은 절전이어도 소리가 감", (s.total - a) / 16000 > 13, (s.total - a) / 16000)
+    ws = s.ws; road.cut(); t = time.time()
+    until(lambda: s.ws is None, 10); b = s.total; time.sleep(30 - (time.time() - t)); road.up = True
+    ok("끊긴 30초 동안 노트북은 못 받음", s.total == b and s.ws is None)
+    ok("다시 붙음", until(lambda: s.ws not in (None, ws), 25)); print(f"다시 붙기까지 {time.time() - t - 30:.1f}초")
+    ok("밀린 소리를 따라잡음", until(lambda: s.total > b + 16000 * 30, 25), s.total - b)
+    shell("dumpsys deviceidle unforce", check=False); shell("dumpsys battery reset")
+    shell("input keyevent KEYCODE_WAKEUP"); shell("wm dismiss-keyguard"); time.sleep(1.5); shot("wake")
+    tap("번역"); ok("녹음 중에 번역으로 바꿈", until(lambda: s.shown == "translate", 10), s.shown); time.sleep(5); shot("translate")
+    see("번역이 보임", "시연을 금요일로")
+    tap("녹음"); ok("다시 녹음으로 바꿈", until(lambda: s.shown != "translate", 10), s.shown)
+    tap("중지"); ok("마무리됨", until(lambda: rid not in A.SESSIONS, 60))
+    same("화면 끄고 30초 끊긴 녹음", rid); time.sleep(1); shot("done")
+    see("다 보냈다고 알림", "노트북에 저장했어요")
+    ok("녹음이 하나만 생김", len(A.read_meta()) == 1, len(A.read_meta()))
+    r = report(); print(r); ok("빠진 소리 0초, 끊긴 것 기록", "녹음되지 않은 소리 0.00초" in r and "모두 보냄" in r and "이상한 답" not in r)
+    ok("결과에 주소나 비밀번호가 없음", not any(x in r for x in (PW, "10.0.2.2", *tokens)))
+    ok("쥐고 있던 WakeLock을 놓음", "VoiceNotesTest:rec" not in "".join(x for x in shell("dumpsys power").splitlines() if "_WAKE_LOCK " in x and "ACQ=" in x))
+
+
+def part2():
+    connect()
+    # 1. 옛 연결에 밀려 있던 소리가 새 연결 뒤에 도착
+    s = start(); time.sleep(4); ws = s.ws
+    road.held = {p: [] for p in road.pairs}; time.sleep(2)
+    for c, _ in list(road.held):
+        try:
+            c.shutdown(2)      # 휴대폰 쪽만 끊는다. 서버는 옛 연결이 살아 있다고 안다
+        except OSError:
+            pass
+    ok("옛 연결이 남은 채 다시 붙음", until(lambda: s.ws not in (None, ws), 30)); time.sleep(1)
+    held, road.held = road.held, None
+    late = sum(len(d) for v in held.values() for d in v)
+    for (_, u), v in held.items():
+        for d in v:
+            try:
+                u.sendall(d)
+            except OSError:
+                pass
+    print(f"늦게 온 {late}바이트"); time.sleep(3)
+    # 2. 녹음 중에 로그인이 풀림
+    with A.auth._lock:
+        d = A.auth._load(); A.auth._save({**d, "sessions": {}})
+    road.cut(); time.sleep(1); road.up = True
+    see("로그인이 풀렸다고 알림", "로그인이 풀렸어요", 20); shot("expired")
+    n = s.total; time.sleep(3); ok("로그인 전에는 보내지 않음", s.total == n)
+    tap("비밀번호 넣기"); password(PW)
+    ok("로그인하면 같은 녹음에 이어 보냄", until(lambda: s.ws is not None and s.total > n + 16000 * 5, 30)); rid = s.id
+    tap("중지"); ok("마무리됨", until(lambda: rid not in A.SESSIONS, 60)); same("늦은 소리와 로그인 만료", rid); shot("relogin")
+
+    # 3. 앱이 강제로 꺼진 뒤
+    s = start(); rid = s.id; time.sleep(12)
+    shell(f"kill -9 $(pidof {P})"); ok("앱이 꺼짐", until(lambda: s.ws is None, 15)); time.sleep(3)
+    open_app(); shot("after-kill")
+    ok("다시 열면 남은 소리를 보내고 마무리", until(lambda: rid not in A.SESSIONS, 60)); same("강제로 꺼진 녹음", rid)
+    ok("녹음이 더 생기지 않음", len(A.read_meta()) == 2, len(A.read_meta()))
+
+    # 4. 전화 (에뮬레이터가 못 하면 적어만 둔다)
+    s = start(); rid = s.id; time.sleep(4)
+    sh("emu", "gsm", "call", "5551234", check=False); time.sleep(3); shell("input keyevent KEYCODE_CALL"); time.sleep(6)
+    sh("emu", "gsm", "cancel", "5551234", check=False); time.sleep(6); open_app()
+    n = s.total; time.sleep(2); ok("전화 뒤에도 녹음과 보내기가 이어짐", s.total > n)
+    tap("중지"); ok("마무리됨", until(lambda: rid not in A.SESSIONS, 60)); same("전화를 받은 녹음", rid)
+    r = report(); print("전화 기록:", [x for x in r.splitlines() if "마이크가" in x])
+
+    # 5. 이어 붙일 시간이 지남
+    A.RESUME_SEC = 4
+    s = start(); rid = s.id; time.sleep(6); road.cut()
+    ok("노트북이 먼저 마무리함", until(lambda: rid not in A.SESSIONS, 40)); road.up = True
+    see("휴대폰에만 저장 중이라고 알림", "휴대폰에만 저장 중", 25); shot("gone"); time.sleep(3)
+    tap("중지"); see("전체가 휴대폰에 있다고 알림", "앞의", 20); shot("gone-done")
+    ok("저절로 두 번 저장하지 않음", len(A.read_meta()) == 4, len(A.read_meta()))
+    ph = last_wav(); shell("input swipe 500 1700 500 900 300"); tap("전체 소리 올리기")
+    ok("고르면 파일로 올림", until(lambda: len(A.read_meta()) == 5, 40))
+    up = next(m for m in A.read_meta() if m.get("source") == "upload")
+    ok("올린 파일이 휴대폰 WAV와 같음", next(A.ORIGINALS_DIR.glob(up["id"] + ".*")).read_bytes() == (OUT / "phone.wav").read_bytes() and len(ph) > 0)
+    see("다 올렸다고 알림", "노트북에 저장했어요"); shot("uploaded")
+
+
+try:
+    sh("root", check=False); time.sleep(3); sh("wait-for-device"); sh("logcat", "-c", check=False); sh("logcat", "-G", "8M", check=False)
+    shell("settings put global window_animation_scale 0"); shell("settings put secure show_ime_with_hard_keyboard 0")
+    (part1 if PART == "1" else part2)()
+    # 비밀번호와 로그인 표가 기록과 저장한 파일에 그대로 남지 않는다
+    log = sh("logcat", "-d", check=False)
+    ok("로그에 비밀번호·로그인 표·주소가 없음", tokens and not any(x in log for x in (PW, *tokens)) and "10.0.2.2" not in "".join(x for x in log.splitlines() if "VoiceNotesTest" in x))
+    files = shell(f"for f in $(find /data/data/{P} -type f); do cat $f; done", check=False)
+    ok("앱의 파일에는 암호로 된 것만 있음", "box" in files and not any(x in files for x in (PW, *tokens)), len(files))
+finally:
+    shot("end")
+    (OUT / f"{PART}-log.txt").write_text(re.sub(re.escape(PW), "***", sh("logcat", "-d", "-t", "4000", check=False)), encoding="utf-8")
+print("실패", len(bad), bad)
+sys.exit(bool(bad))
