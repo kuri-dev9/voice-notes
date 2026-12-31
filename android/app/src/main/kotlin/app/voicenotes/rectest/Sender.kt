@@ -125,6 +125,7 @@ class Sender(private val net: Net, private val job: Job, private val read: (Long
                         }
                         "ack" -> { val got = m.getLong("received") * 2; if (got > sent) odd++; if (got > job.acked) job.acked = got }
                         "update" -> { lines.update(m); Live.lines = lines.last(6); Live.open = lines.open }
+                        "state" -> Live.quiet = m.optBoolean("quiet")
                         "mode" -> if (m.optInt("seq") == seq) { want = null; if (m.has("error")) Live.server = "바꾸지 못했어요: " + m.optString("error") }
                         "warning" -> Live.server = m.optString("message")
                         "error" -> if (!open && job.recId != null) return if (stopped || ended() && job.acked == size()) End.DONE else End.GONE

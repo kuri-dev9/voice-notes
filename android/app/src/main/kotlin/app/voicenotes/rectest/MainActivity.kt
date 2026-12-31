@@ -32,6 +32,7 @@ import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ProgressBar
 import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
@@ -100,6 +101,16 @@ class MainActivity : Activity() {
             }
             override fun onNothingSelected(p: AdapterView<*>?) {}
         }
+        v<Spinner>(R.id.mic).apply {
+            adapter = object : ArrayAdapter<String>(this@MainActivity, android.R.layout.simple_spinner_item, listOf("기본", "다른 방식 (시험용)")) {
+                override fun getView(p: Int, w: View?, g: android.view.ViewGroup) = super.getView(p, w, g).also { (it as TextView).text = "마이크: ${getItem(p)}  ▾"; it.setTextColor(getColor(R.color.gray)) }
+            }.apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+            setSelection(if (Live.otherMic) 1 else 0)
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(p: AdapterView<*>?, w: View?, at: Int, id: Long) { Live.otherMic = at == 1 }
+                override fun onNothingSelected(p: AdapterView<*>?) {}
+            }
+        }
         drawMode()
     }
     private fun on(id: Int, f: () -> Unit) = v<View>(id).setOnClickListener { f(); draw() }
@@ -140,8 +151,11 @@ class MainActivity : Activity() {
             Live.silenced -> "전화나 다른 앱이 마이크를 쓰고 있어요\n끝나면 저절로 이어져요"
             Live.zero > 2 -> "마이크에서 소리가 안 들어와요\n마이크 사용이 꺼져 있는지 봐 주세요"
             sec < 1 -> "마이크를 켜고 있어요"
+            Live.quiet && l == Link.ON -> "소리가 작아요\n휴대폰을 가까이 두세요"
             else -> (if (Live.rms < Meter.QUIET) "지금은 조용해요" else "소리가 들어와요") + "\n화면을 꺼도 돼요"
         })
+        show(R.id.level, s == State.REC)
+        if (s == State.REC) v<ProgressBar>(R.id.level).progress = bar(Live.rms)
         set(R.id.link, busy ?: when {
             origin == null -> "노트북에 연결해 주세요"
             !ready -> "로그인이 풀렸어요"
@@ -176,6 +190,7 @@ class MainActivity : Activity() {
             alpha = if (isEnabled) 1f else .6f
         }
         show(R.id.later, s == State.SENDING)
+        show(R.id.mic, s == State.IDLE)
         if (s != State.IDLE) stopPlay()
         v<View>(R.id.langs).isEnabled = s == State.IDLE || s == State.REC
         val part = fmtMin((j?.acked ?: 0) / 2.0 / RATE)

@@ -218,6 +218,8 @@ def part1():
     s = start(); rid = s.id
     see("보내는 중 표시", "노트북으로 보내는 중"); time.sleep(4)
     see("받은 글이 보임", "발표 자료부터"); shot("rec")
+    s._level_check, s.quiet = (lambda: None), True; see("소리가 작다고 알림", "소리가 작아요"); shot("quiet")
+    s.quiet = False; time.sleep(1.5); ok("괜찮아지면 안내가 사라짐", find("소리가 작아요", 1, True) is None)
     print(shell(f"dumpsys activity services {P} | grep -m1 isForeground=true").strip()[:60])
     shell("input keyevent KEYCODE_SLEEP"); time.sleep(2)
     shell("dumpsys battery unplug"); shell("dumpsys deviceidle force-idle", check=False); print("깊은 절전:", shell("dumpsys deviceidle get deep", check=False).strip())
@@ -287,15 +289,22 @@ def part2():
     tap("중지"); ok("마무리됨", until(lambda: rid not in A.SESSIONS, 60)); same("전화를 받은 녹음", rid)
     r = report(); print("전화 기록:", [x for x in r.splitlines() if "마이크가" in x])
 
+    # 시험용 마이크 방식: 고른 녹음에만 쓰고 결과에 적힌다
+    ok("기본 마이크 방식", "마이크 방식 VOICE_RECOGNITION(기본) · 1초 소리 크기 중간값 -" in r, r[-900:])
+    shell("input swipe 500 1500 500 1100 300"); time.sleep(1); tap("마이크: 기본", part=True); time.sleep(1); tap("다른 방식 (시험용)"); time.sleep(1); shot("mic")
+    shell("input swipe 500 900 500 1500 300"); time.sleep(1)
+    s = start(); rid = s.id; time.sleep(4); tap("중지"); ok("마무리됨", until(lambda: rid not in A.SESSIONS, 60)); same("다른 마이크 방식", rid)
+    ok("고른 방식이 결과에 적힘", "마이크 방식 MIC(시험용)" in report())
+
     # 5. 이어 붙일 시간이 지남
     A.RESUME_SEC = 4
     s = start(); rid = s.id; time.sleep(6); road.cut()
     ok("노트북이 먼저 마무리함", until(lambda: rid not in A.SESSIONS, 40)); road.up = True
     see("휴대폰에만 저장 중이라고 알림", "휴대폰에만 저장 중", 25); shot("gone"); time.sleep(3)
     tap("중지"); see("전체가 휴대폰에 있다고 알림", "앞의", 20); see("전체 길이가 맞음", "전체 2"); shot("gone-done")
-    ok("저절로 두 번 저장하지 않음", len(A.read_meta()) == 4, len(A.read_meta()))
+    ok("저절로 두 번 저장하지 않음", len(A.read_meta()) == 5, len(A.read_meta()))
     ph = last_wav(); shell("input swipe 500 1700 500 900 300"); tap("전체 소리 올리기")
-    ok("고르면 파일로 올림", until(lambda: len(A.read_meta()) == 5, 40))
+    ok("고르면 파일로 올림", until(lambda: len(A.read_meta()) == 6, 40))
     up = next(m for m in A.read_meta() if m.get("source") == "upload")
     ok("올린 파일이 휴대폰 WAV와 같음", next(A.ORIGINALS_DIR.glob(up["id"] + ".*")).read_bytes() == (OUT / "phone.wav").read_bytes() and len(ph) > 0)
     see("다 올렸다고 알림", "노트북에 저장했어요"); shot("uploaded")

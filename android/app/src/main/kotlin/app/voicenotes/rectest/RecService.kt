@@ -48,6 +48,8 @@ object Live {
     @Volatile var rms = 0.0
     @Volatile var zero = 0.0            // 0만 이어진 시간(초)
     @Volatile var silenced = false
+    @Volatile var quiet = false         // 노트북이 말소리가 작다고 알림
+    @Volatile var otherMic = false      // 시험용: 다른 마이크 방식. 저장하지 않아 앱을 다시 켜면 기본으로 돌아온다
     @Volatile var notice: String? = null
     @Volatile var link = Link.OFF
     @Volatile var server: String? = null       // 노트북이 알린 말
@@ -94,7 +96,7 @@ class RecService : Service() {
 
     private fun begin(first: State, work: () -> Unit) {
         begin = SystemClock.elapsedRealtime()
-        Live.since = begin; Live.notice = null; Live.zero = 0.0; Live.rms = 0.0; Live.silenced = false
+        Live.since = begin; Live.notice = null; Live.zero = 0.0; Live.rms = 0.0; Live.silenced = false; Live.quiet = false
         Live.lines = listOf(); Live.open = ""; Live.server = null; Live.progress = -1; Live.link = Link.OFF
         quit = false; stopAt = 0; stopWhy = ""; silences.set(0); offSince = 0; offTotal = 0; opened = 0; sender = null; job = null; shownMode = "notes"
         try {
@@ -148,8 +150,10 @@ class RecService : Service() {
     // ---------- 녹음: 읽는 스레드와 쓰는 스레드를 나눈다 ----------
     @SuppressLint("MissingPermission")
     private fun open(): AudioRecord {
+        // VOICE_RECOGNITION: 휴대폰이 소리를 다듬지 않아 받아쓰기에 맞지만 작게 들어오는 기기가 있다. MIC와의 차이는 실제 휴대폰에서 재어 본다
+        val mic = if (other) MediaRecorder.AudioSource.MIC else MediaRecorder.AudioSource.VOICE_RECOGNITION
         val min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        val r = AudioRecord.Builder().setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+        val r = AudioRecord.Builder().setAudioSource(mic)
             .setAudioFormat(AudioFormat.Builder().setSampleRate(RATE).setChannelMask(AudioFormat.CHANNEL_IN_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
             .setBufferSizeInBytes(maxOf(min, RATE * 2 * 4)).build()      // 읽기가 4초까지 늦어도 견딘다
         rec = r
@@ -170,7 +174,10 @@ class RecService : Service() {
         }
     }
 
+    private var other = false      // 이 녹음의 마이크 방식 (중간에 다시 열어도 같게)
+
     private fun record(mode: String, langs: String) {
+        other = Live.otherMic
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
         if (store.free() < NEED) error("저장 공간이 모자라요. 100MB 넘게 비운 뒤 다시 해 주세요.")
         var r = open()
@@ -296,6 +303,7 @@ class RecService : Service() {
             appendLine("정확히 0만 이어진 소리 ${f(res.zeroSec)}초 (${res.zeros.size}곳) · 0은 아니지만 아주 조용한 시간 ${res.quiet}초")
             appendLine("시계 차이 ${f(res.lag)}초 · 읽기 사이 가장 긴 간격 ${f(res.maxGap)}초 · 0.5초 넘은 간격 ${res.longGaps.size}번")
             appendLine(if (dev == null) "마이크 시각표(getTimestamp): 얻지 못함" else "마이크 시각표(getTimestamp): ${f(dev.second)}초 동안 ${f(dev.first)}초 (첫 표 때 받은 프레임 $tsGot, 첫 표 위치 ${ts0.framePosition})")
+            appendLine("마이크 방식 ${if (other) "MIC(시험용)" else "VOICE_RECOGNITION(기본)"} · 1초 소리 크기 " + (m.levels()?.let { (a, b, c) -> "중간값 ${b}dBFS (작은 쪽 10% $a, 큰 쪽 10% $c)" } ?: "없음"))
             appendLine("마이크가 막힌 횟수 ${silences.get()} · 마이크를 다시 연 횟수 $reopened")
             for ((k, v) in listOf("빠진 곳" to res.lost, "0만 들어온 곳" to res.zeros, "늦게 읽은 곳" to res.longGaps))
                 if (v.isNotEmpty()) appendLine("$k: " + v.take(50).joinToString(", ") { "${fmtClock(it.at)}(${f(it.sec)}초)" } + if (v.size > 50) " 외 ${v.size - 50}곳" else "")

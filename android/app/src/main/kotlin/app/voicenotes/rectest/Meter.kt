@@ -3,6 +3,7 @@ package app.voicenotes.rectest
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
+import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.sqrt
 
@@ -41,6 +42,10 @@ class Meter(private val rate: Int = RATE) {
     private var secN = 0
     private var secLoud = false
     private var quiet = 0
+    private val secs = ArrayList<Double>()   // 1초마다 소리 크기 (dBFS). 정확히 0뿐인 초는 빼고
+
+    /** 1초 크기의 작은 쪽 10%, 중간값, 큰 쪽 10% (dBFS) */
+    fun levels(): List<Int>? = if (secs.isEmpty()) null else secs.sorted().let { s -> listOf(.1, .5, .9).map { Math.round(s[(it * (s.size - 1)).toInt()]).toInt() } }
 
     fun sec(now: Long) = if (t0 == 0L) 0.0 else (now - t0) / 1e9
 
@@ -70,6 +75,7 @@ class Meter(private val rate: Int = RATE) {
         secN += n
         if (secN >= rate) {
             if (secLoud && sqrt(secSum / secN) < QUIET) quiet++   // 조용하지만 0은 아니다: 마이크는 살아 있다
+            if (secLoud) secs.add(dbfs(sqrt(secSum / secN)))
             secSum = 0.0; secN = 0; secLoud = false
         }
     }
@@ -107,6 +113,10 @@ class Meter(private val rate: Int = RATE) {
         const val QUIET = 33.0      // 약 -60dBFS
     }
 }
+
+fun dbfs(rms: Double) = 20 * log10(max(rms, 0.3) / 32768)
+/** 소리 막대 (0~100). 노트북 화면과 같은 눈금: -70dB → 0, -20dB → 가득 */
+fun bar(rms: Double) = ((dbfs(rms) + 70) * 2).toInt().coerceIn(0, 100)
 
 fun fmtMin(sec: Double): String { val s = Math.round(sec); return if (s < 60) "${s}초" else "${s / 60}분 ${s % 60}초" }
 fun fmtClock(sec: Double): String {

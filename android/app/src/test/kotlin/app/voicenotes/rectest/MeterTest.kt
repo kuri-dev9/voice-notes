@@ -109,4 +109,13 @@ class MeterTest {
         assertArrayEquals(byteArrayOf(0x80.toByte(), 0x3E, 0, 0), h.copyOfRange(24, 28))
         assertArrayEquals(byteArrayOf(0, 0x7D, 0, 0), h.copyOfRange(40, 44))
     }
+
+    @Test fun 소리_크기() {
+        val m = Meter()
+        assertEquals(null, m.levels())
+        fun put(v: Int, sec: Int) = repeat(sec * 10) { m.read(start + m.frames * 62_500, ShortArray(1600) { (if (it % 2 == 0) v else -v).toShort() }, 1600) }
+        put(0, 5); put(52, 10); put(3277, 2)           // 0뿐인 초는 세지 않는다. 52 = -56dBFS, 3277 = -20dBFS
+        assertEquals(listOf(-56, -56, -20), m.levels())
+        assertEquals(listOf(0, 0, 28, 100, 100), listOf(0.0, 5.0, 52.0, 3300.0, 30000.0).map(::bar))
+    }
 }

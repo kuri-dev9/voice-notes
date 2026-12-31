@@ -120,7 +120,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      TAG: android-test-2
+      TAG: android-test-3
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
@@ -133,10 +133,12 @@ jobs:
             echo '휴대폰 화면을 꺼도 녹음하고, **내 노트북의 Voice Notes로 실시간으로 보내는** 안드로이드 시험용 앱이에요. 노트북에 Voice Notes가 켜져 있고 외부 주소와 비밀번호가 있어야 해요. 소리는 휴대폰에 먼저 저장돼요.'
             echo
             echo '휴대폰에서 아래 `voice-notes-test.apk`를 눌러 받아요 (Android 10 이상).'
-            echo 'android-test-1과는 다른 앱이라 그대로 깔려요. 옛 시험용 앱은 지워도 돼요. 다음 시험판은 서명이 달라 이 앱을 먼저 지워야 깔릴 수 있어요. 녹음한 소리(Music/VoiceNotes)는 앱을 지워도 남아요.'
+            echo '**앞의 시험판(android-test-2)이 깔려 있으면 서명이 달라 먼저 지워야 깔려요.** 지우기 전에 앱을 열어, 마지막 녹음이 "노트북에 저장했어요"인지 꼭 확인해 주세요. 아니면 [이어서 보내기]나 [전체 소리 올리기]를 먼저 눌러 주세요. 새 앱에서는 노트북 QR을 다시 찍고 비밀번호를 넣어요. 녹음한 소리(Music/VoiceNotes)는 앱을 지워도 휴대폰에 남아요.'
+            echo
+            echo '바뀐 것: 녹음 중 소리 크기 막대, 소리가 작을 때 안내, 결과에 소리 크기 적기, 마이크 방식 고르기(시험용, 기본은 그대로).'
             echo
             echo "SHA-256: \`$(cut -d' ' -f1 out/voice-notes-test.apk.sha256)\`"
             echo "커밋: ${GITHUB_SHA}"
           } > notes.md
           if gh release view "$TAG" >/dev/null 2>&1; then gh release delete "$TAG" --yes --cleanup-tag; sleep 3; fi
-          gh release create "$TAG" out/voice-notes-test.apk out/voice-notes-test.apk.sha256 --target "$GITHUB_SHA" --title '안드로이드 앱 시험판 2' --notes-file notes.md --prerelease --latest=false
+          gh release create "$TAG" out/voice-notes-test.apk out/voice-notes-test.apk.sha256 --target "$GITHUB_SHA" --title '안드로이드 앱 시험판 3' --notes-file notes.md --prerelease --latest=false

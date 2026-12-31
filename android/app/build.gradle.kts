@@ -10,8 +10,8 @@ android {
         applicationId = "app.voicenotes.phone"
         minSdk = 29
         targetSdk = 36
-        versionCode = 2
-        versionName = "test-2"
+        versionCode = 3
+        versionName = "test-3"
     }
     buildTypes {
         // 시험판이라 debug 키로 서명하지만, 저장한 로그인을 USB로 꺼내 볼 수 없게 debuggable은 끈다
