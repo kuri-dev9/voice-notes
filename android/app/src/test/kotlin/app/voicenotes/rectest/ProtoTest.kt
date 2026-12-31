@@ -33,6 +33,16 @@ class ProtoTest {
         assertEquals(Line("가나", "Hi", "안녕"), l.last(1)[0]); assertEquals("", l.open)
         l.update(up(0)); assertEquals(0, l.size)
     }
+    @Test fun 임시_번역() {
+        val l = Lines()
+        l.update(JSONObject("""{"from":0,"lines":[{"speaker":1,"text":"a b","tr":"","tr_parts":[["가",false],["나",true]]},{"speaker":1,"text":"c","tr":"","tr_parts":[[null,true]]}],"open":{"speaker":1,"text":"d"},"tentative":"","draft":"라"}"""))
+        assertEquals(Line("화자 1", "a b", "가 나", true), l.last(2)[0])
+        assertEquals(Line("화자 1", "c", null, false), l.last(1)[0]); assertEquals("라", l.draft)
+    }
+    @Test fun 시작_주소() {
+        assertEquals("/ws/stream?num_speakers=1&mode=translate&langs=ko,ja&glossary_on=1&light=0", startPath("translate", "ko,ja", true))
+        assertEquals("/ws/stream?num_speakers=0&stt_langs=ko", startPath("notes", "ko", false))
+    }
     @Test fun 끝부분만() { assertEquals("가 나", tail("가 나", 5)); assertEquals("… 다라 마", tail("가나 다라 마", 5)); assertEquals("… 나다", tail("가나다", 2)) }
     @Test fun 다시_붙기() {
         assertEquals(0L, retryWait(0)); assertEquals(1000L, retryWait(1)); assertEquals(5000L, retryWait(7)); assertEquals(15000L, retryWait(99))

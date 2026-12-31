@@ -55,6 +55,7 @@ object Live {
     @Volatile var server: String? = null       // 노트북이 알린 말
     @Volatile var lines = listOf<Line>()
     @Volatile var open = ""
+    @Volatile var draft = ""                // 말하는 중인 글의 임시 번역
     @Volatile var progress = -1                 // 파일로 올리는 중이면 %
 }
 
@@ -97,7 +98,7 @@ class RecService : Service() {
     private fun begin(first: State, work: () -> Unit) {
         begin = SystemClock.elapsedRealtime()
         Live.since = begin; Live.notice = null; Live.zero = 0.0; Live.rms = 0.0; Live.silenced = false; Live.quiet = false
-        Live.lines = listOf(); Live.open = ""; Live.server = null; Live.progress = -1; Live.link = Link.OFF
+        Live.lines = listOf(); Live.open = ""; Live.draft = ""; Live.server = null; Live.progress = -1; Live.link = Link.OFF
         quit = false; stopAt = 0; stopWhy = ""; silences.set(0); offSince = 0; offTotal = 0; opened = 0; sender = null; job = null; shownMode = "notes"
         try {
             Live.state = first
@@ -188,7 +189,7 @@ class RecService : Service() {
         } catch (e: Exception) { r.release(); throw e }
         ui.post { if (stopAt == 0L) listen() }
         shownMode = mode
-        val j = Job(made.first.toString(), made.second, mode, langs)
+        val j = Job(made.first.toString(), made.second, mode, langs).apply { one = store.one }
         job = j
         store.job = j
         val pcm = PcmIn(out.copy)

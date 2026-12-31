@@ -23,6 +23,7 @@ import android.text.InputType
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
 import android.text.style.StyleSpan
 import android.view.View
 import android.view.WindowInsets
@@ -30,6 +31,7 @@ import android.view.WindowManager
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ProgressBar
@@ -101,6 +103,7 @@ class MainActivity : Activity() {
             }
             override fun onNothingSelected(p: AdapterView<*>?) {}
         }
+        v<CheckBox>(R.id.one).apply { isChecked = store.one; setOnCheckedChangeListener { _, x -> store.one = x } }
         v<Spinner>(R.id.mic).apply {
             adapter = object : ArrayAdapter<String>(this@MainActivity, android.R.layout.simple_spinner_item, listOf("기본", "다른 방식 (시험용)")) {
                 override fun getView(p: Int, w: View?, g: android.view.ViewGroup) = super.getView(p, w, g).also { (it as TextView).text = "마이크: ${getItem(p)}  ▾"; it.setTextColor(getColor(R.color.gray)) }
@@ -191,6 +194,7 @@ class MainActivity : Activity() {
         }
         show(R.id.later, s == State.SENDING)
         show(R.id.mic, s == State.IDLE)
+        show(R.id.one, s == State.IDLE)
         if (s != State.IDLE) stopPlay()
         v<View>(R.id.langs).isEnabled = s == State.IDLE || s == State.REC
         val part = fmtMin((j?.acked ?: 0) / 2.0 / RATE)
@@ -214,20 +218,39 @@ class MainActivity : Activity() {
     }
 
     private fun drawText(s: State) {
+        val tr = mode == "translate"
         val rows = if (s == State.IDLE) listOf() else Live.lines.takeLast(4)      // 끝나면 노트북에서 본다
-        val now = rows to if (s == State.REC) Live.open else ""
-        if (now == texts) return
-        texts = now
+        val now = if (s == State.REC) Live.open else ""
+        val draft = if (s == State.REC && tr) Live.draft else ""
+        val all = listOf(rows, now, draft, tr)
+        if (all == texts) return
+        texts = all
         val t = SpannableStringBuilder()
-        var who = ""
         fun add(x: String, vararg span: Any) { val a = t.length; t.append(x); span.forEach { t.setSpan(it, a, t.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) } }
         val gray = getColor(R.color.gray)
-        for (r in rows) {
-            if (t.isNotEmpty()) t.append("\n")
-            if (r.who != who) { who = r.who; add(r.who + "\n", ForegroundColorSpan(gray), StyleSpan(Typeface.BOLD)) }
-            if (r.tr != null) { add(tail(r.tr, 120)); add("\n" + tail(r.text, 120), ForegroundColorSpan(gray)) } else add(tail(r.text, 160))
+        if (tr) {
+            // 번역: 방금 한 말이 맨 위에 크게. 화면을 밀지 않아도 보이고, 임시 번역은 흐리게 있다가 그 자리에서 바뀐다
+            fun big() = RelativeSizeSpan(1.5f)
+            if (now.isNotEmpty() || draft.isNotEmpty()) {
+                if (draft.isNotEmpty()) add(tail(draft, 90) + "\n", big(), ForegroundColorSpan(gray))
+                if (now.isNotEmpty()) add(tail(now, 90) + "\n", ForegroundColorSpan(gray))
+            }
+            rows.reversed().forEachIndexed { i, r ->
+                if (t.isNotEmpty()) t.append("\n")
+                val spans = listOfNotNull(if (i == 0 || i == 1 && now.isNotEmpty()) big() else null, if (r.soft) ForegroundColorSpan(gray) else null).toTypedArray()
+                add(tail(r.tr ?: r.text, 120) + "\n", *spans)
+                if (r.tr != null) add(tail(r.text, 90) + "\n", ForegroundColorSpan(gray))
+            }
+            while (t.isNotEmpty() && t[t.length - 1] == '\n') t.delete(t.length - 1, t.length)
+        } else {
+            var who = ""
+            for (r in rows) {
+                if (t.isNotEmpty()) t.append("\n")
+                if (r.who != who) { who = r.who; add(r.who + "\n", ForegroundColorSpan(gray), StyleSpan(Typeface.BOLD)) }
+                if (r.tr != null) { add(tail(r.tr, 120)); add("\n" + tail(r.text, 120), ForegroundColorSpan(gray)) } else add(tail(r.text, 160))
+            }
+            if (now.isNotEmpty()) { if (t.isNotEmpty()) t.append("\n"); add(tail(now, 160), ForegroundColorSpan(gray)) }
         }
-        if (now.second.isNotEmpty()) { if (t.isNotEmpty()) t.append("\n"); add(tail(now.second, 160), ForegroundColorSpan(gray)) }
         v<TextView>(R.id.text).text = t
         show(R.id.text, t.isNotEmpty())
     }

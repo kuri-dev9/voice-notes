@@ -22,13 +22,15 @@ fun sessionOf(cookies: List<String>): String? = cookies.firstNotNullOfOrNull { R
 /** 로그인 화면에 적힌 까닭 (틀림, 잠깐 막힘) */
 fun loginError(html: String): String? = Regex("<p class=\"e\"[^>]*>([^<]{1,200})</p>").find(html)?.groupValues?.get(1)
 
-data class Line(val who: String, val text: String, val tr: String?)
+/** soft: 아직 다듬는 중인 임시 번역 */
+data class Line(val who: String, val text: String, val tr: String?, val soft: Boolean = false)
 
 /** 서버가 보내는 글. 웹과 같은 방법으로 바뀐 줄부터 갈아 끼운다 */
 class Lines {
     private val rows = ArrayList<JSONObject>()
     private var names = JSONObject()
     var open = ""; private set
+    var draft = ""; private set             // 말하는 중인 글의 임시 번역
     val size get() = rows.size
 
     fun update(m: JSONObject) {
@@ -38,10 +40,16 @@ class Lines {
         m.optJSONArray("lines")?.let { a -> for (i in 0 until a.length()) rows.add(a.getJSONObject(i)) }
         m.optJSONObject("names")?.let { names = it }
         open = ((m.optJSONObject("open")?.optString("text") ?: "") + " " + str(m, "tentative")).trim()
+        draft = str(m, "draft").trim()
     }
     fun last(n: Int): List<Line> = rows.takeLast(n).map {
         val k = it.optInt("speaker", 1)
-        Line(str(names, "$k").ifEmpty { "화자 $k" }, str(it, "text"), str(it, "tr").ifEmpty { null })
+        // tr_parts: [[글, 기다리는 중]...] 확정 전에는 임시 번역이 여기에만 있다
+        val parts = it.optJSONArray("tr_parts")
+        var soft = false
+        val tr = if (parts == null || parts.length() == 0) str(it, "tr") else (0 until parts.length()).map { i -> parts.getJSONArray(i) }
+            .filter { p -> !p.isNull(0) && p.optString(0).isNotEmpty() }.joinToString(" ") { p -> if (p.optBoolean(1)) soft = true; p.optString(0) }
+        Line(str(names, "$k").ifEmpty { "화자 $k" }, str(it, "text"), tr.ifEmpty { null }, soft && tr.isNotEmpty())
     }
     private fun str(o: JSONObject, k: String) = if (o.isNull(k)) "" else o.optString(k)
 }
@@ -53,6 +61,9 @@ fun tail(t: String, n: Int): String { if (t.length <= n) return t; val i = t.ind
 
 /** 번역에 쓴 언어를 파일 올리기의 회의 언어로 */
 fun plainLangs(mode: String, langs: String) = if (mode != "translate") langs else if ("en" in langs) "ko,ja,en" else "ko,ja"
+
+/** 새 녹음을 시작하는 주소. one: 한 명만 말한다 */
+fun startPath(mode: String, langs: String, one: Boolean) = "/ws/stream?num_speakers=${if (one) 1 else 0}" + if (mode == "translate") "&mode=translate&langs=$langs&glossary_on=1&light=0" else "&stt_langs=$langs"
 
 /** 다시 붙기까지 기다리는 시간(ms): 처음엔 자주, 오래 끊기면 배터리를 아낀다 */
 fun retryWait(fails: Int): Long = when { fails <= 0 -> 0; fails < 5 -> 1000L * fails; fails < 20 -> 5000; else -> 15000 }

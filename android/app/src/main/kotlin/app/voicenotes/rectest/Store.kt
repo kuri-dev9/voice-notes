@@ -40,6 +40,7 @@ class Store(private val ctx: Context) {
         get() = prefs.getString("job", null)?.let { try { Job.of(it) } catch (_: Exception) { null } }
         set(j) { prefs.edit().apply { if (j == null) remove("job") else putString("job", j.json()) }.commit() }
     var mode: String get() = prefs.getString("mode", "notes")!!; set(x) = prefs.edit().putString("mode", x).apply()
+    var one: Boolean get() = prefs.getBoolean("one", false); set(x) = prefs.edit().putBoolean("one", x).apply()
     fun langs(mode: String) = prefs.getString("langs_$mode", null) ?: if (mode == "translate") "ko,en" else "ko"
     fun setLangs(mode: String, x: String) = prefs.edit().putString("langs_$mode", x).apply()
 

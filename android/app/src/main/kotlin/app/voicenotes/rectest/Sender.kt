@@ -15,15 +15,17 @@ enum class Link { OFF, CONNECTING, ON, WAITING, LOGIN, GONE }
 /** 보낼 녹음 하나. state: ACTIVE 보내는 중 · GONE 서버가 앞부분만 받고 마무리함 · UNSENT 하나도 못 보냄 · DONE */
 class Job(val uri: String, val name: String, @Volatile var mode: String, @Volatile var langs: String) {
     @Volatile var recId: String? = null
+    @Volatile var one = false               // 한 명만 말한다
     @Volatile var acked = 0L                // 서버가 받은 바이트
     @Volatile var size = 0L                 // 녹음 전체 (끝난 뒤)
     @Volatile var state = "ACTIVE"
     @Volatile var upload: String? = null    // 파일로 올리던 것
-    fun json() = JSONObject().put("uri", uri).put("name", name).put("mode", mode).put("langs", langs).put("rec", recId).put("acked", acked).put("size", size)
+    fun json() = JSONObject().put("uri", uri).put("name", name).put("mode", mode).put("langs", langs).put("one", one).put("rec", recId).put("acked", acked).put("size", size)
         .put("state", state).put("upload", upload).toString()
     companion object {
         fun of(s: String) = JSONObject(s).let { o ->
             Job(o.getString("uri"), o.getString("name"), o.getString("mode"), o.getString("langs")).apply {
+                one = o.optBoolean("one")
                 recId = o.optString("rec").ifEmpty { null }; acked = o.optLong("acked"); size = o.optLong("size"); state = o.getString("state"); upload = o.optString("upload").ifEmpty { null }
             }
         }
@@ -92,7 +94,7 @@ class Sender(private val net: Net, private val job: Job, private val read: (Long
     private fun once(a: Auth, opened: () -> Unit): End {
         val ev = LinkedBlockingQueue<Any>()
         val path = job.recId?.let { "/ws/stream?resume=$it" }
-            ?: if (job.mode == "translate") "/ws/stream?num_speakers=0&mode=translate&langs=${job.langs}&glossary_on=1&light=0" else "/ws/stream?num_speakers=0&stt_langs=${job.langs}"
+            ?: startPath(job.mode, job.langs, job.one)
         val ws = Net.http.newWebSocket(net.request(a.origin, path, a).build(), object : WebSocketListener() {
             override fun onMessage(webSocket: WebSocket, text: String) { ev.put(text) }
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null); ev.put(END) }
@@ -124,7 +126,7 @@ class Sender(private val net: Net, private val job: Job, private val read: (Long
                             log("노트북에 연결됨 (${fmtClock(got / 2.0 / RATE)}부터 보냄)")
                         }
                         "ack" -> { val got = m.getLong("received") * 2; if (got > sent) odd++; if (got > job.acked) job.acked = got }
-                        "update" -> { lines.update(m); Live.lines = lines.last(6); Live.open = lines.open }
+                        "update" -> { lines.update(m); Live.lines = lines.last(6); Live.open = lines.open; Live.draft = lines.draft }
                         "state" -> Live.quiet = m.optBoolean("quiet")
                         "mode" -> if (m.optInt("seq") == seq) { want = null; if (m.has("error")) Live.server = "바꾸지 못했어요: " + m.optString("error") }
                         "warning" -> Live.server = m.optString("message")
@@ -177,7 +179,7 @@ fun uploadAll(net: Net, job: Job, read: (Long, ByteArray) -> Int, size: Long, qu
                 }
             }
             if (job.upload == null) {
-                net.call(a, "/api/uploads", "POST", net.form("filename" to "${job.name}.wav", "size" to "$size", "num_speakers" to "0", "stt_langs" to plainLangs(job.mode, job.langs))).use { r ->
+                net.call(a, "/api/uploads", "POST", net.form("filename" to "${job.name}.wav", "size" to "$size", "num_speakers" to if (job.one) "1" else "0", "stt_langs" to plainLangs(job.mode, job.langs))).use { r ->
                     if (!r.isSuccessful) throw IOException("start")
                     job.upload = JSONObject(r.body.string()).getString("upload_id"); save()
                 }

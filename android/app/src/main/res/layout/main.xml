@@ -25,6 +25,8 @@
 
             <Spinner android:id="@+id/langs" android:layout_width="match_parent" android:layout_height="52dp" android:layout_marginTop="12dp" android:background="@drawable/card" android:contentDescription="언어" android:paddingStart="6dp" android:paddingEnd="6dp" />
 
+            <CheckBox android:id="@+id/one" android:layout_width="match_parent" android:layout_height="48dp" android:layout_marginTop="4dp" android:text="한 명만 말해요 (통역사, 발표자)" android:textColor="@color/ink" android:textSize="16sp" />
+
             <!-- 1초마다 바뀌는 시간은 화면 읽기 프로그램이 되풀이해 읽지 않게 한다. 상태 글은 아래 now가 알린다 -->
             <TextView android:id="@+id/clock" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="14dp" android:fontFeatureSettings="tnum" android:gravity="center" android:importantForAccessibility="no" android:text="0:00" android:textColor="@color/ink" android:textSize="52sp" />
             <TextView android:id="@+id/now" android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center" android:minLines="2" android:textColor="@color/gray" android:textSize="15sp" />
