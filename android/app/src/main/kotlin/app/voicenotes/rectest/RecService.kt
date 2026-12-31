@@ -1,0 +1,345 @@
+package app.voicenotes.rectest
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.ActivityManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.AudioRecordingConfiguration
+import android.media.AudioTimestamp
+import android.media.MediaRecorder
+import android.os.BatteryManager
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
+import android.os.Process
+import android.os.SystemClock
+import android.util.Log
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
+
+enum class State { IDLE, REC, SAVING }
+
+/** 화면이 보는 지금 상태 */
+object Live {
+    @Volatile var state = State.IDLE
+    @Volatile var since = 0L            // elapsedRealtime
+    @Volatile var rms = 0.0
+    @Volatile var zero = 0.0            // 0만 이어진 시간(초)
+    @Volatile var silenced = false
+    @Volatile var notice: String? = null
+}
+
+class RecService : Service() {
+    private val ui = Handler(Looper.getMainLooper())
+    private val store by lazy { Store(this) }
+    private val pm by lazy { getSystemService(PowerManager::class.java) }
+    private var wake: PowerManager.WakeLock? = null
+    private var worker: Thread? = null
+    @Volatile private var rec: AudioRecord? = null
+    @Volatile private var stopAt = 0L                 // elapsedRealtimeNanos. 0이면 녹음 중
+    @Volatile private var stopWhy = ""
+    private var begin = 0L
+    private val silences = AtomicInteger()
+    private var offSince = 0L
+    private var offTotal = 0L
+    private var listening = false
+
+    override fun onBind(i: Intent?): IBinder? = null
+
+    override fun onStartCommand(i: Intent?, flags: Int, id: Int): Int {
+        when (i?.action) {
+            START -> if (Live.state == State.IDLE && worker == null) begin()
+            STOP -> if (worker != null) end("[중지]를 눌렀음") else stopSelf()
+            else -> if (worker == null) stopSelf()
+        }
+        return START_NOT_STICKY      // 마이크 서비스는 뒤에서 저절로 다시 시작할 수 없다. 끊기면 다음에 열 때 알린다
+    }
+
+    private fun begin() {
+        begin = SystemClock.elapsedRealtime()
+        Live.since = begin; Live.notice = null; Live.zero = 0.0; Live.rms = 0.0; Live.silenced = false
+        try {
+            val n = note()
+            if (Build.VERSION.SDK_INT >= 30) startForeground(NOTE, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE) else startForeground(NOTE, n)
+        } catch (e: Exception) {
+            Log.e(TAG, "서비스를 시작하지 못함", e)
+            Live.notice = "녹음을 시작하지 못했어요 (${e.javaClass.simpleName}). 앱 화면을 연 채로 다시 눌러 주세요."
+            stopSelf()
+            return
+        }
+        Live.state = State.REC
+        @SuppressLint("WakelockTimeout")   // 녹음이 끝나면 clean()에서 반드시 푼다
+        wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VoiceNotesTest:rec").apply { setReferenceCounted(false); acquire() }
+        worker = thread(name = "rec") { try { record() } catch (e: Throwable) { Log.e(TAG, "녹음 오류", e); Live.notice = e.message ?: e.javaClass.simpleName } finally { ui.post { clean() } } }
+    }
+
+    private fun end(why: String) {
+        if (stopAt != 0L) return
+        stopWhy = why
+        stopAt = SystemClock.elapsedRealtimeNanos()
+        Live.state = State.SAVING
+        thread { try { rec?.stop() } catch (_: Exception) { } }     // 막혀 있는 read를 풀어 준다
+    }
+
+    private fun clean() {
+        unlisten()
+        wake?.let { if (it.isHeld) it.release() }
+        wake = null
+        worker = null
+        Live.state = State.IDLE
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        Live.notice?.let { warn(it) }
+        stopSelf()
+    }
+
+    override fun onTaskRemoved(i: Intent?) { log("최근 앱에서 밀어냄 (녹음은 이어짐)") }
+
+    override fun onDestroy() {
+        if (worker != null) { log("시스템이 서비스를 끝냄"); end("시스템이 서비스를 끝냄"); worker?.join(3000) }
+        wake?.let { if (it.isHeld) it.release() }
+        unlisten()
+        super.onDestroy()
+    }
+
+    // ---------- 녹음: 읽는 스레드와 쓰는 스레드를 나눈다 ----------
+    @SuppressLint("MissingPermission")
+    private fun open(): AudioRecord {
+        val min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        val r = AudioRecord.Builder().setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+            .setAudioFormat(AudioFormat.Builder().setSampleRate(RATE).setChannelMask(AudioFormat.CHANNEL_IN_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
+            .setBufferSizeInBytes(maxOf(min, RATE * 2 * 4)).build()      // 읽기가 4초까지 늦어도 견딘다
+        rec = r
+        r.registerAudioRecordingCallback(mainExecutor, silent)
+        r.startRecording()
+        if (r.recordingState != AudioRecord.RECORDSTATE_RECORDING) { r.release(); error("마이크를 켜지 못했어요. 다른 앱이 쓰고 있는지 봐 주세요.") }
+        return r
+    }
+
+    private val silent = object : AudioManager.AudioRecordingCallback() {
+        override fun onRecordingConfigChanged(c: List<AudioRecordingConfiguration>) {
+            val s = c.any { it.clientAudioSessionId == rec?.audioSessionId && it.isClientSilenced }
+            if (s == Live.silenced) return
+            Live.silenced = s
+            if (s) silences.incrementAndGet()
+            log(if (s) "마이크가 막힘 (전화나 다른 앱)" else "마이크가 다시 열림")
+        }
+    }
+
+    private fun record() {
+        Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+        if (store.free() < NEED) error("저장 공간이 모자라요. 100MB 넘게 비운 뒤 다시 해 주세요.")
+        var r = open()
+        store.recover(true)       // 끊긴 녹음을 아직 못 살렸으면 새 파일을 만들기 전에 살린다
+        val (made, out) = try {
+            val x = store.create()
+            x to (try { WavOut(contentResolver.openFileDescriptor(x.first, "rw")!!) } catch (e: Exception) { store.discard(x.first); throw e })
+        } catch (e: Exception) { r.release(); throw e }
+        ui.post { if (stopAt == 0L) listen() }
+        val battery0 = battery()
+        val setting = setting()
+        log("녹음 시작 · 배터리 ${battery0}% · ${heat()} · $setting")
+
+        val q = LinkedBlockingQueue<ShortArray>(600)      // 1분까지 쓰기가 밀려도 버틴다
+        val eof = ShortArray(0)
+        val writer = thread(name = "write") {
+            var next = 0L
+            var bad = false
+            while (true) {
+                val b = q.poll(1, TimeUnit.SECONDS) ?: continue
+                if (b === eof) break
+                if (bad) continue
+                try {
+                    out.write(b)
+                    val t = SystemClock.elapsedRealtime()
+                    if (t >= next) {
+                        next = t + 5000
+                        out.mark()
+                        if (store.free() < STOP_AT) { Live.notice = "저장 공간이 거의 차서 녹음을 멈췄어요. 그때까지의 소리는 저장했어요."; end("저장 공간이 모자람") }
+                    }
+                } catch (e: Exception) {
+                    bad = true
+                    Log.e(TAG, "쓰기 오류", e)
+                    Live.notice = "소리를 저장하지 못해 녹음을 멈췄어요. 저장 공간을 확인해 주세요."
+                    end("저장 오류 ${e.javaClass.simpleName}")
+                }
+            }
+        }
+
+        val m = Meter()
+        var first = 0L
+        var reopened = 0
+        var ts = AudioTimestamp()
+        var ts0: AudioTimestamp? = null
+        var tsGot = 0L
+        var minute = begin + 60_000
+        while (stopAt == 0L) {
+            val b = ShortArray(CHUNK)
+            val n = r.read(b, 0, CHUNK)
+            val now = SystemClock.elapsedRealtimeNanos()
+            if (n > 0) {
+                if (first == 0L) first = now
+                m.read(now, b, n)
+                Live.rms = m.rms; Live.zero = m.zeroNow
+                if (!q.offer(if (n == CHUNK) b else b.copyOf(n))) m.drop(n)
+                val t = now / 1_000_000
+                if (t >= minute) {
+                    minute += 60_000
+                    val x = AudioTimestamp()
+                    if (r.getTimestamp(x, AudioTimestamp.TIMEBASE_BOOTTIME) == AudioRecord.SUCCESS) {
+                        if (ts0 == null) { ts0 = x; tsGot = m.frames }
+                        ts = x
+                    }
+                    if ((minute - begin) / 60_000 % 5 == 1L) log("배터리 ${battery()}% · ${heat()}")
+                }
+            } else if (stopAt == 0L) {      // 마이크가 끊김: 다시 연다. 그동안 빠진 만큼은 시간 차이로 잡힌다
+                log("마이크 읽기 오류 $n")
+                try { r.release() } catch (_: Exception) { }
+                if (++reopened > 20) { Live.notice = "마이크가 계속 끊겨 녹음을 멈췄어요. 그때까지의 소리는 저장했어요."; end("마이크 오류"); break }
+                SystemClock.sleep(500)
+                try { r = open(); ts0 = null; log("마이크를 다시 엶") } catch (e: Exception) { log("다시 열지 못함 ${e.javaClass.simpleName}") }
+            }
+        }
+        val res = m.finish(stopAt)
+        try { r.unregisterAudioRecordingCallback(silent) } catch (_: Exception) { }
+        try { r.release() } catch (_: Exception) { }
+        rec = null
+        while (writer.isAlive && !q.offer(eof, 1, TimeUnit.SECONDS)) { /* 쓰기가 밀렸으면 기다린다 */ }
+        writer.join()
+        try { out.close() } catch (e: Exception) { Log.e(TAG, "닫기 오류", e) }
+
+        if (out.data == 0L) {
+            store.discard(made.first)
+            if (Live.notice == null) Live.notice = "마이크에서 소리를 하나도 받지 못했어요."
+            return
+        }
+        log("녹음 끝 ($stopWhy) · 배터리 ${battery()}% · ${heat()}")
+        store.publish(made.first)
+        val off = (offTotal + if (offSince > 0) SystemClock.elapsedRealtime() - offSince else 0) / 1000.0
+        val sum = summary(res)
+        val why = (reasons(res, silences.get()) + "화면이 꺼져 있던 시간 ${fmtMin(off)} · 배터리 ${battery0}% → ${battery()}%").joinToString("\n")
+        val dev = ts0?.let { a -> if (ts.nanoTime > a.nanoTime) (ts.framePosition - a.framePosition).toDouble() / RATE to (ts.nanoTime - a.nanoTime) / 1e9 else null }
+        val text = buildString {
+            appendLine(sum); appendLine(why); appendLine()
+            appendLine("[잰 값]")
+            appendLine("걸린 시간 ${f(res.total)}초 · 받은 소리 ${f(m.frames.toDouble() / RATE)}초 (${m.frames}프레임) · 저장한 소리 ${f(out.data / 2.0 / RATE)}초")
+            appendLine("녹음 단추에서 첫 소리까지 ${f((first / 1e6 - begin) / 1000)}초")
+            appendLine("녹음되지 않은 소리 ${f(res.lostSec)}초 (${res.lost.size}곳, 조금씩 모인 것 ${f(res.slow)}초, 저장이 밀려 버린 것 ${f(res.dropped)}초)")
+            appendLine("정확히 0만 이어진 소리 ${f(res.zeroSec)}초 (${res.zeros.size}곳) · 0은 아니지만 아주 조용한 시간 ${res.quiet}초")
+            appendLine("시계 차이 ${f(res.lag)}초 · 읽기 사이 가장 긴 간격 ${f(res.maxGap)}초 · 0.5초 넘은 간격 ${res.longGaps.size}번")
+            appendLine(if (dev == null) "마이크 시각표(getTimestamp): 얻지 못함" else "마이크 시각표(getTimestamp): ${f(dev.second)}초 동안 ${f(dev.first)}초 (첫 표 때 받은 프레임 $tsGot, 첫 표 위치 ${ts0.framePosition})")
+            appendLine("마이크가 막힌 횟수 ${silences.get()} · 마이크를 다시 연 횟수 $reopened")
+            for ((k, v) in listOf("빠진 곳" to res.lost, "0만 들어온 곳" to res.zeros, "늦게 읽은 곳" to res.longGaps))
+                if (v.isNotEmpty()) appendLine("$k: " + v.take(50).joinToString(", ") { "${fmtClock(it.at)}(${f(it.sec)}초)" } + if (v.size > 50) " 외 ${v.size - 50}곳" else "")
+            appendLine(); appendLine("[휴대폰]")
+            appendLine("${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · 앱 ${packageManager.getPackageInfo(packageName, 0).versionName}")
+            appendLine("시작할 때: $setting"); appendLine("끝날 때: ${setting()}")
+            appendLine(); appendLine("[있었던 일]"); append(store.eventsText())
+        }
+        store.done(made.first, made.second, sum, why, text)
+        Log.i(TAG, "끝: $sum")
+    }
+
+    private fun f(x: Double) = String.format(Locale.US, "%.2f", x)
+
+    // ---------- 휴대폰의 상태 ----------
+    private fun log(s: String) = synchronized(store) { store.event(SimpleDateFormat("HH:mm:ss", Locale.US).format(Date()) + " (${fmtClock((SystemClock.elapsedRealtime() - begin) / 1000.0)}) $s") }
+
+    private fun battery() = getSystemService(BatteryManager::class.java).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+    private fun heat(): String {
+        val t = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0
+        return "배터리 온도 ${t / 10}도 · 발열 단계 ${pm.currentThermalStatus}"
+    }
+    private fun setting() = listOf(
+        "배터리 예외 " + (if (pm.isIgnoringBatteryOptimizations(packageName)) "켜짐(제한 없음)" else "꺼짐(기본)"),
+        "뒤에서 쓰기 제한 " + (if (getSystemService(ActivityManager::class.java).isBackgroundRestricted) "켜짐" else "없음"),
+        "절전 모드 " + (if (pm.isPowerSaveMode) "켜짐" else "꺼짐"),
+        "충전 " + (if (getSystemService(BatteryManager::class.java).isCharging) "중" else "안 함")).joinToString(" · ")
+
+    private val phone = object : BroadcastReceiver() {
+        override fun onReceive(c: Context?, i: Intent?) {
+            val now = SystemClock.elapsedRealtime()
+            when (i?.action) {
+                Intent.ACTION_SCREEN_OFF -> { if (offSince == 0L) offSince = now; log("화면 꺼짐") }
+                Intent.ACTION_SCREEN_ON -> { if (offSince > 0) offTotal += now - offSince; offSince = 0; log("화면 켜짐") }
+                Intent.ACTION_POWER_CONNECTED -> log("충전기 꽂음")
+                Intent.ACTION_POWER_DISCONNECTED -> log("충전기 뺌")
+                PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED -> log("깊은 절전 " + if (pm.isDeviceIdleMode) "들어감" else "나옴")
+                PowerManager.ACTION_POWER_SAVE_MODE_CHANGED -> log("절전 모드 " + if (pm.isPowerSaveMode) "켜짐" else "꺼짐")
+            }
+        }
+    }
+    private val thermal = PowerManager.OnThermalStatusChangedListener { log("발열 단계 $it") }
+
+    @SuppressLint("UnspecifiedRegisterReceiverFlag")   // 33 아래에는 그 표시가 없고, 시스템만 보내는 알림이다
+    private fun listen() {
+        val f = IntentFilter().apply {
+            for (a in listOf(Intent.ACTION_SCREEN_OFF, Intent.ACTION_SCREEN_ON, Intent.ACTION_POWER_CONNECTED, Intent.ACTION_POWER_DISCONNECTED,
+                PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED, PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)) addAction(a)
+        }
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(phone, f, RECEIVER_NOT_EXPORTED) else registerReceiver(phone, f)
+        pm.addThermalStatusListener(thermal)
+        listening = true
+        if (!pm.isInteractive) offSince = SystemClock.elapsedRealtime()
+    }
+    private fun unlisten() {
+        if (!listening) return
+        listening = false
+        unregisterReceiver(phone)
+        pm.removeThermalStatusListener(thermal)
+    }
+
+    // ---------- 알림 ----------
+    private fun channel(id: String, name: String, level: Int): String {
+        getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel(id, name, level))
+        return id
+    }
+    private fun openApp() = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+
+    private fun note(): Notification {
+        val stop = PendingIntent.getService(this, 1, Intent(this, RecService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
+        val b = Notification.Builder(this, channel("rec", "녹음 중", NotificationManager.IMPORTANCE_LOW))
+            .setSmallIcon(R.drawable.ic_stat).setColor(getColor(R.color.blue)).setContentTitle("녹음 중").setContentText("화면을 꺼도 이어져요")
+            .setWhen(System.currentTimeMillis()).setShowWhen(true).setUsesChronometer(true).setOngoing(true).setOnlyAlertOnce(true)
+            .setVisibility(Notification.VISIBILITY_PUBLIC).setCategory(Notification.CATEGORY_SERVICE).setContentIntent(openApp())
+            .addAction(Notification.Action.Builder(null, "중지", stop).build())
+        if (Build.VERSION.SDK_INT >= 31) b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+        return b.build()
+    }
+
+    /** 스스로 멈췄을 때 알린다 */
+    private fun warn(s: String) {
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+        getSystemService(NotificationManager::class.java).notify(NOTE + 1, Notification.Builder(this, channel("warn", "녹음이 멈췄을 때", NotificationManager.IMPORTANCE_HIGH))
+            .setSmallIcon(R.drawable.ic_stat).setContentTitle("녹음이 멈췄어요").setContentText(s).setStyle(Notification.BigTextStyle().bigText(s))
+            .setContentIntent(openApp()).setAutoCancel(true).build())
+    }
+
+    companion object {
+        const val START = "start"
+        const val STOP = "stop"
+        const val NOTE = 1
+        const val CHUNK = RATE / 10
+        const val NEED = 100L shl 20
+        const val STOP_AT = 30L shl 20
+    }
+}

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- public/icon.svg의 말풍선과 소리 막대 (좌표는 원본 그대로) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="1236" android:viewportHeight="1236">
+    <group android:translateX="106" android:translateY="106">
+        <path android:fillColor="#ffffff" android:pathData="M362,268H662A130,130 0,0 1,792 398V538A130,130 0,0 1,662 668H500L384,772C370,784 350,775 350,756V667A130,130 0,0 1,232 538V398A130,130 0,0 1,362 268Z" />
+        <path android:fillColor="#0066cc" android:pathData="M352,442a34,34 0,0 1,68 0v52a34,34 0,0 1,-68 0z" />
+        <path android:fillColor="#0066cc" android:pathData="M478,382a34,34 0,0 1,68 0v172a34,34 0,0 1,-68 0z" />
+        <path android:fillColor="#12a071" android:pathData="M604,422a34,34 0,0 1,68 0v92a34,34 0,0 1,-68 0z" />
+    </group>
+</vector>

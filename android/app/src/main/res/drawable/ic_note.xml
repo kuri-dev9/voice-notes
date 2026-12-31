@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 알림과 한 가지 색 아이콘: 말풍선에서 소리 막대를 뚫은 모양 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="1236" android:viewportHeight="1236">
+    <group android:translateX="106" android:translateY="106">
+        <path android:fillColor="#ffffff" android:fillType="evenOdd" android:pathData="M362,268H662A130,130 0,0 1,792 398V538A130,130 0,0 1,662 668H500L384,772C370,784 350,775 350,756V667A130,130 0,0 1,232 538V398A130,130 0,0 1,362 268ZM352,442a34,34 0,0 1,68 0v52a34,34 0,0 1,-68 0zM478,382a34,34 0,0 1,68 0v172a34,34 0,0 1,-68 0zM604,422a34,34 0,0 1,68 0v92a34,34 0,0 1,-68 0z" />
+    </group>
+</vector>
