@@ -33,6 +33,7 @@ class ProtoTest {
         assertEquals(Line("가나", "Hi", "안녕"), l.last(1)[0]); assertEquals("", l.open)
         l.update(up(0)); assertEquals(0, l.size)
     }
+    @Test fun 끝부분만() { assertEquals("가 나", tail("가 나", 5)); assertEquals("… 다라 마", tail("가나 다라 마", 5)); assertEquals("… 나다", tail("가나다", 2)) }
     @Test fun 다시_붙기() {
         assertEquals(0L, retryWait(0)); assertEquals(1000L, retryWait(1)); assertEquals(5000L, retryWait(7)); assertEquals(15000L, retryWait(99))
         assertEquals("ko,ja,en", plainLangs("translate", "ko,en")); assertEquals("ko", plainLangs("notes", "ko"))

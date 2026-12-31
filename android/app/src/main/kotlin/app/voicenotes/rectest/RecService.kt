@@ -272,6 +272,7 @@ class RecService : Service() {
         try { out.close() } catch (e: Exception) { Log.e(TAG, "닫기 오류", e) }
 
         j.size = out.data
+        store.job = j
         closed.set(true)
         s.ring()
         if (out.data == 0L) {

@@ -292,7 +292,7 @@ def part2():
     s = start(); rid = s.id; time.sleep(6); road.cut()
     ok("노트북이 먼저 마무리함", until(lambda: rid not in A.SESSIONS, 40)); road.up = True
     see("휴대폰에만 저장 중이라고 알림", "휴대폰에만 저장 중", 25); shot("gone"); time.sleep(3)
-    tap("중지"); see("전체가 휴대폰에 있다고 알림", "앞의", 20); shot("gone-done")
+    tap("중지"); see("전체가 휴대폰에 있다고 알림", "앞의", 20); see("전체 길이가 맞음", "전체 2"); shot("gone-done")
     ok("저절로 두 번 저장하지 않음", len(A.read_meta()) == 4, len(A.read_meta()))
     ph = last_wav(); shell("input swipe 500 1700 500 900 300"); tap("전체 소리 올리기")
     ok("고르면 파일로 올림", until(lambda: len(A.read_meta()) == 5, 40))

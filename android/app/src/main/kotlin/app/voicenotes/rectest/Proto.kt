@@ -6,7 +6,7 @@ import java.net.URI
 /** QR이나 붙여넣은 글에서 노트북 주소를 읽는다. 맞으면 (주소, null), 아니면 (null, 까닭) */
 fun readAddress(text: String): Pair<String?, String?> {
     val t = text.trim()
-    val where = "노트북 화면의 [설정] → [휴대폰] → \"2. 외부 주소\"에 있는 QR을 찍어 주세요."
+    val where = "노트북 화면의 [설정] → [휴대폰] → [2. 외부 주소]의 QR을 찍어 주세요."
     val u = try { URI(t) } catch (_: Exception) { return null to "주소가 아니에요. $where" }
     val host = u.host?.lowercase() ?: return null to "주소가 아니에요. $where"
     if (host == "github.com" || (u.path ?: "").endsWith(".apk")) return null to "이건 앱을 설치하는 QR이에요. $where"
@@ -48,6 +48,9 @@ class Lines {
 
 val NOTE_LANGS = listOf("ko" to "한국어", "ko,ja" to "한국어 · 일본어", "ko,ja,en" to "한국어 · 일본어 · 영어")
 val TR_LANGS = listOf("ko,en" to "영어 → 한국어", "ko,ja" to "일본어 → 한국어", "ko,ja,en" to "일본어 · 영어 → 한국어")
+/** 한 사람이 길게 말해도 끝부분만 (낱말 가운데서 자르지 않는다) */
+fun tail(t: String, n: Int): String { if (t.length <= n) return t; val i = t.indexOf(' ', t.length - n); return "… " + if (i < 0) t.takeLast(n) else t.substring(i + 1) }
+
 /** 번역에 쓴 언어를 파일 올리기의 회의 언어로 */
 fun plainLangs(mode: String, langs: String) = if (mode != "translate") langs else if ("en" in langs) "ko,ja,en" else "ko,ja"
 

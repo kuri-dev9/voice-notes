@@ -151,7 +151,7 @@ class MainActivity : Activity() {
             else -> "연결을 기다리는 중 · 휴대폰에 저장 중"
         })
         set(R.id.linkNote, Live.server ?: when {
-            origin == null -> "노트북 화면의 [설정] → [휴대폰] → \"2. 외부 주소\" QR을 찍어요."
+            origin == null -> "노트북 화면의 [설정] → [휴대폰] → [2. 외부 주소]의 QR을 찍어요."
             !ready -> "비밀번호를 넣으면 이어서 보내요. 녹음한 소리는 휴대폰에 있어요."
             l == Link.GONE && s == State.REC -> "연결이 오래 끊겨 노트북이 먼저 마무리했어요. 녹음을 마친 뒤 전체 소리를 올릴 수 있어요."
             else -> Uri.parse(origin).host ?: ""
@@ -199,8 +199,8 @@ class MainActivity : Activity() {
     }
 
     private fun drawText(s: State) {
-        val rows = Live.lines
-        val now = rows to Live.open
+        val rows = if (s == State.IDLE) listOf() else Live.lines.takeLast(4)      // 끝나면 노트북에서 본다
+        val now = rows to if (s == State.REC) Live.open else ""
         if (now == texts) return
         texts = now
         val t = SpannableStringBuilder()
@@ -210,9 +210,9 @@ class MainActivity : Activity() {
         for (r in rows) {
             if (t.isNotEmpty()) t.append("\n")
             if (r.who != who) { who = r.who; add(r.who + "\n", ForegroundColorSpan(gray), StyleSpan(Typeface.BOLD)) }
-            if (r.tr != null) { add(r.tr); add("\n" + r.text, ForegroundColorSpan(gray)) } else add(r.text)
+            if (r.tr != null) { add(tail(r.tr, 120)); add("\n" + tail(r.text, 120), ForegroundColorSpan(gray)) } else add(tail(r.text, 160))
         }
-        if (Live.open.isNotEmpty() && s == State.REC) { if (t.isNotEmpty()) t.append("\n"); add(Live.open, ForegroundColorSpan(gray)) }
+        if (now.second.isNotEmpty()) { if (t.isNotEmpty()) t.append("\n"); add(tail(now.second, 160), ForegroundColorSpan(gray)) }
         v<TextView>(R.id.text).text = t
         show(R.id.text, t.isNotEmpty())
     }
@@ -239,7 +239,9 @@ class MainActivity : Activity() {
             setTextColor(if (isSelected) getColor(color()) else Color.WHITE)
         }
         v<Spinner>(R.id.langs).apply {
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_item, options().map { it.second }).apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+            adapter = object : ArrayAdapter<String>(this@MainActivity, android.R.layout.simple_spinner_item, options().map { it.second }) {
+                override fun getView(p: Int, w: View?, g: android.view.ViewGroup) = super.getView(p, w, g).also { (it as TextView).text = "언어: ${getItem(p)}  ▾" }
+            }.apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
             setSelection(options().indexOfFirst { it.first == store.langs(mode) }.coerceAtLeast(0))
         }
         shown = ""
