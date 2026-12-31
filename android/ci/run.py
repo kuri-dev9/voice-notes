@@ -36,6 +36,18 @@ A.auth.set_password(PW)
 _login = A.auth.login
 A.auth.login = lambda p: (lambda t: (t and tokens.append(t), t)[1])(_login(p))
 A.convert_upload = lambda rec_id, orig: A.patch_meta(rec_id, status="recorded", duration=1.0)
+A.settings.engines = lambda order=None: [A.settings.Engine("ollama", "fake-model", "http://127.0.0.1:9")]
+
+
+def fake_summary(rec_id, what="both", tz=-540, job=None):
+    time.sleep(10)
+    doc = lambda t: {"title": "", "lead": t, "sections": [{"name": "", "type": "list", "items": [{"text": "x"}]}]}
+    A.write_summaries(rec_id, {"brief": {"doc": doc("가짜 간략이에요")}, "detail": {"doc": doc("가짜 상세예요")}})
+    A.end_job(rec_id, job)
+    A.patch_meta(rec_id, status="done", summary_run=None)
+
+
+A.resummarize = fake_summary
 TP = port()
 threading.Thread(target=uvicorn.Server(uvicorn.Config(A.app, host="127.0.0.1", port=TP, log_level="error", ssl_certfile="tls/cert.pem", ssl_keyfile="tls/key.pem")).run, daemon=True).start()
 
@@ -238,6 +250,11 @@ def part1():
     shell("input keyevent KEYCODE_WAKEUP"); shell("wm dismiss-keyguard"); time.sleep(1.5); shot("wake")
     tap("번역"); ok("녹음 중에 번역으로 바꿈", until(lambda: s.shown == "translate", 10), s.shown); time.sleep(5); shot("translate")
     see("번역이 보임", "시연을 금요일로")
+    ok("원문은 숨겨 둠", find("Could we move", 1, True) is None)
+    tap("원문도 보기"); see("누르면 원문이 보임", "Could we move"); see("한국어로 한 말도 보임", "발표 자료부터"); shot("original")
+    tap("모두 보기", True); find("무엇을 볼까요?"); tap("영어로 한 말만"); time.sleep(1); shot("pick")
+    ok("고른 언어만 보임", find("발표 자료부터", 1, True) is None and find("시연을 금요일로", 3, True) is not None)
+    tap("통역만 보기")
     tap("녹음"); ok("다시 녹음으로 바꿈", until(lambda: s.shown != "translate", 10), s.shown)
     tap("중지"); ok("마무리됨", until(lambda: rid not in A.SESSIONS, 60))
     same("화면 끄고 30초 끊긴 녹음", rid); time.sleep(1); shot("done")
@@ -246,6 +263,31 @@ def part1():
     r = report(); print(r); ok("빠진 소리 0초, 끊긴 것 기록", "녹음되지 않은 소리 0.00초" in r and "모두 보냄" in r and "이상한 답" not in r)
     ok("결과에 주소나 비밀번호가 없음", not any(x in r for x in (PW, "10.0.2.2", *tokens)))
     ok("쥐고 있던 WakeLock을 놓음", "VoiceNotesTest:rec" not in "".join(x for x in shell("dumpsys power").splitlines() if "_WAKE_LOCK " in x and "ACQ=" in x))
+    past(rid)
+
+
+def past(rid):
+    """끝난 녹음을 휴대폰에서 다시 보고 요약하고 치운다"""
+    tap("글과 통역 보기"); see("끝난 녹음의 글을 다시 봄", "발표 자료부터"); shot("note")
+    ok("휴대폰의 소리를 들을 수 있음", find("휴대폰에 저장된 소리 듣기", 3) is not None)
+    tap("휴대폰에 저장된 소리 듣기"); see("소리를 틂", "멈추기"); tap("멈추기")
+    tap("요약"); see("아직 요약이 없음", "아직 요약이 없어요"); tap("요약 만들기")
+    see("어디서 만드는지 알려 줌", "밖으로 나가지 않아요"); shot("engine"); tap("만들기")
+    see("만드는 중", "요약을 만드는 중"); see("다 만들면 저절로 보임", "가짜 간략이에요", 25); see("상세도 보임", "가짜 상세예요"); shot("summary")
+    tap("더보기"); tap("이름 바꾸기"); find("바꾸기"); shell("input text Demo"); tap("바꾸기")
+    ok("이름을 바꿈", until(lambda: meta(rid).get("title") == "Demo", 10), meta(rid).get("title"))
+    tap("더보기"); shot("menu"); tap("휴지통으로 옮기기"); see("묻고 나서 옮김", "휴지통으로 옮길까요?"); tap("옮기기")
+    ok("휴지통에 있음", until(lambda: meta(rid).get("deleted_at"), 10)); time.sleep(1.5)
+    tap("지난 녹음 보기"); see("목록에서는 사라짐", "아직 녹음이 없어요")
+    tap("휴지통 (1)"); see("휴지통에는 있음", "Demo", 8); shot("trash"); tap("Demo", True); tap("되살리기")
+    ok("되살림", until(lambda: not meta(rid).get("deleted_at"), 10)); time.sleep(1.5); tap("뒤로"); time.sleep(1)
+    tap("지난 녹음으로 돌아가기"); see("목록에 다시 보임", "Demo"); shot("list")
+    road.cut(); tap("Demo", True); see("끊기면 까닭을 알려 줌", "노트북에 연결하지 못했어요", 25); shot("offline"); road.up = True
+    tap("다시 해 보기"); see("다시 이어짐", "발표 자료부터", 20)
+    tap("더보기"); tap("휴지통으로 옮기기"); tap("옮기기"); until(lambda: meta(rid).get("deleted_at"), 10); time.sleep(1.5)
+    tap("휴지통 (1)"); tap("Demo", True); tap("더보기"); tap("완전히 지우기"); see("되돌릴 수 없다고 알림", "되돌릴 수 없어요"); tap("완전히 지우기")
+    ok("노트북에서 지워짐", until(lambda: not meta(rid) and not list(A.RECORDINGS_DIR.glob(rid + "*")), 10))
+    ok("휴대폰의 소리는 남음", len(last_wav()) > 32000)
 
 
 def part2():
@@ -307,7 +349,7 @@ def part2():
     see("휴대폰에만 저장 중이라고 알림", "휴대폰에만 저장 중", 25); shot("gone"); time.sleep(3)
     tap("중지"); see("전체가 휴대폰에 있다고 알림", "앞의", 20); see("전체 길이가 맞음", "전체 2"); shot("gone-done")
     ok("저절로 두 번 저장하지 않음", len(A.read_meta()) == 5, len(A.read_meta()))
-    ph = last_wav(); shell("input swipe 500 1700 500 900 300"); tap("전체 소리 올리기")
+    ph = last_wav(); tap("전체 소리 올리기")
     ok("고르면 파일로 올림", until(lambda: len(A.read_meta()) == 6, 40))
     up = next(m for m in A.read_meta() if m.get("source") == "upload")
     ok("올린 파일이 휴대폰 WAV와 같음", next(A.ORIGINALS_DIR.glob(up["id"] + ".*")).read_bytes() == (OUT / "phone.wav").read_bytes() and len(ph) > 0)

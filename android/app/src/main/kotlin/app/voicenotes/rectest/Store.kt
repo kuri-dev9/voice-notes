@@ -38,7 +38,10 @@ class Store(private val ctx: Context) {
     /** 노트북으로 보낼 녹음. 앱이 꺼져도 어디까지 보냈는지 남는다 */
     var job: Job?
         get() = prefs.getString("job", null)?.let { try { Job.of(it) } catch (_: Exception) { null } }
-        set(j) { prefs.edit().apply { if (j == null) remove("job") else putString("job", j.json()) }.commit() }
+        set(j) { prefs.edit().apply { if (j == null) remove("job") else { putString("job", j.json()); j.recId?.let { putString("wav_$it", j.uri) } } }.commit() }
+    /** 노트북의 녹음에 맞는 이 휴대폰의 소리 파일. 이 앱을 깐 뒤 녹음한 것만 안다 */
+    fun wav(recId: String): Uri? = prefs.getString("wav_$recId", null)?.let(Uri::parse)
+    var orig: Boolean get() = prefs.getBoolean("orig", false); set(x) = prefs.edit().putBoolean("orig", x).apply()     // 통역할 때 원문도 보기
     var mode: String get() = prefs.getString("mode", "notes")!!; set(x) = prefs.edit().putString("mode", x).apply()
     var one: Boolean get() = prefs.getBoolean("one", false); set(x) = prefs.edit().putBoolean("one", x).apply()
     fun langs(mode: String) = prefs.getString("langs_$mode", null) ?: if (mode == "translate") "ko,en" else "ko"

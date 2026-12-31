@@ -33,7 +33,7 @@ class Auth(val origin: String, val token: String) { override fun toString() = "A
 class Net(ctx: Context) {
     private val prefs = ctx.applicationContext.getSharedPreferences("net", Context.MODE_PRIVATE)
     val origin get() = prefs.getString("origin", null)
-    @Volatile private var cached: Auth? = null
+    @Volatile private var cached: Pair<String, Auth>? = null      // 암호문과 함께 둔다: 다른 화면에서 새로 로그인하면 다시 읽는다
 
     private fun key(): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -47,19 +47,20 @@ class Net(ctx: Context) {
     fun auth(): Auth? = synchronized(LOCK) {
         val o = origin ?: return null
         val box = prefs.getString("box", null) ?: return null
-        cached?.let { if (it.origin == o) return it }
+        cached?.let { if (it.first == box && it.second.origin == o) return it.second }
         try {
             val b = Base64.decode(box, Base64.NO_WRAP)
             val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, b, 0, 12)); updateAAD(o.toByteArray()) }
-            Auth(o, String(c.doFinal(b, 12, b.size - 12))).also { cached = it }
+            Auth(o, String(c.doFinal(b, 12, b.size - 12))).also { cached = box to it }
         } catch (_: Exception) { prefs.edit().remove("box").commit(); null }
     }
 
     private fun save(o: String, token: String) = synchronized(LOCK) {
         val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key()); updateAAD(o.toByteArray()) }
         val out = c.doFinal(token.toByteArray())
-        prefs.edit().putString("origin", o).putString("box", Base64.encodeToString(c.iv + out, Base64.NO_WRAP)).commit()
-        cached = Auth(o, token)
+        val box = Base64.encodeToString(c.iv + out, Base64.NO_WRAP)
+        prefs.edit().putString("origin", o).putString("box", box).commit()
+        cached = box to Auth(o, token)
     }
 
     /** 이 로그인이 풀렸다. 그사이 새로 로그인했으면 그대로 둔다 */

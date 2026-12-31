@@ -22,8 +22,8 @@ fun sessionOf(cookies: List<String>): String? = cookies.firstNotNullOfOrNull { R
 /** 로그인 화면에 적힌 까닭 (틀림, 잠깐 막힘) */
 fun loginError(html: String): String? = Regex("<p class=\"e\"[^>]*>([^<]{1,200})</p>").find(html)?.groupValues?.get(1)
 
-/** soft: 아직 다듬는 중인 임시 번역 */
-data class Line(val who: String, val text: String, val tr: String?, val soft: Boolean = false)
+/** soft: 아직 다듬는 중인 임시 번역. at: 말이 시작한 때(초), 모르면 -1 */
+data class Line(val who: String, val text: String, val tr: String?, val soft: Boolean = false, val lang: String? = null, val spk: Int = 0, val at: Double = -1.0)
 
 /** 서버가 보내는 글. 웹과 같은 방법으로 바뀐 줄부터 갈아 끼운다 */
 class Lines {
@@ -49,9 +49,8 @@ class Lines {
         var soft = false
         val tr = if (parts == null || parts.length() == 0) str(it, "tr") else (0 until parts.length()).map { i -> parts.getJSONArray(i) }
             .filter { p -> !p.isNull(0) && p.optString(0).isNotEmpty() }.joinToString(" ") { p -> if (p.optBoolean(1)) soft = true; p.optString(0) }
-        Line(str(names, "$k").ifEmpty { "화자 $k" }, str(it, "text"), tr.ifEmpty { null }, soft && tr.isNotEmpty())
+        Line(str(names, "$k").ifEmpty { "화자 $k" }, str(it, "text"), tr.ifEmpty { null }, soft && tr.isNotEmpty(), str(it, "lang").ifEmpty { null }, k)
     }
-    private fun str(o: JSONObject, k: String) = if (o.isNull(k)) "" else o.optString(k)
 }
 
 val NOTE_LANGS = listOf("ko" to "한국어", "ko,ja" to "한국어 · 일본어", "ko,ja,en" to "한국어 · 일본어 · 영어")

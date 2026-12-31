@@ -1,0 +1,179 @@
+package app.voicenotes.rectest
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Color
+import android.graphics.Typeface
+import android.media.AudioAttributes
+import android.media.MediaPlayer
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
+import android.text.style.StyleSpan
+import android.view.View
+import android.view.WindowInsets
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.SeekBar
+import android.widget.TextView
+import android.widget.Toast
+import okhttp3.RequestBody
+import java.io.IOException
+import kotlin.concurrent.thread
+
+/** 사용자에게 그대로 보여 줄 까닭 */
+class Told(m: String) : Exception(m)
+
+/** 노트북에 묻고 답 글을 돌려준다. 안 되면 까닭을 담은 Told. 화면 스레드에서 부르지 않는다 */
+fun Net.ask(path: String, method: String = "GET", body: RequestBody? = null): String {
+    val login = "로그인이 풀렸어요. 첫 화면에서 비밀번호를 넣어 주세요."
+    val a = auth() ?: throw Told(if (origin == null) "노트북에 연결돼 있지 않아요. 첫 화면에서 노트북 QR을 찍어 주세요." else login)
+    val (code, t) = try { call(a, path, method, body ?: if (method == "POST") form() else null).use { it.code to it.body.string() } }
+        catch (_: Net.Expired) { expired(a); throw Told(login) }
+        catch (_: IOException) { throw Told("노트북에 연결하지 못했어요. 인터넷과 노트북의 외부 주소를 확인해 주세요.") }
+    if (code in 200..299) return t
+    throw Told(if (code == 404) "노트북에서 찾지 못했어요. 이미 지운 녹음일 수 있어요." else detailOf(t) ?: "노트북이 답하지 않아요. 외부 주소가 켜져 있는지 봐 주세요. ($code)")
+}
+
+/** 화면마다 같이 쓰는 것 */
+abstract class Page : Activity() {
+    protected val ui = Handler(Looper.getMainLooper())
+    protected val store by lazy { Store(this) }
+    protected val net by lazy { Net(this) }
+    protected fun <T : View> v(id: Int): T = findViewById(id)
+    protected fun show(id: Int, on: Boolean) { v<View>(id).visibility = if (on) View.VISIBLE else View.GONE }
+    protected fun set(id: Int, t: CharSequence) { v<TextView>(id).let { if (it.text.toString() != t.toString()) it.text = t } }
+    protected open fun draw() {}
+    protected var front = false; private set        // 화면에 보이는 동안만 다시 묻는다
+    override fun onStart() { super.onStart(); front = true }
+    override fun onStop() { front = false; super.onStop() }
+
+    /** 상태 줄, 노치, 아래 단추, 자판에 가리지 않게 */
+    protected fun bars(body: Int) {
+        if (Build.VERSION.SDK_INT in 30..34) window.setDecorFitsSystemWindows(false)
+        else if (Build.VERSION.SDK_INT < 30) @Suppress("DEPRECATION") { window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN }
+        val pad = (12 * resources.displayMetrics.density).toInt()
+        v<View>(R.id.root).setOnApplyWindowInsetsListener { _, i ->
+            val r = if (Build.VERSION.SDK_INT >= 30) i.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
+                else @Suppress("DEPRECATION") android.graphics.Insets.of(i.systemWindowInsetLeft, i.systemWindowInsetTop, i.systemWindowInsetRight, i.systemWindowInsetBottom)
+            v<View>(R.id.head).setPadding(r.left + pad, r.top + pad, r.right + pad, pad)
+            v<View>(body).setPadding(r.left, 0, r.right, r.bottom)
+            i
+        }
+    }
+
+    /** 뒤에서 하고 화면에 돌려준다. 그사이 화면이 닫혔으면 버린다 */
+    protected fun <T> work(f: () -> T, bad: (String) -> Unit = { tell("하지 못했어요", it) }, done: (T) -> Unit) {
+        thread {
+            val r = runCatching(f)
+            ui.post {
+                if (!isFinishing && !isDestroyed) r.fold(done) { bad((it as? Told)?.message ?: "문제가 생겼어요 (${it.javaClass.simpleName}).") }
+            }
+        }
+    }
+
+    protected fun field(hint: String, type: Int) = EditText(this).apply {
+        this.hint = hint; inputType = type; isSingleLine = true
+        importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+    }
+    protected fun dialog(title: String, text: String?, e: EditText, yes: String, f: () -> Unit) {
+        val m = (20 * resources.displayMetrics.density).toInt()
+        val box = FrameLayout(this).apply { setPadding(m, 0, m, 0); addView(e) }
+        val d = AlertDialog.Builder(this).setTitle(title).setMessage(text).setView(box).setNegativeButton("취소", null).setPositiveButton(yes) { _, _ -> f(); draw() }.create()
+        d.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+        d.show()
+        e.requestFocus()
+    }
+    protected fun askTo(title: String, text: String, yes: String, f: () -> Unit) { AlertDialog.Builder(this).setTitle(title).setMessage(text).setNegativeButton("취소", null).setPositiveButton(yes) { _, _ -> f(); draw() }.show() }
+    protected fun tell(title: String, text: String) { AlertDialog.Builder(this).setTitle(title).setMessage(text).setPositiveButton("확인", null).show() }
+    fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+
+    /** 언어나 화자를 고르는 창 */
+    protected fun choose(lines: List<Line>, now: Pick, f: (Pick) -> Unit) {
+        val all = picks(lines)
+        AlertDialog.Builder(this).setTitle("무엇을 볼까요?").setSingleChoiceItems(all.map { it.first }.toTypedArray(), all.indexOfFirst { it.second == now }) { d, i -> d.dismiss(); f(all[i].second); draw() }.setNegativeButton("취소", null).show()
+    }
+    protected fun pickName(lines: List<Line>, now: Pick) = (picks(lines).firstOrNull { it.second == now }?.first ?: "골라 보기") + "  ▾"
+
+    protected fun copy(t: String) {
+        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Voice Notes", t))
+        if (Build.VERSION.SDK_INT < 33) toast("복사했어요")      // 13부터는 시스템이 알려 준다
+    }
+
+    protected fun tab(b: Button, on: Boolean, color: Int) {
+        b.isSelected = on
+        if (on) b.setBackgroundResource(R.drawable.tab_on) else b.setBackgroundColor(Color.TRANSPARENT)
+        b.setTextColor(if (on) color else Color.WHITE)
+    }
+}
+
+enum class Face { TR, BOTH, TEXT }      // 통역만 · 통역과 원문 · 원문만
+private val WHO = intArrayOf(0xFF0B5CAD.toInt(), 0xFF9A3B00.toInt(), 0xFF6B2FA0.toInt(), 0xFF0B7552.toInt(), 0xFFA0264B.toInt(), 0xFF5B5300.toInt())
+
+fun SpannableStringBuilder.put(x: String, vararg span: Any): SpannableStringBuilder {
+    val a = length
+    append(x)
+    span.forEach { setSpan(it, a, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
+    return this
+}
+
+/** 말 한 줄: 작은 이름표(화자 · 언어) 아래에 글. 통역이 없는 한국어는 말 그대로가 통역이다 */
+fun SpannableStringBuilder.talk(c: Context, l: Line, face: Face, big: Float, label: Boolean, clock: Boolean = false) {
+    val gray = c.getColor(R.color.gray)
+    val head = listOf(if (clock && l.at >= 0) fmtClock(l.at) else "", l.who, langName(l.lang)).filter { it.isNotEmpty() }.joinToString(" · ")
+    if (label && head.isNotEmpty()) put(head + "\n", RelativeSizeSpan(.8f), StyleSpan(Typeface.BOLD), ForegroundColorSpan(if (l.spk > 0) WHO[(l.spk - 1) % WHO.size] else gray))
+    val main = if (face == Face.TEXT) l.text else l.tr ?: l.text
+    put(main, *listOfNotNull(RelativeSizeSpan(big), if (l.soft && face != Face.TEXT) ForegroundColorSpan(gray) else null).toTypedArray())
+    if (face == Face.BOTH && l.tr != null) put("\n" + l.text, ForegroundColorSpan(gray))
+}
+
+/** 휴대폰에 저장된 소리 듣기 */
+class Sound(private val page: Page, private val bar: SeekBar, private val button: Button, private val label: String) {
+    private var p: MediaPlayer? = null
+    private var left = 0        // 멈춘 자리
+    init {
+        bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: SeekBar, at: Int, user: Boolean) { if (user) p?.seekTo(at) }
+            override fun onStartTrackingTouch(s: SeekBar) {}
+            override fun onStopTrackingTouch(s: SeekBar) {}
+        })
+    }
+    fun toggle(uri: Uri?) { if (p != null) stop() else play(uri, left) }
+    fun play(uri: Uri?, at: Int) {
+        if (Live.state == State.REC) return page.toast("녹음하는 동안에는 들을 수 없어요. 소리가 녹음에 섞여요.")
+        if (uri == null) return
+        val m = p ?: MediaPlayer().also { x ->
+            try {
+                x.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                x.setDataSource(page, uri)
+                x.prepare()
+            } catch (_: Exception) { x.release(); return page.toast("소리 파일을 열지 못했어요. 지웠거나 옮겼을 수 있어요.") }
+            x.setOnCompletionListener { reset() }
+        }
+        p = m
+        bar.max = m.duration
+        if (at > 0) m.seekTo(at)
+        bar.progress = at
+        bar.visibility = View.VISIBLE
+        button.text = "멈추기"
+        m.start()
+    }
+    fun tick() { p?.let { if (it.isPlaying) bar.progress = it.currentPosition } }
+    fun reset() { stop(); left = 0 }
+    fun stop() {
+        p?.let { left = it.currentPosition; it.release() }
+        p = null
+        bar.visibility = View.GONE
+        button.text = label
+    }
+}

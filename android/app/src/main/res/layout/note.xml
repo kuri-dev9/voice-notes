@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/root"
+    android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical">
+
+    <LinearLayout android:id="@+id/head" android:layout_width="match_parent" android:layout_height="wrap_content" android:background="@color/blue" android:gravity="center_horizontal" android:orientation="vertical" android:padding="12dp">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:orientation="horizontal">
+            <Button android:id="@+id/back" style="@style/Top" android:text="뒤로" />
+            <TextView android:id="@+id/title" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="4dp" android:layout_weight="1" android:accessibilityHeading="true" android:ellipsize="end" android:maxLines="2" android:textColor="#ffffff" android:textSize="18sp" android:textStyle="bold" />
+            <Button android:id="@+id/more" style="@style/Top" android:text="더보기" android:visibility="gone" />
+        </LinearLayout>
+        <LinearLayout android:id="@+id/tabs" android:layout_width="300dp" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:background="@drawable/tabs" android:padding="3dp" android:visibility="gone">
+            <Button android:id="@+id/tabTr" style="@style/Tab" android:text="통역" />
+            <Button android:id="@+id/tabText" style="@style/Tab" android:text="원문" />
+            <Button android:id="@+id/tabSum" style="@style/Tab" android:text="요약" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <LinearLayout android:id="@+id/body" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:orientation="vertical">
+        <ListView android:id="@+id/items" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:divider="@android:color/transparent" android:dividerHeight="0dp" />
+    </LinearLayout>
+</LinearLayout>

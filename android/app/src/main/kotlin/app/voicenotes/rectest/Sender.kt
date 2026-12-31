@@ -126,7 +126,7 @@ class Sender(private val net: Net, private val job: Job, private val read: (Long
                             log("노트북에 연결됨 (${fmtClock(got / 2.0 / RATE)}부터 보냄)")
                         }
                         "ack" -> { val got = m.getLong("received") * 2; if (got > sent) odd++; if (got > job.acked) job.acked = got }
-                        "update" -> { lines.update(m); Live.lines = lines.last(6); Live.open = lines.open; Live.draft = lines.draft }
+                        "update" -> { lines.update(m); Live.lines = lines.last(100); Live.open = lines.open; Live.draft = lines.draft }
                         "state" -> Live.quiet = m.optBoolean("quiet")
                         "mode" -> if (m.optInt("seq") == seq) { want = null; if (m.has("error")) Live.server = "바꾸지 못했어요: " + m.optString("error") }
                         "warning" -> Live.server = m.optString("message")
@@ -198,7 +198,8 @@ fun uploadAll(net: Net, job: Job, read: (Long, ByteArray) -> Int, size: Long, qu
                 progress((got * 100 / size).toInt())
             }
             closing = true
-            net.call(a, "/api/uploads/${job.upload}/finish", "POST", net.form()).use { if (it.isSuccessful) return true else throw IOException("finish") }
+            job.recId = null        // 이제부터는 새로 올린 녹음을 가리킨다
+            net.call(a, "/api/uploads/${job.upload}/finish", "POST", net.form()).use { if (!it.isSuccessful) throw IOException("finish"); job.recId = str(JSONObject(it.body.string()), "id").ifEmpty { null }; return true }
         } catch (_: Net.Expired) { net.expired(a); Live.link = Link.LOGIN; return false }
         catch (_: IOException) { Thread.sleep(retryWait(++fails)) }
     }

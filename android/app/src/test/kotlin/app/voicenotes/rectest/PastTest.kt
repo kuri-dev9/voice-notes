@@ -1,0 +1,54 @@
+package app.voicenotes.rectest
+
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.Instant
+import java.time.ZoneId
+
+class PastTest {
+    private val seoul = ZoneId.of("Asia/Seoul")
+    @Test fun 골라_보기() {
+        val ko = Line("화자 1", "네", null, lang = "ko", spk = 1)
+        val ja = Line("화자 2", "はい", "네", lang = "ja", spk = 2)
+        val wait = Line("화자 2", "Hi", null, lang = "en", spk = 2)
+        val old = Line("화자 1", "앞 녹음", null, spk = 1)
+        assertEquals(listOf("모두 보기", "한국어로 한 말만", "일본어로 한 말만", "화자 1만", "화자 2만"), picks(listOf(ja, ko)).map { it.first })
+        assertEquals(listOf(ja, wait), listOf(ko, ja, wait, old).filter { heard(it, Pick(), false) })
+        assertEquals(4, listOf(ko, ja, wait, old).count { heard(it, Pick(), true) })
+        assertTrue(heard(ko, Pick(lang = "ko"), false)); assertFalse(heard(ja, Pick(spk = 1), true))
+    }
+    @Test fun 목록() {
+        val a = itemsOf("""[{"id":"a","title":null,"created_at":"2026-12-31T09:50:40.055218+00:00","duration":267.76,"status":"done","mode":"translate"},
+            {"id":"b","title":"주간 회의","created_at":"2027-01-02T00:00:00","duration":null,"status":"summarizing","deleted_at":null},{"id":"c","created_at":"?","status":"error","deleted_at":"2027-01-01T00:00:00+00:00"}]""")
+        assertEquals(listOf("b", "a", "c"), a.map { it.id })
+        assertTrue(a[0].busy && a[2].deleted && a[1].translate && !a[1].deleted)
+        assertEquals("주간 회의", a[0].name(seoul)); assertTrue(a[0].note(seoul).endsWith("요약을 만드는 중"))
+        val now = Instant.parse("2026-12-31T12:00:00Z")
+        assertEquals("12월 31일 오후 6:50", dayName(a[1].at, seoul, now)); assertEquals("2027년 1월 2일 오전 9:00", dayName(a[0].at, seoul, now))
+        assertEquals("날짜를 모르는 녹음", a[2].name(seoul))
+    }
+    @Test fun 글과_요약() {
+        val n = Note(JSONObject("""{"id":"a","status":"done","mode":"translate","speaker_names":{"5":"가나"},"summary_stale":true,"summary_error":null,"error":null,
+            "lines":[{"speaker":5,"start":1.5,"end":2,"text":"はい","lang":"ja","tr":"네"},{"speaker":6,"start":3,"end":4,"text":"좋아요","lang":"ko","tr":null}],
+            "summaries":{"brief":{"plain":"■ 결정","edited":true}}}"""))
+        assertEquals(listOf(Line("가나", "はい", "네", lang = "ja", spk = 5, at = 1.5), Line("화자 6", "좋아요", null, lang = "ko", spk = 6, at = 3.0)), n.lines)
+        assertTrue(n.stale && n.edited && n.hasSummary); assertEquals("■ 결정", n.brief); assertEquals("", n.detail + n.error + n.sumError)
+        val old = Note(JSONObject("""{"id":"b","status":"done","transcript":"가\n\n나","summary_error":"멈춤","summary_fail":{"stopped":true}}"""))
+        assertEquals(listOf("가", "나"), old.lines.map { it.text }); assertEquals("", old.sumError); assertFalse(old.hasSummary)
+    }
+    @Test fun 요약할_AI() {
+        assertNull(engines("""{"order":[]}""")); assertNull(engines("{}"))
+        val (by, t) = engines("""{"order":[{"backend":"claude","name":"Claude","company":"Anthropic"},{"backend":"ollama","name":"gemma4","company":null,"remote":false}]}""")!!
+        assertEquals("claude,ollama", by); assertTrue(t, "Anthropic" in t && "gemma4" in t)
+        assertTrue("밖으로 나가지 않아요" in engines("""{"order":[{"backend":"ollama","name":"gemma4","remote":false}]}""")!!.second)
+        assertFalse("밖으로 나가지 않아요" in engines("""{"order":[{"backend":"ollama","name":"gemma4","remote":true}]}""")!!.second)
+    }
+    @Test fun 까닭() {
+        assertEquals("안 돼요", detailOf("""{"detail":"안 돼요"}""")); assertEquals("덜 옴", detailOf("""{"detail":{"received":1,"message":"덜 옴"}}"""))
+        assertNull(detailOf("<html>")); assertNull(detailOf("{}"))
+    }
+}

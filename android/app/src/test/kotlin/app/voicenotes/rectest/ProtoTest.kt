@@ -30,14 +30,14 @@ class ProtoTest {
         l.update(up(9, "빠짐")); assertEquals(3, l.size)
         assertEquals("말 하는 중", l.open); assertEquals("화자 2", l.last(1)[0].who); assertNull(l.last(1)[0].tr)
         l.update(JSONObject("""{"from":3,"lines":[{"speaker":1,"text":"Hi","tr":"안녕"}],"names":{"1":"가나"},"open":{},"tentative":null}"""))
-        assertEquals(Line("가나", "Hi", "안녕"), l.last(1)[0]); assertEquals("", l.open)
+        assertEquals(Line("가나", "Hi", "안녕", spk = 1), l.last(1)[0]); assertEquals("", l.open)
         l.update(up(0)); assertEquals(0, l.size)
     }
     @Test fun 임시_번역() {
         val l = Lines()
         l.update(JSONObject("""{"from":0,"lines":[{"speaker":1,"text":"a b","tr":"","tr_parts":[["가",false],["나",true]]},{"speaker":1,"text":"c","tr":"","tr_parts":[[null,true]]}],"open":{"speaker":1,"text":"d"},"tentative":"","draft":"라"}"""))
-        assertEquals(Line("화자 1", "a b", "가 나", true), l.last(2)[0])
-        assertEquals(Line("화자 1", "c", null, false), l.last(1)[0]); assertEquals("라", l.draft)
+        assertEquals(Line("화자 1", "a b", "가 나", true, spk = 1), l.last(2)[0])
+        assertEquals(Line("화자 1", "c", null, false, spk = 1), l.last(1)[0]); assertEquals("라", l.draft)
     }
     @Test fun 시작_주소() {
         assertEquals("/ws/stream?num_speakers=1&mode=translate&langs=ko,ja&glossary_on=1&light=0", startPath("translate", "ko,ja", true))
