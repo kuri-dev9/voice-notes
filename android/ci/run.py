@@ -1,5 +1,5 @@
 """에뮬레이터의 앱과 이 저장소의 진짜 서버 코드를 붙여 본다. 받아쓰기·번역은 가짜(bench/scripts/fake_server.py)라 모델과 외부 서비스를 쓰지 않는다.
-사용법: python android/ci/run.py <1|2> <ci.apk> <release.apk> <결과 폴더>   (cert.pem, key.pem은 결과 폴더의 옆 tls/에)
+사용법: python android/ci/run.py <1|2|3> <ci.apk> <release.apk> <결과 폴더>   (cert.pem, key.pem은 결과 폴더의 옆 tls/에)
 앱은 https만 받으므로 시험용 인증서를 쓴다. 그 인증서는 ci용 앱만 믿고, 올리는 release 앱은 거절하는지도 본다.
 """
 import json
@@ -263,11 +263,11 @@ def part1():
     r = report(); print(r); ok("빠진 소리 0초, 끊긴 것 기록", "녹음되지 않은 소리 0.00초" in r and "모두 보냄" in r and "이상한 답" not in r)
     ok("결과에 주소나 비밀번호가 없음", not any(x in r for x in (PW, "10.0.2.2", *tokens)))
     ok("쥐고 있던 WakeLock을 놓음", "VoiceNotesTest:rec" not in "".join(x for x in shell("dumpsys power").splitlines() if "_WAKE_LOCK " in x and "ACQ=" in x))
-    past(rid)
 
 
-def past(rid):
+def part3():
     """끝난 녹음을 휴대폰에서 다시 보고 요약하고 치운다"""
+    connect(); s = start(); rid = s.id; time.sleep(12); tap("중지"); ok("마무리됨", until(lambda: rid not in A.SESSIONS, 60)); same("짧은 녹음", rid)
     tap("글과 통역 보기"); see("끝난 녹음의 글을 다시 봄", "발표 자료부터"); shot("note")
     ok("휴대폰의 소리를 들을 수 있음", find("휴대폰에 저장된 소리 듣기", 3) is not None)
     tap("휴대폰에 저장된 소리 듣기"); see("소리를 틂", "멈추기"); tap("멈추기")
@@ -359,7 +359,7 @@ def part2():
 try:
     sh("root", check=False); time.sleep(3); sh("wait-for-device"); sh("logcat", "-c", check=False); sh("logcat", "-G", "8M", check=False)
     shell("settings put global window_animation_scale 0"); shell("settings put secure show_ime_with_hard_keyboard 0")
-    (part1 if PART == "1" else part2)()
+    {"1": part1, "2": part2, "3": part3}[PART]()
     # 비밀번호와 로그인 표가 기록과 저장한 파일에 그대로 남지 않는다
     log = sh("logcat", "-d", check=False)
     ok("로그에 비밀번호·로그인 표·주소가 없음", tokens and not any(x in log for x in (PW, *tokens)) and "10.0.2.2" not in "".join(x for x in log.splitlines() if "VoiceNotesTest" in x))

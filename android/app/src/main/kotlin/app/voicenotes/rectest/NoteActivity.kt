@@ -60,7 +60,7 @@ class NoteActivity : Page() {
 
     private fun load() {
         ui.removeCallbacks(later)
-        work({ Note(JSONObject(net.ask("/api/recordings/$id"))) }, { why = it; draw(); wait() }) { got(it) }
+        work({ Note(JSONObject(net.ask("/api/recordings/$id"))) }, { why = it; draw(); askLater() }) { got(it) }
     }
     private fun got(n: Note) {
         val made = note?.item?.status == "summarizing" && n.item.status == "done" && n.hasSummary
@@ -68,10 +68,10 @@ class NoteActivity : Page() {
         if (first) { first = false; face = if (n.item.translate) Face.TR else Face.TEXT }
         if (made) face = null       // 방금 만든 요약은 펼쳐 보인다
         draw()
-        wait()
+        askLater()
     }
     /** 노트북이 일하는 동안만 다시 묻는다 */
-    private fun wait() { ui.removeCallbacks(later); if (note?.item?.busy == true && front) ui.postDelayed(later, 3000) }
+    private fun askLater() { ui.removeCallbacks(later); if (note?.item?.busy == true && front) ui.postDelayed(later, 3000) }
 
     override fun draw() {
         val n = note

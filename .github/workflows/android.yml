@@ -23,6 +23,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+          cache: gradle
       - name: Throwaway certificate     # 에뮬레이터 시험에만 쓰고 하루 뒤 못 쓰게 된다. 올리는 앱(release)에는 들어가지 않는다
         run: |
           mkdir -p tls android/app/src/ci/res/raw
@@ -71,7 +72,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2]     # 1: 연결, 화면 끄기, 끊김, 바꾸기  2: 만료, 강제 종료, 전화, 늦은 재연결
+        part: [1, 2, 3]  # 3: 지난 녹음  1: 연결, 화면 끄기, 끊김, 바꾸기  2: 만료, 강제 종료, 전화, 늦은 재연결
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
