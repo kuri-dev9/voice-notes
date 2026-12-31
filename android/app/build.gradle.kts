@@ -4,7 +4,7 @@ plugins { id("com.android.application") }
 
 android {
     namespace = "app.voicenotes.rectest"
-    compileSdk = 36
+    compileSdk = 37      // okhttp가 요구한다. 휴대폰에서의 동작을 정하는 targetSdk는 36 그대로
     testBuildType = "ci"
     defaultConfig {
         applicationId = "app.voicenotes.phone"
