@@ -56,7 +56,7 @@ class NoteActivity : Page() {
     override fun onStop() { ui.removeCallbacks(tick); ui.removeCallbacks(later); sound.stop(); super.onStop() }
 
     private val tick = object : Runnable { override fun run() { sound.tick(); ui.postDelayed(this, 300) } }
-    private val later = Runnable { load() }
+    private val later = Runnable { look() }      // 글은 크므로 상태만 보다가 바뀌면 받는다
 
     private fun load() {
         ui.removeCallbacks(later)
@@ -65,12 +65,13 @@ class NoteActivity : Page() {
     private fun got(n: Note) {
         val made = note?.item?.status == "summarizing" && n.item.status == "done" && n.hasSummary
         note = n; why = null
-        if (first) { first = false; face = if (n.item.translate) Face.TR else Face.TEXT }
+        if (first) { first = false; face = if (n.hasTr) Face.TR else Face.TEXT }
         if (made) face = null       // 방금 만든 요약은 펼쳐 보인다
         draw()
         askLater()
     }
     /** 노트북이 일하는 동안만 다시 묻는다 */
+    private fun look() = work({ itemsOf(net.ask("/api/recordings")).firstOrNull { it.id == id }?.status }, { askLater() }) { if (it != null && it == note?.item?.status) askLater() else load() }
     private fun askLater() { ui.removeCallbacks(later); if (note?.item?.busy == true && front) ui.postDelayed(later, 3000) }
 
     override fun draw() {
@@ -92,11 +93,11 @@ class NoteActivity : Page() {
             else -> null
         }).joinToString("\n")
         set(R.id.state, state); show(R.id.state, state.isNotEmpty())
-        val color = getColor(if (i?.translate == true) R.color.green else R.color.blue)
+        val color = getColor(if (n?.hasTr == true) R.color.green else R.color.blue)
         v<View>(R.id.head).setBackgroundColor(color)
         show(R.id.tabs, n != null)
-        show(R.id.tabTr, i?.translate == true)
-        v<Button>(R.id.tabText).text = if (i?.translate == true) "원문" else "글"
+        show(R.id.tabTr, n?.hasTr == true)
+        v<Button>(R.id.tabText).text = if (n?.hasTr == true) "원문" else "글"
         for ((b, f) in listOf(R.id.tabTr to Face.TR, R.id.tabText to Face.TEXT, R.id.tabSum to null)) tab(v(b), face == f, color)
         set(R.id.title, i?.name() ?: "지난 녹음")
         val about = i?.note() ?: ""

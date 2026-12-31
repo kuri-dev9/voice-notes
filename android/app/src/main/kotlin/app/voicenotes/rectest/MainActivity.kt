@@ -40,6 +40,7 @@ class MainActivity : Page() {
     private var awake = false                    // 화면이 꺼지지 않게 하는 중
     private var left = listOf<Triple<String, Long, Boolean>>()       // 휴대폰에 남은 소리
     private var looked = 0L                      // 남은 소리를 마지막으로 본 때
+    private var gap = 10_000L
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
@@ -50,12 +51,12 @@ class MainActivity : Page() {
         on(R.id.tabNotes) { pick("notes") }
         on(R.id.tabTr) { pick("translate") }
         on(R.id.go) { if (Live.state == State.REC) send(RecService.STOP) else if (Live.state == State.IDLE) ask() }
-        on(R.id.later) { send(RecService.LATER) }
+        on(R.id.later) { store.later = store.job?.uri; send(RecService.LATER) }
         on(R.id.scan) { scan() }
         on(R.id.paste) { paste() }
         on(R.id.login) { net.origin?.let { password(it, null) } }
         on(R.id.forget) { askTo("연결을 바꿀까요?", "이 휴대폰에 저장한 로그인을 지워요. 노트북 화면의 QR을 다시 찍고 비밀번호를 넣으면 연결돼요.", "바꾸기") { net.forget() } }
-        on(R.id.send) { store.job?.let { send(if (it.state == "ACTIVE") RecService.SEND else RecService.UPLOAD) } }
+        on(R.id.send) { store.later = null; store.job?.let { send(if (it.state == "ACTIVE") RecService.SEND else RecService.UPLOAD) } }
         on(R.id.leave) { store.job = null }
         on(R.id.play) { sound.toggle(store.lastUri) }
         on(R.id.past) { startActivity(Intent(this, ListActivity::class.java)) }
@@ -94,13 +95,14 @@ class MainActivity : Page() {
     override fun onStart() {
         super.onStart()
         shown = ""
+        looked = 0; gap = 10_000
         if (Live.state == State.IDLE) thread {
             val m = store.recover()
             val j = store.job
             ui.post {
                 if (m != null) found = m
                 // 앱이 꺼졌거나 미뤄 둔 녹음: 노트북이 아직 기다리면 같은 녹음에 이어 보낸다 (새로 만들지 않는다)
-                if (Live.state == State.IDLE && j?.state == "ACTIVE" && j.recId != null && net.auth() != null && !isFinishing) send(RecService.SEND)
+                if (Live.state == State.IDLE && j?.state == "ACTIVE" && j.uri != store.later && j.recId != null && net.auth() != null && !isFinishing) send(RecService.SEND)
                 shown = ""
             }
         }
@@ -178,7 +180,7 @@ class MainActivity : Page() {
         show(R.id.past, ready && s != State.REC)
         show(R.id.one, s == State.IDLE)
         show(R.id.keepCard, s == State.IDLE)
-        if (s != State.IDLE) looked = 0
+        if (s != State.IDLE) { looked = 0; gap = 10_000 }
         if (s != State.IDLE) sound.reset()
         v<View>(R.id.langs).isEnabled = s == State.IDLE || s == State.REC
         val part = fmtMin((j?.acked ?: 0) / 2.0 / RATE)
@@ -207,12 +209,12 @@ class MainActivity : Page() {
         v<TextView>(R.id.why).text = store.lastReport.ifEmpty { store.lastWhy }
     }
 
-    /** 휴대폰에 남은 소리를 세고, 지울 차례인 것은 노트북에 있는지 확인해 지운다. 10초에 한 번만 */
+    /** 휴대폰에 남은 소리를 세고, 지울 차례인 것은 노트북에 있는지 확인해 지운다. 확인이 안 되면 묻는 사이를 10초에서 5분까지 늘린다 */
     private fun look() {
         val now = SystemClock.elapsedRealtime()
-        if (looked != 0L && now - looked < 10_000) return
+        if (looked != 0L && now - looked < gap) return
         looked = now
-        work({ if (store.clears().isNotEmpty() && net.auth() != null) tidy(store, net); store.left() }) { left = it }
+        work({ if (store.clears().isNotEmpty() && net.auth() != null) tidy(store, net); store.clears().isEmpty() to store.left() }) { (none, l) -> left = l; gap = if (none) 10_000 else (gap * 2).coerceAtMost(300_000) }
     }
 
     private fun clean() {
@@ -250,14 +252,14 @@ class MainActivity : Page() {
             for (i in rows.indices.reversed()) {
                 if (t.isNotEmpty()) t.append("\n\n")
                 val l = if (one) rows[i].copy(who = "") else rows[i]     // 한 사람뿐이면 언어만 적는다
-                t.talk(this, l, if (orig) Face.BOTH else Face.TR, if (i == rows.lastIndex) 1.5f else 1.15f, true)
+                t.talk(this, l, if (orig) Face.BOTH else Face.TR, if (i == rows.lastIndex) 1.5f else 1.15f, true, wait = i >= rows.lastIndex - 1 && s == State.REC)
             }
             if (rows.isEmpty() && s == State.REC) t.put((if (t.isEmpty()) "" else "\n\n") + if (lines.isEmpty()) "통역이 여기에 크게 나와요." else "여기에 보일 통역이 아직 없어요. 한국어로 한 말은 [원문도 보기]를 누르면 보여요.", ForegroundColorSpan(getColor(R.color.gray)))
         } else {
             val rows = lines.takeLast(if (s == State.REC) 4 else 40)
             rows.forEachIndexed { i, l ->
                 if (i > 0) t.append("\n")
-                t.talk(this, if (s == State.REC) l.copy(text = tail(l.text, 160)) else l, Face.BOTH, 1f, i == 0 || rows[i - 1].spk != l.spk)
+                t.talk(this, if (s == State.REC) l.copy(text = tail(l.text, 160)) else l, if (l.tr != null) Face.BOTH else Face.TEXT, 1f, i == 0 || rows[i - 1].spk != l.spk)
             }
             if (now.isNotEmpty()) t.put((if (t.isEmpty()) "" else "\n") + tail(now, 160), gray)
         }

@@ -98,7 +98,8 @@ class RecService : Service() {
     private fun begin(first: State, work: () -> Unit) {
         begin = SystemClock.elapsedRealtime()
         Live.since = begin; Live.notice = null; Live.zero = 0.0; Live.rms = 0.0; Live.silenced = false; Live.quiet = false
-        Live.lines = listOf(); Live.open = ""; Live.draft = ""; Live.server = null; Live.progress = -1; Live.link = Link.OFF
+        if (first == State.REC) Live.lines = listOf()       // 남은 소리를 보낼 때는 보던 글을 둔다
+        Live.open = ""; Live.draft = ""; Live.server = null; Live.progress = -1; Live.link = Link.OFF
         quit = false; stopAt = 0; stopWhy = ""; silences.set(0); offSince = 0; offTotal = 0; opened = 0; sender = null; job = null; shownMode = "notes"
         try {
             Live.state = first

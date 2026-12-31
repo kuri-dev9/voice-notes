@@ -47,11 +47,16 @@ class Store(private val ctx: Context) {
     /** 노트북이 다 받은 소리. 남기기를 켜지 않았으면 지울 차례에 넣는다 */
     fun sent(j: Job) = synchronized(LOCK) {
         val id = j.recId
-        prefs.edit().putStringSet("sent", sent() + j.uri).apply { if (!keep && id != null) putString("clear", clears().filter { it.uri != j.uri }.plus(Clear(id, j.uri, j.size, j.upload != null)).let(::clearsText)) }.commit()
+        if (id != null) prefs.edit().putStringSet("sent", sent() + j.uri).apply { if (!keep) putString("clear", clears().filter { it.uri != j.uri }.plus(Clear(id, j.uri, j.size, j.upload != null)).let(::clearsText)) }.commit()
     }
     private fun sent(): Set<String> = prefs.getStringSet("sent", null) ?: setOf()
     fun clears(): List<Clear> = clearsOf(prefs.getString("clear", null) ?: "[]")
-    fun unclear(c: Clear) = synchronized(LOCK) { prefs.edit().putString("clear", clearsText(clears().filter { it.uri != c.uri })).commit() }
+    /** 지울 차례에서 뺀다. gone: 노트북에 없는 소리로 표시한다 */
+    fun unclear(c: Clear, gone: Boolean = false) = synchronized(LOCK) {
+        prefs.edit().putString("clear", clearsText(clears().filter { it.uri != c.uri })).apply { if (gone) putStringSet("sent", sent() - c.uri) }.commit()
+    }
+    /** [나중에 보내기]를 누른 녹음: 저절로 다시 보내지 않는다 */
+    var later: String? get() = prefs.getString("later", null); set(x) = prefs.edit().putString("later", x).apply()
 
     /** 이 앱이 만든 소리 하나를 지우고 가리키던 것도 지운다. 이미 없으면 지운 것으로 본다 */
     fun erase(uri: String): Boolean = synchronized(LOCK) {

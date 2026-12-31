@@ -42,7 +42,7 @@ fun Net.ask(path: String, method: String = "GET", body: RequestBody? = null): St
         catch (_: Net.Expired) { expired(a); throw Told(login) }
         catch (_: IOException) { throw Told("노트북에 연결하지 못했어요. 인터넷과 노트북의 외부 주소를 확인해 주세요.") }
     if (code in 200..299) return t
-    throw Told(if (code == 404) "노트북에서 찾지 못했어요. 이미 지운 녹음일 수 있어요." else detailOf(t) ?: "노트북이 답하지 않아요. 외부 주소가 켜져 있는지 봐 주세요. ($code)")
+    throw Told(detailOf(t)?.takeIf { it.lowercase() != "not found" } ?: if (code == 404) "노트북에서 찾지 못했어요. 이미 지운 녹음일 수 있어요." else "노트북이 답하지 않아요. 외부 주소가 켜져 있는지 봐 주세요. ($code)")
 }
 
 /** 화면마다 같이 쓰는 것 */
@@ -127,14 +127,15 @@ fun SpannableStringBuilder.put(x: String, vararg span: Any): SpannableStringBuil
     return this
 }
 
-/** 말 한 줄: 작은 이름표(화자 · 언어) 아래에 글. 통역이 없는 한국어는 말 그대로가 통역이다 */
-fun SpannableStringBuilder.talk(c: Context, l: Line, face: Face, big: Float, label: Boolean, clock: Boolean = false) {
+/** 말 한 줄: 작은 이름표(화자 · 언어) 아래에 글. 통역이 없는 한국어는 말 그대로가 통역이다. wait: 통역을 기다리는 말, clock: 끝난 녹음 */
+fun SpannableStringBuilder.talk(c: Context, l: Line, face: Face, big: Float, label: Boolean, clock: Boolean = false, wait: Boolean = false) {
     val gray = c.getColor(R.color.gray)
     val head = listOf(if (clock && l.at >= 0) fmtClock(l.at) else "", l.who, langName(l.lang)).filter { it.isNotEmpty() }.joinToString(" · ")
     if (label && head.isNotEmpty()) put(head + "\n", RelativeSizeSpan(.8f), StyleSpan(Typeface.BOLD), ForegroundColorSpan(if (l.spk > 0) WHO[(l.spk - 1) % WHO.size] else gray))
-    val main = if (face == Face.TEXT) l.text else l.tr ?: l.text
-    put(main, *listOfNotNull(RelativeSizeSpan(big), if (l.soft && face != Face.TEXT) ForegroundColorSpan(gray) else null).toTypedArray())
-    if (face == Face.BOTH && l.tr != null) put("\n" + l.text, ForegroundColorSpan(gray))
+    val miss = face != Face.TEXT && l.tr == null && (l.lang ?: "ko") != "ko"      // 통역이 아직 없거나 못 한 외국어: 통역처럼 보이지 않게 흐리게
+    val main = if (face == Face.TEXT) l.text else l.tr ?: if (miss && wait) "통역하는 중…" else l.text + if (miss && clock) " (통역 없음)" else ""
+    put(main, *listOfNotNull(RelativeSizeSpan(big), if (miss || l.soft && face != Face.TEXT) ForegroundColorSpan(gray) else null).toTypedArray())
+    if (face == Face.BOTH && (l.tr != null || miss && wait)) put("\n" + l.text, ForegroundColorSpan(gray))
 }
 
 /** 휴대폰에 저장된 소리 듣기 */

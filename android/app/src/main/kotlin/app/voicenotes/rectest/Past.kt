@@ -72,6 +72,7 @@ class Note(o: JSONObject) {
             Line(str(names, "$k").ifEmpty { "화자 $k" }, str(l, "text"), str(l, "tr").ifEmpty { null }, lang = str(l, "lang").ifEmpty { null }, spk = k, at = l.optDouble("start", -1.0))
         } else str(o, "transcript").lines().filter { it.isNotBlank() }.map { Line("", it.trim(), null) }
     }
+    val hasTr = item.translate || lines.any { it.tr != null }       // 회의 녹음에도 통역이 있을 수 있다
     val brief = plain(o, "brief")
     val detail = plain(o, "detail")
     val stale = o.optBoolean("summary_stale")

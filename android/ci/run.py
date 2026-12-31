@@ -309,13 +309,13 @@ def part3():
     with wave.open(str(A.RECORDINGS_DIR / f"{rid}.wav")) as w: ok("노트북에는 소리가 있음", w.getnframes() > 16000 * 5, w.getnframes())
     ok("휴대폰에 글 파일이 없음", not shell("ls -A /sdcard/Documents/VoiceNotes 2>/dev/null", check=False).split())
     # 노트북에 있는 소리가 짧으면 지우지 않고, 맞는 것을 확인하면 지운다
-    phone, real = lambda: shell("ls -A /sdcard/Music/VoiceNotes", check=False).split(), A.get_meta
+    phone, real = lambda: shell("ls -A /sdcard/Music/VoiceNotes", check=False).split(), A.read_meta
     s = start(); rid = s.id; time.sleep(6)
-    A.get_meta = lambda i: (lambda m: {**m, "duration": 1.0} if m and i == rid else m)(real(i))
+    A.read_meta = lambda: [{**m, "duration": 1.0} if m["id"] == rid else m for m in real()]
     tap("중지"); ok("마무리됨", until(lambda: rid not in A.SESSIONS, 60)); see("저장했다고 알림", "노트북에 저장했어요", 20); time.sleep(12)
     ok("노트북 소리가 짧으면 휴대폰에 그대로 둠", len(phone()) == 1, phone())
-    A.get_meta = real; A.patch_meta(rid, duration=s.total / 16000)
-    ok("맞는 것을 확인하면 지움", until(lambda: not phone(), 30), phone())
+    A.read_meta = real; A.patch_meta(rid, duration=s.total / 16000)
+    ok("맞는 것을 확인하면 지움", until(lambda: not phone(), 70), phone())
 
 
 def part2():

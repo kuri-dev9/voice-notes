@@ -15,10 +15,17 @@ fun holds(o: JSONObject, c: Clear): Boolean = str(o, "id") == c.id && (c.up || s
 
 private val BUSY_TIDY = Any()
 
-/** 노트북에 다 저장된 것을 하나씩 확인하고 휴대폰의 소리를 지운다. 확인하지 못하면 그대로 두고 다음에 다시 본다. 화면 스레드에서 부르지 않는다 */
+/** 노트북에 다 저장된 것을 확인하고 휴대폰의 소리를 지운다. 확인하지 못하면 그대로 두고 다음에 다시 본다. 화면 스레드에서 부르지 않는다 */
 fun tidy(store: Store, net: Net) = synchronized(BUSY_TIDY) {
-    for (c in store.clears()) {
-        val o = try { JSONObject(net.ask("/api/recordings/${c.id}")) } catch (_: Told) { return@synchronized } catch (_: org.json.JSONException) { return@synchronized }
-        if (holds(o, c) && store.erase(c.uri)) store.unclear(c)
+    val all = store.clears()
+    if (all.isEmpty()) return@synchronized
+    // 글까지 받지 않게 목록 하나로 모두 확인한다
+    val have = try { JSONArray(net.ask("/api/recordings")).let { a -> (0 until a.length()).map(a::getJSONObject).associateBy { str(it, "id") } } }
+        catch (_: Told) { return@synchronized } catch (_: org.json.JSONException) { return@synchronized }
+    for (c in all) {
+        val o = have[c.id]
+        if (store.keep) store.unclear(c)                    // 그사이 남기기를 켰다
+        else if (o == null) store.unclear(c, true)          // 노트북에 없다 (지웠거나 다른 노트북): 소리는 두고 사용자가 정한다
+        else if (holds(o, c) && store.erase(c.uri)) store.unclear(c)
     }
 }

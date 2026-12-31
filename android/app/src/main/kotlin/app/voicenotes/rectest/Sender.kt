@@ -20,13 +20,14 @@ class Job(val uri: String, val name: String, @Volatile var mode: String, @Volati
     @Volatile var size = 0L                 // 녹음 전체 (끝난 뒤)
     @Volatile var state = "ACTIVE"
     @Volatile var upload: String? = null    // 파일로 올리던 것
+    @Volatile var closing = false           // 올리기 마무리를 부탁했는데 답을 못 받았다: 다시 올려 둘로 만들지 않는다
     fun json() = JSONObject().put("uri", uri).put("name", name).put("mode", mode).put("langs", langs).put("one", one).put("rec", recId).put("acked", acked).put("size", size)
-        .put("state", state).put("upload", upload).toString()
+        .put("state", state).put("upload", upload).put("closing", closing).toString()
     companion object {
         fun of(s: String) = JSONObject(s).let { o ->
             Job(o.getString("uri"), o.getString("name"), o.getString("mode"), o.getString("langs")).apply {
                 one = o.optBoolean("one")
-                recId = o.optString("rec").ifEmpty { null }; acked = o.optLong("acked"); size = o.optLong("size"); state = o.getString("state"); upload = o.optString("upload").ifEmpty { null }
+                recId = o.optString("rec").ifEmpty { null }; acked = o.optLong("acked"); size = o.optLong("size"); state = o.getString("state"); upload = o.optString("upload").ifEmpty { null }; closing = o.optBoolean("closing")
             }
         }
     }
@@ -163,9 +164,8 @@ class Sender(private val net: Net, private val job: Job, private val read: (Long
 
 /** 전체 소리를 파일로 올린다 (웹의 "녹음 파일 올리기"와 같은 길). 사용자가 고른 때만. 다 올리면 true */
 fun uploadAll(net: Net, job: Job, read: (Long, ByteArray) -> Int, size: Long, quit: () -> Boolean, save: () -> Unit, progress: (Int) -> Unit): Boolean {
-    val end = SystemClock.elapsedRealtime() + 600_000
+    var end = SystemClock.elapsedRealtime() + 600_000       // 나아가지 못한 채 10분이면 그만둔다
     var fails = 0
-    var closing = false      // 마무리를 부탁했는데 답을 못 받았다
     while (!quit() && SystemClock.elapsedRealtime() < end) {
         val a = net.auth()
         if (a == null) { Live.link = if (net.origin == null) Link.OFF else Link.LOGIN; return false }
@@ -174,14 +174,14 @@ fun uploadAll(net: Net, job: Job, read: (Long, ByteArray) -> Int, size: Long, qu
             var chunk = 1 shl 20
             job.upload?.let { id ->
                 net.call(a, "/api/uploads/$id").use { r ->
-                    if (r.code == 404) { if (closing) return true; job.upload = null; save() }
+                    if (r.code == 404) { if (job.closing) return true; job.upload = null; save() }
                     else if (r.isSuccessful) got = JSONObject(r.body.string()).getLong("received") else throw IOException("status")
                 }
             }
             if (job.upload == null) {
                 net.call(a, "/api/uploads", "POST", net.form("filename" to "${job.name}.wav", "size" to "$size", "num_speakers" to if (job.one) "1" else "0", "stt_langs" to plainLangs(job.mode, job.langs))).use { r ->
                     if (!r.isSuccessful) throw IOException("start")
-                    job.upload = JSONObject(r.body.string()).getString("upload_id"); save()
+                    job.upload = JSONObject(r.body.string()).getString("upload_id"); job.closing = false; save()
                 }
             }
             chunk = minOf(chunk.toLong(), size).toInt()
@@ -195,10 +195,12 @@ fun uploadAll(net: Net, job: Job, read: (Long, ByteArray) -> Int, size: Long, qu
                     else if (r.isSuccessful) got = JSONObject(r.body.string()).getLong("received") else throw IOException("chunk")
                 }
                 fails = 0
+                end = SystemClock.elapsedRealtime() + 600_000
                 progress((got * 100 / size).toInt())
             }
-            closing = true
+            job.closing = true
             job.recId = null        // 이제부터는 새로 올린 녹음을 가리킨다
+            save()
             net.call(a, "/api/uploads/${job.upload}/finish", "POST", net.form()).use { if (!it.isSuccessful) throw IOException("finish"); job.recId = str(JSONObject(it.body.string()), "id").ifEmpty { null }; return true }
         } catch (_: Net.Expired) { net.expired(a); Live.link = Link.LOGIN; return false }
         catch (_: IOException) { Thread.sleep(retryWait(++fails)) }
