@@ -328,6 +328,7 @@ class RecService : Service() {
         store.append("\n[노트북으로 보내기]\n" + when (j.state) { "DONE" -> "모두 보냄"; "GONE" -> "앞부분만 보냄"; "UNSENT" -> "보내지 못함"; else -> "보내다 멈춤" } +
             " · 노트북이 받은 소리 ${f(j.acked / 2.0 / RATE)}초 / ${f(j.size / 2.0 / RATE)}초 · 끊긴 횟수 ${s.cuts}" + (if (s.odd > 0) " · 이상한 답 ${s.odd}" else "") + "\n")
         Log.i(TAG, "보내기: ${j.state}")
+        if (j.state == "DONE") clear(j)
     }
 
     /** 앱이 꺼졌거나 미뤄 둔 녹음의 나머지 */
@@ -342,6 +343,12 @@ class RecService : Service() {
         sent(s, thread(name = "send") { s.run() }, j, pcm)
     }
 
+    /** 다 보냈다: 노트북에 저장된 것을 확인하고 휴대폰의 소리를 지운다. 지금 확인하지 못하면 앱 화면이 이어서 한다 */
+    private fun clear(j: Job) {
+        store.sent(j)
+        for (i in 0 until 5) { if (quit) return; tidy(store, net); if (store.clears().isEmpty()) return; Thread.sleep(1000) }
+    }
+
     private fun upload() {
         val j = store.job ?: return
         val fd = store.open(j.uri)?.first ?: run { Live.notice = "휴대폰에 저장된 소리 파일을 찾지 못했어요."; store.job = null; return }
@@ -349,7 +356,7 @@ class RecService : Service() {
         Live.progress = 0
         val ok = fd.use { uploadAll(net, j, { at, b -> ch.read(java.nio.ByteBuffer.wrap(b), at) }, it.statSize, { quit }, { store.job = j }) { p -> Live.progress = p } }
         Live.progress = -1
-        if (ok) { j.state = "DONE"; store.job = j; store.append("\n[노트북으로 보내기]\n전체 소리를 파일로 올림\n") }
+        if (ok) { j.state = "DONE"; store.job = j; store.append("\n[노트북으로 보내기]\n전체 소리를 파일로 올림\n"); clear(j) }
         else if (!quit) Live.notice = "다 올리지 못했어요. 연결을 확인하고 다시 눌러 주세요. 올린 데부터 이어서 올려요."
     }
 

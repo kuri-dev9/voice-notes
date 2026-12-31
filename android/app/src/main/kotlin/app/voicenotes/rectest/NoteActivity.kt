@@ -18,7 +18,7 @@ private val WORK = setOf("queued", "transcribing", "summarizing")       // 멈�
 class NoteActivity : Page() {
     private val id by lazy { intent.getStringExtra("id") ?: "" }
     private val rows by lazy { Rows(this) }
-    private val wav by lazy { store.wav(id) }
+    private val wav get() = store.wav(id)
     private lateinit var sound: Sound
     private var note: Note? = null
     private var face: Face? = null          // null이면 요약
@@ -174,7 +174,7 @@ class NoteActivity : Page() {
         askTo("처음부터 다시 받아쓸까요?", "노트북이 소리를 더 꼼꼼히 듣고 글을 새로 만들어요. 몇 분 걸리고, 그동안 노트북이 느려질 수 있어요. 앞의 글은 노트북에 보관하고, 요약은 다시 만들어야 해요.", "다시 받아쓰기") { act("reprocess") }
     }
 
-    private fun wipe() = askTo("완전히 지울까요?", "노트북에서 이 녹음의 소리, 글, 통역, 요약이 모두 지워지고 되돌릴 수 없어요. 휴대폰에 저장된 소리 파일(Music/VoiceNotes)은 그대로 있어요.", "완전히 지우기") {
+    private fun wipe() = askTo("완전히 지울까요?", "노트북에서 이 녹음의 소리, 글, 통역, 요약이 모두 지워지고 되돌릴 수 없어요. 휴대폰에 남겨 둔 소리가 있으면 첫 화면에서 따로 지워요.", "완전히 지우기") {
         if (!sending) {
             sending = true
             work({ net.ask("/api/recordings/$id", "DELETE") }, { sending = false; tell("지우지 못했어요", it) }) { toast("완전히 지웠어요"); finish() }

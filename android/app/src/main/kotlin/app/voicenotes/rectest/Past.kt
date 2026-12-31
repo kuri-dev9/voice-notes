@@ -94,6 +94,8 @@ fun engines(json: String): Pair<String, String>? {
         if (out.isEmpty()) "노트북 안에서만 만들고, 글이 밖으로 나가지 않아요." else "회의 글이 ${out.joinToString(", ")}에 보내질 수 있어요."
 }
 
+fun fmtSize(b: Long) = if (b < 1_000_000) "1MB 미만" else "${(b + 500_000) / 1_000_000}MB"
+
 /** 서버가 적어 준 까닭 */
 fun detailOf(body: String): String? = try {
     val o = JSONObject(body)

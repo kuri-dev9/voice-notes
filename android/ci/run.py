@@ -173,12 +173,22 @@ def password(p):
     tap("로그인")
 
 
+def keep():
+    """다 보낸 뒤에도 휴대폰에 소리를 남긴다 (휴대폰과 노트북의 소리를 견줘 보려고)"""
+    tap("노트북에 저장한 뒤에도 휴대폰에 소리 남기기"); time.sleep(0.5)
+    shell("input swipe 500 700 500 1900 300"); time.sleep(1)
+
+
+def wavs(): return shell("ls /sdcard/Music/VoiceNotes 2>/dev/null", check=False).split()
+
+
 def connect():
     install(CI_APK)
     address(ORIGIN)
     tap("연결")
     password(PW)
     see("연결됨", "노트북에 연결돼 있어요")
+    keep()
 
 
 def sess(): return next(iter(A.SESSIONS.values()), None)
@@ -210,7 +220,7 @@ def start(what="녹음 시작"):
     return sess()
 
 
-def report(): return shell("cat \"$(ls -t /sdcard/Documents/VoiceNotes/* | head -1)\"")
+def report(): return shell(f"cat /data/data/{P}/files/last.txt")
 
 
 def part1():
@@ -223,7 +233,7 @@ def part1():
     install(CI_APK); shot("first")
     address(ORIGIN); tap("연결"); password("wrong-" + PW)
     see("틀린 비밀번호", "비밀번호가 맞지 않아요"); shot("wrong")
-    password(PW); see("맞는 비밀번호", "노트북에 연결돼 있어요"); shot("ready")
+    password(PW); see("맞는 비밀번호", "노트북에 연결돼 있어요"); shot("ready"); keep()
 
     s = start(); rid = s.id
     see("보내는 중 표시", "노트북으로 보내는 중"); time.sleep(4)
@@ -287,7 +297,25 @@ def part3():
     tap("더보기"); tap("휴지통으로 옮기기"); tap("옮기기"); until(lambda: meta(rid).get("deleted_at"), 10); time.sleep(1.5)
     tap("휴지통 (1)"); tap("Demo", True); tap("더보기"); tap("완전히 지우기"); see("되돌릴 수 없다고 알림", "되돌릴 수 없어요"); tap("완전히 지우기")
     ok("노트북에서 지워짐", until(lambda: not meta(rid) and not list(A.RECORDINGS_DIR.glob(rid + "*")), 10))
-    ok("휴대폰의 소리는 남음", len(last_wav()) > 32000)
+    # 남긴 소리를 손으로 지우고, 남기기를 끄면 저절로 지워지는지
+    time.sleep(1); tap("뒤로"); time.sleep(1); tap("뒤로"); find("녹음 시작", 5)
+    ok("남긴 소리가 휴대폰에 있음", len(wavs()) == 1, wavs())
+    tap("휴대폰에 남은 소리 지우기"); see("묻고 나서 지움", "휴대폰에 남은 소리를 지울까요?"); shot("clean"); tap("지우기")
+    ok("휴대폰에서 지워짐", until(lambda: not wavs(), 10), wavs()); see("없다고 알림", "휴대폰에 남은 소리가 없어요")
+    keep()
+    s = start(); rid = s.id; time.sleep(6); n = len(shell("ls -A /sdcard/Music/VoiceNotes").split()); ok("녹음하는 동안에는 휴대폰에 있음", n == 1, n)
+    tap("중지"); ok("마무리됨", until(lambda: rid not in A.SESSIONS, 60)); see("저장했다고 알림", "노트북에 저장했어요", 15)
+    ok("노트북에 저장된 뒤 휴대폰에서 저절로 지워짐", until(lambda: not shell("ls -A /sdcard/Music/VoiceNotes", check=False).split(), 25), wavs()); shot("auto")
+    with wave.open(str(A.RECORDINGS_DIR / f"{rid}.wav")) as w: ok("노트북에는 소리가 있음", w.getnframes() > 16000 * 5, w.getnframes())
+    ok("휴대폰에 글 파일이 없음", not shell("ls -A /sdcard/Documents/VoiceNotes 2>/dev/null", check=False).split())
+    # 노트북에 있는 소리가 짧으면 지우지 않고, 맞는 것을 확인하면 지운다
+    phone, real = lambda: shell("ls -A /sdcard/Music/VoiceNotes", check=False).split(), A.get_meta
+    s = start(); rid = s.id; time.sleep(6)
+    A.get_meta = lambda i: (lambda m: {**m, "duration": 1.0} if m and i == rid else m)(real(i))
+    tap("중지"); ok("마무리됨", until(lambda: rid not in A.SESSIONS, 60)); see("저장했다고 알림", "노트북에 저장했어요", 20); time.sleep(12)
+    ok("노트북 소리가 짧으면 휴대폰에 그대로 둠", len(phone()) == 1, phone())
+    A.get_meta = real; A.patch_meta(rid, duration=s.total / 16000)
+    ok("맞는 것을 확인하면 지움", until(lambda: not phone(), 30), phone())
 
 
 def part2():

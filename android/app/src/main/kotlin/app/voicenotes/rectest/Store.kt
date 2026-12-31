@@ -22,8 +22,8 @@ import java.util.Locale
 const val TAG = "VoiceNotesTest"
 
 /**
- * 소리는 Music/VoiceNotes, 기록은 Documents/VoiceNotes에 둔다 (앱을 지워도 남는다).
- * Android는 Music 폴더에 텍스트 파일을 만들지 못하게 하므로 같은 이름으로 문서 폴더에 둔다.
+ * 소리는 보내는 동안만 Music/VoiceNotes에 두고 (연결이 끊기거나 앱이 꺼져도 잃지 않게), 노트북에 다 저장된 것을 확인하면 지운다 (Tidy.kt).
+ * 받아쓴 글은 휴대폰에 저장하지 않는다. 잰 값(소리가 빠진 곳 등)만 앱 안의 작은 파일 하나에 덮어쓴다.
  */
 class Store(private val ctx: Context) {
     private val prefs = ctx.getSharedPreferences("rec", Context.MODE_PRIVATE)
@@ -41,6 +41,39 @@ class Store(private val ctx: Context) {
         set(j) { prefs.edit().apply { if (j == null) remove("job") else { putString("job", j.json()); j.recId?.let { putString("wav_$it", j.uri) } } }.commit() }
     /** 노트북의 녹음에 맞는 이 휴대폰의 소리 파일. 이 앱을 깐 뒤 녹음한 것만 안다 */
     fun wav(recId: String): Uri? = prefs.getString("wav_$recId", null)?.let(Uri::parse)
+    /** 다 보낸 뒤에도 소리를 휴대폰에 남긴다 */
+    var keep: Boolean get() = prefs.getBoolean("keep", false); set(x) = prefs.edit().putBoolean("keep", x).apply()
+
+    /** 노트북이 다 받은 소리. 남기기를 켜지 않았으면 지울 차례에 넣는다 */
+    fun sent(j: Job) = synchronized(LOCK) {
+        val id = j.recId
+        prefs.edit().putStringSet("sent", sent() + j.uri).apply { if (!keep && id != null) putString("clear", clears().filter { it.uri != j.uri }.plus(Clear(id, j.uri, j.size, j.upload != null)).let(::clearsText)) }.commit()
+    }
+    private fun sent(): Set<String> = prefs.getStringSet("sent", null) ?: setOf()
+    fun clears(): List<Clear> = clearsOf(prefs.getString("clear", null) ?: "[]")
+    fun unclear(c: Clear) = synchronized(LOCK) { prefs.edit().putString("clear", clearsText(clears().filter { it.uri != c.uri })).commit() }
+
+    /** 이 앱이 만든 소리 하나를 지우고 가리키던 것도 지운다. 이미 없으면 지운 것으로 본다 */
+    fun erase(uri: String): Boolean = synchronized(LOCK) {
+        try { ctx.contentResolver.delete(Uri.parse(uri), null, null) } catch (e: Exception) { android.util.Log.w(TAG, "지우지 못함", e); return false }
+        prefs.edit().apply {
+            prefs.all.forEach { (k, v) -> if (k.startsWith("wav_") && v == uri) remove(k) }
+            if (prefs.getString("lastUri", null) == uri) remove("lastUri")
+            putStringSet("sent", sent() - uri)
+        }.commit()
+        true
+    }
+
+    /** 휴대폰에 남은 이 앱의 소리: (주소, 바이트, 노트북에 있나). 다른 앱의 소리는 보이지도 않는다 */
+    fun left(): List<Triple<String, Long, Boolean>> = try {
+        val at = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val have = sent()
+        ctx.contentResolver.query(at, arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.SIZE), "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND ${MediaStore.MediaColumns.OWNER_PACKAGE_NAME} = ?",
+            arrayOf(Environment.DIRECTORY_MUSIC + "/VoiceNotes/", ctx.packageName), null)?.use { c ->
+            buildList { while (c.moveToNext()) { val u = android.content.ContentUris.withAppendedId(at, c.getLong(0)).toString(); add(Triple(u, c.getLong(1), u in have)) } }
+        } ?: listOf()
+    } catch (e: Exception) { android.util.Log.w(TAG, "남은 소리를 세지 못함", e); listOf() }
+
     var orig: Boolean get() = prefs.getBoolean("orig", false); set(x) = prefs.edit().putBoolean("orig", x).apply()     // 통역할 때 원문도 보기
     var mode: String get() = prefs.getString("mode", "notes")!!; set(x) = prefs.edit().putString("mode", x).apply()
     var one: Boolean get() = prefs.getBoolean("one", false); set(x) = prefs.edit().putBoolean("one", x).apply()
@@ -74,26 +107,16 @@ class Store(private val ctx: Context) {
         ctx.contentResolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
     }
 
-    /** 결과를 남기고 '녹음 중' 표시를 지운다. 기록 파일을 못 만들어도 소리와 화면의 결과는 남는다 */
+    /** 결과를 남기고 '녹음 중' 표시를 지운다 */
     fun done(uri: Uri, name: String, summary: String, why: String, text: String) {
         report.writeText(text)
         prefs.edit().putString("lastUri", uri.toString()).putString("lastSummary", summary).putString("lastWhy", why).remove("uri").remove("name").commit()
-        try {
-            val r = ctx.contentResolver
-            val t = r.insert(MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, "$name.txt")
-                put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
-                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOCUMENTS + "/VoiceNotes")
-            })
-            if (t != null) { r.openOutputStream(t)?.use { it.write(text.toByteArray()) }; prefs.edit().putString("lastText", t.toString()).commit() }
-        } catch (e: Exception) { android.util.Log.w(TAG, "기록 파일을 만들지 못함", e) }
     }
 
     /** 노트북으로 보낸 결과를 기록에 덧붙인다 */
     fun append(more: String) {
         try {
             report.appendText(more)
-            prefs.getString("lastText", null)?.let { ctx.contentResolver.openOutputStream(Uri.parse(it), "wa")?.use { o -> o.write(more.toByteArray()) } }
         } catch (e: Exception) { android.util.Log.w(TAG, "기록을 덧붙이지 못함", e) }
     }
 

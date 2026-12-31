@@ -47,6 +47,15 @@ class PastTest {
         assertTrue("밖으로 나가지 않아요" in engines("""{"order":[{"backend":"ollama","name":"gemma4","remote":false}]}""")!!.second)
         assertFalse("밖으로 나가지 않아요" in engines("""{"order":[{"backend":"ollama","name":"gemma4","remote":true}]}""")!!.second)
     }
+    @Test fun 휴대폰에서_지워도_되나() {
+        val c = Clear("a", "content://x/1", 32000L * 10, false)
+        fun at(s: String) = holds(JSONObject(s), c)
+        assertTrue(at("""{"id":"a","status":"done","duration":10.0}""")); assertTrue(at("""{"id":"a","status":"recorded","duration":9.9}"""))
+        assertFalse(at("""{"id":"a","status":"done","duration":9.0}""")); assertFalse(at("""{"id":"a","status":"finishing","duration":10.0}"""))
+        assertFalse(at("""{"id":"a","status":"done","duration":null}""")); assertFalse(at("""{"id":"b","status":"done","duration":10.0}""")); assertFalse(at("{}"))
+        assertTrue(holds(JSONObject("""{"id":"a","status":"converting"}"""), c.copy(up = true)))
+        assertEquals(listOf(c, c.copy(up = true)), clearsOf(clearsText(listOf(c, c.copy(up = true))))); assertEquals("24MB", fmtSize(23_900_000)); assertEquals("1MB 미만", fmtSize(10))
+    }
     @Test fun 까닭() {
         assertEquals("안 돼요", detailOf("""{"detail":"안 돼요"}""")); assertEquals("덜 옴", detailOf("""{"detail":{"received":1,"message":"덜 옴"}}"""))
         assertNull(detailOf("<html>")); assertNull(detailOf("{}"))

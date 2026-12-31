@@ -37,7 +37,9 @@ class MainActivity : Page() {
     private var mode = "notes"
     private var busy: String? = null             // 연결을 확인하는 중
     private var texts: Any? = null
-    private var keep = false
+    private var awake = false                    // 화면이 꺼지지 않게 하는 중
+    private var left = listOf<Triple<String, Long, Boolean>>()       // 휴대폰에 남은 소리
+    private var looked = 0L                      // 남은 소리를 마지막으로 본 때
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
@@ -62,6 +64,8 @@ class MainActivity : Page() {
         on(R.id.pick) { choose(Live.lines, pick) { pick = it } }
         on(R.id.more) { show(R.id.detail, v<View>(R.id.detail).visibility != View.VISIBLE); v<Button>(R.id.more).text = if (v<View>(R.id.detail).visibility == View.VISIBLE) "접기" else "자세히" }
         on(R.id.copy) { copy(store.lastReport) }
+        v<CheckBox>(R.id.keep).apply { isChecked = store.keep; setOnCheckedChangeListener { _, x -> store.keep = x } }
+        on(R.id.clean) { clean() }
         on(R.id.battery) { settings() }
         v<Spinner>(R.id.langs).onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(p: AdapterView<*>?, w: View?, at: Int, id: Long) {
@@ -119,7 +123,7 @@ class MainActivity : Page() {
         val wide = s == State.REC && mode == "translate"
         show(R.id.clock, !wide)
         val sending = wide && l == Link.ON && Live.server == null
-        if (keep != wide) { keep = wide; if (wide) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); v<TextView>(R.id.now).minLines = if (wide) 1 else 2
+        if (awake != wide) { awake = wide; if (wide) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); v<TextView>(R.id.now).minLines = if (wide) 1 else 2
             v<View>(R.id.go).apply { layoutParams = layoutParams.apply { height = ((if (wide) 52 else 68) * resources.displayMetrics.density).toInt() } } }      // 들고 보는 동안 꺼지지 않게
         show(R.id.linkCard, !sending)
         set(R.id.now, (if (wide) fmtClock(sec) + " · " else "") + when {
@@ -154,12 +158,13 @@ class MainActivity : Page() {
         show(R.id.paste, !ready && busy == null)
         show(R.id.forget, ready && (s == State.IDLE || l == Link.WAITING))
         drawText(s)
+        if (s == State.IDLE) look()
         sound.tick()
         val msg = listOfNotNull(found, Live.notice).joinToString("\n")
         set(R.id.notice, msg); show(R.id.notice, msg.isNotEmpty())
 
         val j = if (s == State.IDLE) store.job else null
-        val key = "$s|$mode|$ready|${j?.state}|${store.lastSummary}"
+        val key = "$s|$mode|$ready|${j?.state}|${store.lastSummary}|${store.lastUri}|$left"
         if (key == shown) return
         shown = key
         v<Button>(R.id.go).apply {
@@ -172,6 +177,8 @@ class MainActivity : Page() {
         show(R.id.mic, s == State.IDLE)
         show(R.id.past, ready && s != State.REC)
         show(R.id.one, s == State.IDLE)
+        show(R.id.keepCard, s == State.IDLE)
+        if (s != State.IDLE) looked = 0
         if (s != State.IDLE) sound.reset()
         v<View>(R.id.langs).isEnabled = s == State.IDLE || s == State.REC
         val part = fmtMin((j?.acked ?: 0) / 2.0 / RATE)
@@ -192,7 +199,32 @@ class MainActivity : Page() {
         val sum = store.lastSummary
         show(R.id.result, s == State.IDLE && sum != null)
         v<TextView>(R.id.summary).text = sum
+        show(R.id.play, store.lastUri != null)
+        if (store.lastUri == null) sound.reset()
+        val only = left.count { !it.third }
+        set(R.id.keepNote, if (left.isEmpty()) "휴대폰에 남은 소리가 없어요." else "휴대폰에 남은 소리 ${left.size}개, ${fmtSize(left.sumOf { it.second })}" + if (only > 0) " (노트북에 없는 것 ${only}개)" else "")
+        show(R.id.clean, left.isNotEmpty())
         v<TextView>(R.id.why).text = store.lastReport.ifEmpty { store.lastWhy }
+    }
+
+    /** 휴대폰에 남은 소리를 세고, 지울 차례인 것은 노트북에 있는지 확인해 지운다. 10초에 한 번만 */
+    private fun look() {
+        val now = SystemClock.elapsedRealtime()
+        if (looked != 0L && now - looked < 10_000) return
+        looked = now
+        work({ if (store.clears().isNotEmpty() && net.auth() != null) tidy(store, net); store.left() }) { left = it }
+    }
+
+    private fun clean() {
+        val all = left
+        val only = all.count { !it.third }
+        askTo("휴대폰에 남은 소리를 지울까요?", "${all.size}개, ${fmtSize(all.sumOf { it.second })}를 지워요. 노트북에 있는 녹음은 그대로예요." +
+            if (only > 0) "\n\n이 가운데 ${only}개는 노트북에 다 보냈는지 확인되지 않았어요. 지우면 되돌릴 수 없어요." else "", "지우기") {
+            if (Live.state != State.IDLE) return@askTo
+            sound.reset()
+            store.job?.let { j -> if (j.state != "DONE" && all.any { it.first == j.uri }) store.job = null }
+            work({ all.count { !store.erase(it.first) } to store.left() }) { (bad, now) -> left = now; if (bad > 0) tell("다 지우지 못했어요", "${bad}개가 남았어요. 다시 눌러 주세요.") else toast("휴대폰에서 지웠어요") }
+        }
     }
 
     private fun drawText(s: State) {
@@ -321,7 +353,7 @@ class MainActivity : Page() {
     private fun ask() {
         val j = store.job
         if (j != null && j.state != "DONE" && (j.recId != null || net.origin != null))
-            return askTo("앞 녹음을 노트북에 다 보내지 않았어요", "새로 시작하면 앞 녹음은 휴대폰에만 남아요 (Music/VoiceNotes).", "새로 시작") { store.job = null; ask() }
+            return askTo("앞 녹음을 노트북에 다 보내지 않았어요", "새로 시작하면 앞 녹음은 휴대폰에만 남아요. 아래 [휴대폰에 남은 소리 지우기]로 지울 수 있어요.", "새로 시작") { store.job = null; ask() }
         if (has(Manifest.permission.RECORD_AUDIO)) return begin()
         if (asking) return
         asking = true
