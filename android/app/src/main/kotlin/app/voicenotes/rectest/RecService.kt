@@ -191,7 +191,8 @@ class RecService : Service() {
         var ts = AudioTimestamp()
         var ts0: AudioTimestamp? = null
         var tsGot = 0L
-        var minute = begin + 60_000
+        var stamp = begin + 3_000
+        var note = begin + 300_000
         while (stopAt == 0L) {
             val b = ShortArray(CHUNK)
             val n = r.read(b, 0, CHUNK)
@@ -202,14 +203,17 @@ class RecService : Service() {
                 Live.rms = m.rms; Live.zero = m.zeroNow
                 if (!q.offer(if (n == CHUNK) b else b.copyOf(n))) m.drop(n)
                 val t = now / 1_000_000
-                if (t >= minute) {
-                    minute += 60_000
+                if (t >= stamp) {
+                    stamp = t + 10_000
                     val x = AudioTimestamp()
                     if (r.getTimestamp(x, AudioTimestamp.TIMEBASE_BOOTTIME) == AudioRecord.SUCCESS) {
                         if (ts0 == null) { ts0 = x; tsGot = m.frames }
                         ts = x
                     }
-                    if ((minute - begin) / 60_000 % 5 == 1L) log("배터리 ${battery()}% · ${heat()}")
+                }
+                if (t >= note) {
+                    note += 300_000
+                    log("배터리 ${battery()}% · ${heat()}")
                 }
             } else if (stopAt == 0L) {      // 마이크가 끊김: 다시 연다. 그동안 빠진 만큼은 시간 차이로 잡힌다
                 log("마이크 읽기 오류 $n")

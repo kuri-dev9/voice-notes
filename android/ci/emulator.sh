@@ -29,6 +29,7 @@ adb shell input keyevent KEYCODE_SLEEP; sleep 60
 adb shell dumpsys power | grep -m1 'mWakefulness='
 adb shell input keyevent KEYCODE_WAKEUP; adb shell wm dismiss-keyguard; sleep 2; shot 3-back
 tap '중지'; sleep 4; shot 4-result
+tap '들어 보기'; sleep 2; shot 4-play; tap '멈추기'; tap '결과 복사'
 if adb shell dumpsys power | grep -q '_WAKE_LOCK .*VoiceNotesTest:rec'; then echo 'WakeLock이 남아 있음'; exit 1; fi
 adb shell 'ls -l /sdcard/Music/VoiceNotes /sdcard/Documents/VoiceNotes'
 adb pull /sdcard/Music/VoiceNotes "$out/wav"; adb pull /sdcard/Documents/VoiceNotes "$out/txt"
