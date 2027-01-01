@@ -407,14 +407,25 @@ def part4():
                                                                                 "browser_download_url": f"https://10.0.2.2:9444/app/{code}"}]}]
         files[code] = apk
     files = {}
-    hub.get("/releases")(lambda: rel)
+    asked = []
+    @hub.get("/releases")
+    def releases(): asked.append(1); return rel
     @hub.get("/app/{code}")
     def app(code: int): return FileResponse(files[code])
     threading.Thread(target=uvicorn.Server(uvicorn.Config(hub, host="0.0.0.0", port=9444, log_level="error", ssl_certfile="tls/cert.pem", ssl_keyfile="tls/key.pem")).run, daemon=True).start()
     version = lambda: int(re.search(r"versionCode=(\d+)", shell(f"dumpsys package {P}")).group(1))
 
+    def check():
+        """끝까지 내린 뒤 누른다. 덜 내리면 단추가 키보드 막대 밑에 깔려 눌리지 않는다 (Android 13)"""
+        shell("input swipe 500 1700 500 700 300"); time.sleep(1); n = len(asked)
+        tap("새 버전 확인", part=True); ok("새 버전을 물어봄", until(lambda: len(asked) > n, 10))
+
+    def allow(how):
+        """설치 허용을 바꾸면 Android 11은 앱을 끈다. 다시 열면 앱이 스스로 새 버전을 찾는다"""
+        shell(f"appops set {P} REQUEST_INSTALL_PACKAGES {how}"); time.sleep(1); open_app()
+
     def look():
-        tap("새 버전 확인", part=True); ok("새 버전이 있다고 알림", find("새 버전(시험판", 10, True) is not None)
+        check(); ok("새 버전이 있다고 알림", find("새 버전(시험판", 10, True) is not None)
 
     def go():
         tap("업데이트 (", part=True); find("내려받기"); tap("내려받기")
@@ -434,11 +445,10 @@ def part4():
         if at: shot("system"); shell(f"input tap {at[0]} {at[1]}")
         return bool(at)
     connect(); was = version(); print("처음", was)
-    tap("새 버전 확인", part=True); time.sleep(2); ok("없으면 카드도 없음", find("새 버전(시험판", 1, True) is None)
+    check(); time.sleep(2); ok("없으면 카드도 없음", find("새 버전(시험판", 1, True) is None)
     offer(99, next_apk, "0" * 64); look(); shot("card")
-    shell(f"appops set {P} REQUEST_INSTALL_PACKAGES deny"); tap("업데이트 (", part=True); see("처음에는 설치 허용을 부탁함", "처음 한 번 설치를 허용해 주세요"); shot("allow"); tap("취소")
-    shell(f"appops set {P} REQUEST_INSTALL_PACKAGES allow")
-    go(); see("해시가 다르면 설치하지 않음", "올린 것과 달라서", 20); ok("그대로임", version() == was)
+    allow("deny"); tap("업데이트 (", part=True); see("처음에는 설치 허용을 부탁함", "처음 한 번 설치를 허용해 주세요"); shot("allow"); tap("취소")
+    allow("allow"); go(); see("해시가 다르면 설치하지 않음", "올린 것과 달라서", 20); ok("그대로임", version() == was)
     offer(98, REL_APK); look(); go(); confirm(); see("서명이 다르면 Android가 막음", "설치하지 못했어요", 20); ok("그대로임", version() == was); shot("other-key")
     offer(99, next_apk); look(); go(); at = system()
     if at:      # 설치를 묻는 화면을 둔 채 녹음을 시작하면 그 설치는 버려진다
