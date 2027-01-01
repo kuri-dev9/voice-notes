@@ -58,6 +58,15 @@ class PastTest {
         assertTrue(at("""{"id":"a","status":"done","duration":10.0,"audio_deleted":null}"""))
         assertEquals(listOf(c, c.copy(up = true)), clearsOf(clearsText(listOf(c, c.copy(up = true))))); assertEquals("24MB", fmtSize(23_900_000)); assertEquals("1MB 미만", fmtSize(10))
     }
+    @Test fun 새_버전() {
+        val at = "https://github.com/a/b/releases/download/"
+        fun rel(tag: String, url: String = "$at$tag/voice-notes-test.apk", sha: String = "a".repeat(64), name: String = "voice-notes-test.apk", draft: Boolean = false) =
+            """{"tag_name":"$tag","draft":$draft,"assets":[{"name":"x.sha256"},{"name":"$name","size":10,"digest":"sha256:$sha","browser_download_url":"$url"}]}"""
+        fun of(vararg r: String) = newest(r.joinToString(",", "[", "]"), 6, at)?.code
+        assertEquals(10, of(rel("android-test-9"), rel("android-test-10"), rel("v99"), rel("windows-test-50")))
+        assertNull(of(rel("android-test-6"), rel("android-test-5"))); assertNull(of())
+        assertNull(of(rel("android-test-7", url = "https://evil.example/voice-notes-test.apk"), rel("android-test-7", sha = "x"), rel("android-test-7", name = "b.apk"), rel("android-test-7", draft = true), rel("android-test-7x"), """{"tag_name":"android-test-8","assets":[]}"""))
+    }
     @Test fun 까닭() {
         assertEquals("안 돼요", detailOf("""{"detail":"안 돼요"}""")); assertEquals("덜 옴", detailOf("""{"detail":{"received":1,"message":"덜 옴"}}"""))
         assertNull(detailOf("<html>")); assertNull(detailOf("{}"))

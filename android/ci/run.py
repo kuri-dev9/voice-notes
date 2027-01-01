@@ -1,5 +1,5 @@
 """에뮬레이터의 앱과 이 저장소의 진짜 서버 코드를 붙여 본다. 받아쓰기·번역은 가짜(bench/scripts/fake_server.py)라 모델과 외부 서비스를 쓰지 않는다.
-사용법: python android/ci/run.py <1|2|3> <ci.apk> <release.apk> <결과 폴더>   (cert.pem, key.pem은 결과 폴더의 옆 tls/에)
+사용법: python android/ci/run.py <1|2|3|4> <ci.apk> <release.apk> <결과 폴더>   (cert.pem, key.pem은 결과 폴더의 옆 tls/에)
 앱은 https만 받으므로 시험용 인증서를 쓴다. 그 인증서는 ci용 앱만 믿고, 올리는 release 앱은 거절하는지도 본다.
 """
 import json
@@ -394,10 +394,52 @@ def part2():
     see("다 올렸다고 알림", "노트북에 저장했어요"); shot("uploaded")
 
 
+
+def part4():
+    """앱 안에서 새 버전으로 바꾼다. 릴리스 목록과 앱 파일은 가짜 GitHub(9444)가 준다"""
+    import hashlib
+    import fastapi
+    from fastapi.responses import FileResponse
+    next_apk, hub, rel = Path(CI_APK).with_name("app-ci-next.apk"), fastapi.FastAPI(), []
+    def offer(code, apk, sha=None):
+        b = Path(apk).read_bytes()
+        rel[:] = [{"tag_name": f"android-test-{code}", "draft": False, "assets": [{"name": "voice-notes-test.apk", "size": len(b), "digest": "sha256:" + (sha or hashlib.sha256(b).hexdigest()),
+                                                                                "browser_download_url": f"https://10.0.2.2:9444/app/{code}"}]}]
+        files[code] = apk
+    files = {}
+    hub.get("/releases")(lambda: rel)
+    @hub.get("/app/{code}")
+    def app(code: int): return FileResponse(files[code])
+    threading.Thread(target=uvicorn.Server(uvicorn.Config(hub, host="0.0.0.0", port=9444, log_level="error", ssl_certfile="tls/cert.pem", ssl_keyfile="tls/key.pem")).run, daemon=True).start()
+    version = lambda: int(re.search(r"versionCode=(\d+)", shell(f"dumpsys package {P}")).group(1))
+
+    def look():
+        tap("새 버전 확인", part=True); ok("새 버전이 있다고 알림", find("새 버전(시험판", 10, True) is not None)
+
+    def go():
+        tap("업데이트 (", part=True); find("내려받기"); tap("내려받기")
+
+    def confirm():
+        """Android가 묻는 화면 (묻지 않고 바로 바뀌기도 한다)"""
+        if find("Update", 6): shot("system"); tap("Update"); return True
+        return False
+    connect(); was = version(); print("처음", was)
+    tap("새 버전 확인", part=True); time.sleep(2); ok("없으면 카드도 없음", find("새 버전(시험판", 1, True) is None)
+    offer(99, next_apk, "0" * 64); look(); shot("card")
+    shell(f"appops set {P} REQUEST_INSTALL_PACKAGES deny"); tap("업데이트 (", part=True); see("처음에는 설치 허용을 부탁함", "처음 한 번 설치를 허용해 주세요"); shot("allow"); tap("취소")
+    shell(f"appops set {P} REQUEST_INSTALL_PACKAGES allow")
+    go(); see("해시가 다르면 설치하지 않음", "올린 것과 달라서", 20); ok("그대로임", version() == was)
+    offer(98, REL_APK); look(); go(); confirm(); see("서명이 다르면 Android가 막음", "설치하지 못했어요", 20); ok("그대로임", version() == was); shot("other-key")
+    offer(99, next_apk); look(); go(); print("물어봄", confirm())
+    ok("새 버전으로 바뀜", until(lambda: version() == 99, 40), version()); time.sleep(2)
+    open_app(); see("노트북 연결이 그대로임", "노트북에 연결돼 있어요"); shot("updated")
+    s = start(); rid = s.id; time.sleep(8); tap("중지"); ok("마무리됨", until(lambda: rid not in A.SESSIONS, 60)); same("업데이트한 뒤의 녹음 (설정도 그대로)", rid)
+
+
 try:
     sh("root", check=False); time.sleep(3); sh("wait-for-device"); sh("logcat", "-c", check=False); sh("logcat", "-G", "8M", check=False)
     shell("settings put global window_animation_scale 0"); shell("settings put secure show_ime_with_hard_keyboard 0")
-    {"1": part1, "2": part2, "3": part3}[PART]()
+    {"1": part1, "2": part2, "3": part3, "4": part4}[PART]()
     # 비밀번호와 로그인 표가 기록과 저장한 파일에 그대로 남지 않는다
     log = sh("logcat", "-d", check=False)
     ok("로그에 비밀번호·로그인 표·주소가 없음", tokens and not any(x in log for x in (PW, *tokens)) and "10.0.2.2" not in "".join(x for x in log.splitlines() if "VoiceNotesTest" in x))

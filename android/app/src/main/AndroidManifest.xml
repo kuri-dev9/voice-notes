@@ -8,6 +8,9 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- 앱 안에서 이 앱의 새 버전만 설치한다 (Update.kt) -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
     <uses-feature android:name="android.hardware.microphone" />
 
     <application
@@ -40,6 +43,7 @@
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density|fontScale"
             android:exported="false"
             android:windowSoftInputMode="stateHidden|adjustResize" />
+        <receiver android:name=".UpdateReceiver" android:exported="false" />
         <!-- stopWithTask=false: 최근 앱에서 밀어내도 녹음을 이어 간다 -->
         <service
             android:name=".RecService"

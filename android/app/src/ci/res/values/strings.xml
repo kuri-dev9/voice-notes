@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="releases" translatable="false">https://10.0.2.2:9444/releases</string>
+    <string name="downloads" translatable="false">https://10.0.2.2:9444/app/</string>
+</resources>

@@ -10,11 +10,11 @@ android {
         applicationId = "app.voicenotes.phone"
         minSdk = 29
         targetSdk = 36
-        versionCode = 5
-        versionName = "test-5"
+        versionCode = (findProperty("vc") as String?)?.toInt() ?: 6      // 릴리스 이름 android-test-N의 N. vc는 업데이트 시험에만 쓴다
+        versionName = "test-$versionCode"
     }
     buildTypes {
-        // 시험판이라 debug 키로 서명하지만, 저장한 로그인을 USB로 꺼내 볼 수 없게 debuggable은 끈다
+        // 올릴 때는 빌드한 뒤 정해진 열쇠로 다시 서명한다 (android.yml의 Sign). 저장한 로그인을 USB로 꺼내 볼 수 없게 debuggable은 끈다
         getByName("release") { signingConfig = signingConfigs.getByName("debug") }
         create("ci") { initWith(getByName("debug")) ; matchingFallbacks += "release" }
     }

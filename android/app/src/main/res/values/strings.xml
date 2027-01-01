@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Voice Notes</string>
+    <!-- 새 버전을 확인하는 곳과 앱 파일의 주소. 에뮬레이터 시험(ci)에서만 다른 곳을 본다 -->
+    <string name="releases" translatable="false">https://api.github.com/repos/kuri-dev9/voice-notes/releases?per_page=30</string>
+    <string name="downloads" translatable="false">https://github.com/kuri-dev9/voice-notes/releases/download/</string>
 </resources>

@@ -14,6 +14,11 @@
 
             <TextView android:id="@+id/notice" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="12dp" android:background="@drawable/card" android:padding="14dp" android:textColor="@color/red" android:textSize="15sp" android:visibility="gone" />
 
+            <LinearLayout android:id="@+id/updateCard" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="12dp" android:background="@drawable/card" android:orientation="vertical" android:padding="14dp" android:visibility="gone">
+                <TextView android:id="@+id/updateText" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="@color/ink" android:textSize="16sp" />
+                <Button android:id="@+id/update" style="@style/Plain" />
+            </LinearLayout>
+
             <LinearLayout android:id="@+id/linkCard" android:layout_width="match_parent" android:layout_height="wrap_content" android:background="@drawable/card" android:orientation="vertical" android:padding="14dp">
                 <TextView android:id="@+id/link" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="@color/ink" android:textSize="17sp" android:textStyle="bold" />
                 <TextView android:id="@+id/linkNote" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:textColor="@color/gray" android:textSize="14sp" />
@@ -70,6 +75,8 @@
                     <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="소리가 빠질 때만 앱 정보의 [배터리]에서 &quot;제한 없음&quot;으로 바꿔 보세요." android:textColor="@color/gray" android:textSize="13sp" />
                 </LinearLayout>
             </LinearLayout>
+
+            <Button android:id="@+id/version" style="@style/Plain" android:background="@android:color/transparent" android:textColor="@color/gray" android:textSize="14sp" />
         </LinearLayout>
     </ScrollView>
 </LinearLayout>

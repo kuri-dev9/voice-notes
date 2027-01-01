@@ -1,4 +1,4 @@
-# 안드로이드 시험용 앱: 측정 계산의 단위 시험, lint, APK, 에뮬레이터 확인, 시험용 릴리스. 비밀값은 쓰지 않는다 (debug 서명).
+# 안드로이드 시험용 앱: 측정 계산의 단위 시험, lint, APK, 에뮬레이터 확인, 시험용 릴리스. 비밀값은 앱에 서명하는 단계에서만 쓴다.
 name: Android
 on:
   workflow_dispatch:
@@ -14,6 +14,7 @@ jobs:
   build:
     name: Test, lint, APK
     runs-on: ubuntu-24.04
+    environment: android-release     # 서명 열쇠. android 브랜치에서만 쓸 수 있다
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -34,19 +35,37 @@ jobs:
           rm ca.key
       - name: Build     # Gradle은 러너에 든 것을 쓴다
         run: gradle -p android --no-daemon --stacktrace testCiUnitTest lintRelease assembleRelease assembleCi
+      - name: Next version for the update test     # 번호만 높은 시험용 앱
+        run: |
+          mkdir -p ci && cp android/app/build/outputs/apk/ci/app-ci.apk ci/
+          gradle -p android --no-daemon -Pvc=99 assembleCi
+          cp android/app/build/outputs/apk/ci/app-ci.apk ci/app-ci-next.apk
+      - name: Sign     # 같은 열쇠로 서명해야 앞의 앱 위에 덮어 깔린다. 열쇠는 이 단계만 본다
+        env:
+          P12: ${{ secrets.ANDROID_KEY_P12 }}
+          PASS: ${{ secrets.ANDROID_KEY_PASS }}
+          CERT: 8535324da97669f668f43d2e907e594b2909bb8fec5ab392ec92abe3dcaa0f8f
+        run: |
+          apk=android/app/build/outputs/apk/release/app-release.apk
+          tool=$(ls -d "$ANDROID_HOME"/build-tools/36.* | sort -V | tail -1)
+          trap 'rm -f "$RUNNER_TEMP/vn.p12"' EXIT
+          (umask 077; printf %s "$P12" | base64 -d > "$RUNNER_TEMP/vn.p12")
+          "$tool/apksigner" sign --ks "$RUNNER_TEMP/vn.p12" --ks-type PKCS12 --ks-key-alias vn --ks-pass env:PASS "$apk"
+          got=$("$tool/apksigner" verify --print-certs "$apk" | sed -n 's/.*certificate SHA-256 digest: //p' | sort -u)
+          [ "$got" = "$CERT" ] || { echo "certificate: $got"; exit 1; }
       - name: Permissions
         run: |
           apk=android/app/build/outputs/apk/release/app-release.apk
           tool=$(ls -d "$ANDROID_HOME"/build-tools/36.* | sort -V | tail -1)
           "$tool/aapt2" dump badging "$apk" | grep -E '^(package|minSdk|sdkVersion|targetSdk|uses-permission|application-label:)'
           got=$("$tool/aapt2" dump permissions "$apk" | grep -o "android.permission.[A-Z_]*" | sort -u | tr '\n' ' ')
-          # 사용자에게 묻는 권한은 마이크와 알림뿐이다. DYNAMIC_RECEIVER…는 앱 안에서만 쓰는 이름이다
-          want='android.permission.ACCESS_NETWORK_STATE android.permission.FOREGROUND_SERVICE android.permission.FOREGROUND_SERVICE_MICROPHONE android.permission.INTERNET android.permission.POST_NOTIFICATIONS android.permission.RECORD_AUDIO android.permission.WAKE_LOCK '
+          # 사용자에게 묻는 권한은 마이크, 알림, 이 앱의 새 버전 설치뿐이다. DYNAMIC_RECEIVER…는 앱 안에서만 쓰는 이름이다
+          want='android.permission.ACCESS_NETWORK_STATE android.permission.FOREGROUND_SERVICE android.permission.FOREGROUND_SERVICE_MICROPHONE android.permission.INTERNET android.permission.POST_NOTIFICATIONS android.permission.RECORD_AUDIO android.permission.REQUEST_INSTALL_PACKAGES android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION android.permission.WAKE_LOCK '
           [ "$got" = "$want" ] || { echo "permissions: $got"; exit 1; }
           "$tool/apksigner" verify "$apk"
           if "$tool/aapt2" dump badging "$apk" | grep -q application-debuggable; then echo 'debuggable'; exit 1; fi
           if unzip -l "$apk" | grep -q ci_ca; then echo 'test certificate in the app'; exit 1; fi
-          mkdir out ci && cp "$apk" out/voice-notes-test.apk && cp android/app/build/outputs/apk/ci/app-ci.apk ci/ && cp -r tls ci/
+          mkdir out && cp "$apk" out/voice-notes-test.apk && cp -r tls ci/
           cd out && sha256sum voice-notes-test.apk | tee voice-notes-test.apk.sha256
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
@@ -72,7 +91,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3]  # 3: 지난 녹음  1: 연결, 화면 끄기, 끊김, 바꾸기  2: 만료, 강제 종료, 전화, 늦은 재연결
+        part: [1, 2, 3, 4]  # 4: 앱 안에서 업데이트  3: 지난 녹음  1: 연결, 화면 끄기, 끊김, 바꾸기  2: 만료, 강제 종료, 전화, 늦은 재연결
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -121,7 +140,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      TAG: android-test-5
+      TAG: android-test-6
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
@@ -134,12 +153,12 @@ jobs:
             echo '휴대폰 화면을 꺼도 녹음하고, **내 노트북의 Voice Notes로 실시간으로 보내는** 안드로이드 시험용 앱이에요. 노트북에 Voice Notes가 켜져 있고 외부 주소와 비밀번호가 있어야 해요. 연결이 끊겨도 잃지 않게 녹음하는 동안만 소리를 휴대폰에 두고, 노트북에 다 저장된 것을 확인하면 지워요.'
             echo
             echo '휴대폰에서 아래 `voice-notes-test.apk`를 눌러 받아요 (Android 10 이상).'
-            echo '**앞의 시험판(android-test-2, 3, 4)이 깔려 있으면 서명이 달라 먼저 지워야 깔려요.** 지우기 전에 앱을 열어, 마지막 녹음이 "노트북에 저장했어요"인지 꼭 확인해 주세요. 아니면 [이어서 보내기]나 [전체 소리 올리기]를 먼저 눌러 주세요. 새 앱에서는 노트북 QR을 다시 찍고 비밀번호를 넣어요. 앞의 시험판이 남긴 소리(Music/VoiceNotes)와 기록(Documents/VoiceNotes)은 새 앱이 지울 수 없어, 필요 없으면 휴대폰의 파일 앱에서 지워 주세요.'
+            echo '**시험판 5까지가 깔려 있으면 이번 한 번만 먼저 지워야 깔려요.** 지우기 전에 앱을 열어, 마지막 녹음이 "노트북에 저장했어요"인지 꼭 확인해 주세요. 아니면 [이어서 보내기]나 [전체 소리 올리기]를 먼저 눌러 주세요. 새 앱에서는 노트북 QR을 다시 찍고 비밀번호를 넣어요. 앞의 시험판이 남긴 소리(Music/VoiceNotes)와 기록(Documents/VoiceNotes)은 새 앱이 지울 수 없어, 필요 없으면 휴대폰의 파일 앱에서 지워 주세요.'
             echo
-            echo '바뀐 것: 번역 화면에 **통역만 크게** 보여요. 원문은 [원문도 보기]를 누르면 보이고, 언어나 화자 하나만 골라 볼 수 있어요. 번역하는 동안에는 화면이 저절로 꺼지지 않아요. **[지난 녹음 보기]**가 생겨 끝난 녹음의 통역과 글, 요약을 다시 보고, 휴대폰에 남겨 둔 소리를 듣고(첫 화면에서 [휴대폰에 소리 남기기]를 켰을 때), 요약 만들기, 이름 바꾸기, 정확하게 다시 받아쓰기(번역 녹음 빼고), 휴지통으로 옮기기를 할 수 있어요.'
+            echo '바뀐 것: 이제 지우고 다시 깔지 않아도 돼요. 새 버전이 나오면 앱이 알려 주고 **[업데이트]**를 눌러 바꿔요. 노트북 연결과 설정은 그대로 남아요.'
             echo
             echo "SHA-256: \`$(cut -d' ' -f1 out/voice-notes-test.apk.sha256)\`"
             echo "커밋: ${GITHUB_SHA}"
           } > notes.md
           if gh release view "$TAG" >/dev/null 2>&1; then gh release delete "$TAG" --yes --cleanup-tag; sleep 3; fi
-          gh release create "$TAG" out/voice-notes-test.apk out/voice-notes-test.apk.sha256 --target "$GITHUB_SHA" --title '안드로이드 앱 시험판 5' --notes-file notes.md --prerelease --latest=false
+          gh release create "$TAG" out/voice-notes-test.apk out/voice-notes-test.apk.sha256 --target "$GITHUB_SHA" --title '안드로이드 앱 시험판 6' --notes-file notes.md --prerelease --latest=false

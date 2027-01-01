@@ -37,6 +37,7 @@ class MainActivity : Page() {
     private var mode = "notes"
     private var busy: String? = null             // 연결을 확인하는 중
     private var texts: Any? = null
+    private var checking = false                 // 새 버전을 확인하는 중
     private var awake = false                    // 화면이 꺼지지 않게 하는 중
     private var left = listOf<Triple<String, Long, Boolean>>()       // 휴대폰에 남은 소리
     private var looked = 0L                      // 남은 소리를 마지막으로 본 때
@@ -68,6 +69,9 @@ class MainActivity : Page() {
         v<CheckBox>(R.id.keep).apply { isChecked = store.keep; setOnCheckedChangeListener { _, x -> store.keep = x } }
         on(R.id.clean) { clean() }
         on(R.id.battery) { settings() }
+        on(R.id.update) { upgrade() }
+        on(R.id.version) { if (!checking) { Up.note = null; check(true) } }
+        v<Button>(R.id.version).text = "시험판 ${packageManager.getPackageInfo(packageName, 0).versionName?.removePrefix("test-")} · 새 버전 확인"
         v<Spinner>(R.id.langs).onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(p: AdapterView<*>?, w: View?, at: Int, id: Long) {
                 val x = options()[at].first
@@ -96,6 +100,7 @@ class MainActivity : Page() {
         super.onStart()
         shown = ""
         looked = 0; gap = 10_000
+        if (Live.state == State.IDLE && (Up.checked == 0L || SystemClock.elapsedRealtime() - Up.checked > 6 * 3600_000L)) check(false)
         if (Live.state == State.IDLE) thread {
             val m = store.recover()
             val j = store.job
@@ -161,6 +166,13 @@ class MainActivity : Page() {
         show(R.id.forget, ready && (s == State.IDLE || l == Link.WAITING))
         drawText(s)
         if (s == State.IDLE) look()
+        val r = Up.release
+        show(R.id.updateCard, s == State.IDLE && (r != null || Up.note != null))
+        show(R.id.version, s == State.IDLE)
+        set(R.id.updateText, listOfNotNull(if (r != null) "새 버전(시험판 ${r.code})이 있어요." else null, Up.note).joinToString("\n"))
+        show(R.id.update, r != null)
+        v<View>(R.id.update).isEnabled = !Up.busy
+        if (r != null) set(R.id.update, if (!Up.busy) "업데이트 (${fmtSize(r.size)})" else if (Up.percent > 100) "설치하는 중" else "내려받는 중 ${Up.percent}%")
         sound.tick()
         val msg = listOfNotNull(found, Live.notice).joinToString("\n")
         set(R.id.notice, msg); show(R.id.notice, msg.isNotEmpty())
@@ -207,6 +219,29 @@ class MainActivity : Page() {
         set(R.id.keepNote, if (left.isEmpty()) "휴대폰에 남은 소리가 없어요." else "휴대폰에 남은 소리 ${left.size}개, ${fmtSize(left.sumOf { it.second })}" + if (only > 0) " (노트북에 없는 것 ${only}개)" else "")
         show(R.id.clean, left.isNotEmpty())
         v<TextView>(R.id.why).text = store.lastReport.ifEmpty { store.lastWhy }
+    }
+
+    // ---------- 새 버전 ----------
+    /** byHand: 사용자가 눌렀을 때만 없거나 안 된 것을 알린다 */
+    private fun check(byHand: Boolean) {
+        checking = true
+        work({ findUpdate(this) }, { checking = false; if (byHand) tell("새 버전 확인", it) }) { checking = false; if (byHand) { if (it == null) toast("지금 쓰는 것이 가장 새 버전이에요.") else v<View>(R.id.scroll).scrollTo(0, 0) } }
+    }
+
+    private fun upgrade() {
+        val r = Up.release ?: return
+        if (Up.busy) return
+        Up.note = null
+        if (!packageManager.canRequestPackageInstalls())
+            return askTo("처음 한 번 설치를 허용해 주세요", "다음 화면에서 Voice Notes의 [이 출처 허용]을 켜고 돌아와 [업데이트]를 다시 눌러 주세요. 이 앱은 자기 새 버전만 설치해요.", "설정 열기") {
+                try { startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.fromParts("package", packageName, null))) } catch (_: Exception) { settings() }
+            }
+        askTo("시험판 ${r.code}로 바꿀까요?", "약 ${fmtSize(r.size)}를 내려받아 설치해요. 설치되면 앱이 닫히니 다시 열어 주세요. 노트북 연결과 설정은 그대로예요.", "내려받기") {
+            if (Live.state != State.IDLE || Up.busy) return@askTo
+            Up.step(0)
+            val app = applicationContext
+            thread { try { update(app, r) } catch (e: Exception) { Up.step(-1); Up.note = (e as? Told)?.message ?: "업데이트하지 못했어요 (${e.javaClass.simpleName})." } }
+        }
     }
 
     /** 휴대폰에 남은 소리를 세고, 지울 차례인 것은 노트북에 있는지 확인해 지운다. 확인이 안 되면 묻는 사이를 10초에서 5분까지 늘린다 */
@@ -353,6 +388,7 @@ class MainActivity : Page() {
     private fun has(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
 
     private fun ask() {
+        if (Up.busy) return toast("업데이트하는 중이에요. 끝난 뒤 시작해 주세요.")
         val j = store.job
         if (j != null && j.state != "DONE" && (j.recId != null || net.origin != null))
             return askTo("앞 녹음을 노트북에 다 보내지 않았어요", "새로 시작하면 앞 녹음은 휴대폰에만 남아요. 아래 [휴대폰에 남은 소리 지우기]로 지울 수 있어요.", "새로 시작") { store.job = null; ask() }
