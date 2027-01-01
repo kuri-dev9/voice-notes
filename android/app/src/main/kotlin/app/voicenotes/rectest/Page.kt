@@ -128,6 +128,35 @@ abstract class Page : Activity() {
         val all = picks(lines)
         AlertDialog.Builder(this).setTitle("무엇을 볼까요?").setSingleChoiceItems(all.map { it.first }.toTypedArray(), all.indexOfFirst { it.second == now }) { d, i -> d.dismiss(); f(all[i].second); draw() }.setNegativeButton("취소", null).show()
     }
+    /**
+     * 진행 중인 글. 번역이면 방금 한 말의 통역이 맨 위에 크게: 임시 통역은 흐리게 있다가 그 자리에서 바뀌고, 아래로 밀면 앞에 한 말이 나온다.
+     * 녹음이면 말한 순서대로 마지막 n줄. rec: 아직 진행 중, short: 긴 말은 끝부분만
+     */
+    protected fun liveText(lines: List<Line>, now: String, draft: String, tr: Boolean, orig: Boolean, pick: Pick, rec: Boolean, n: Int, short: Boolean): SpannableStringBuilder {
+        val t = SpannableStringBuilder()
+        fun gray() = ForegroundColorSpan(getColor(R.color.gray))
+        if (!tr) {
+            val rows = lines.takeLast(n)
+            rows.forEachIndexed { i, l ->
+                if (i > 0) t.append("\n")
+                t.talk(this, if (short) l.copy(text = tail(l.text, 160)) else l, if (l.tr != null) Face.BOTH else Face.TEXT, 1f, i == 0 || rows[i - 1].spk != l.spk)
+            }
+            if (now.isNotEmpty()) t.put((if (t.isEmpty()) "" else "\n") + tail(now, 160), gray())
+            return t
+        }
+        if (draft.isNotEmpty()) t.put(tail(draft, 160), RelativeSizeSpan(1.5f), gray())
+        if (now.isNotEmpty() && (orig || draft.isEmpty())) t.put((if (t.isEmpty()) "" else "\n") + if (orig && pick == Pick()) tail(now, 90) else "듣고 있어요…", gray())
+        val rows = lines.filter { heard(it, pick, orig) }.takeLast(40)
+        val one = rows.distinctBy { it.spk }.size < 2
+        for (i in rows.indices.reversed()) {
+            if (t.isNotEmpty()) t.append("\n\n")
+            val l = if (one) rows[i].copy(who = "") else rows[i]     // 한 사람뿐이면 언어만 적는다
+            t.talk(this, l, if (orig) Face.BOTH else Face.TR, if (i == rows.lastIndex) 1.5f else 1.15f, true, wait = i >= rows.lastIndex - 1 && rec)
+        }
+        if (rows.isEmpty() && rec) t.put((if (t.isEmpty()) "" else "\n\n") + if (lines.isEmpty()) "통역이 여기에 크게 나와요." else "여기에 보일 통역이 아직 없어요. 한국어로 한 말은 [원문도 보기]를 누르면 보여요.", gray())
+        return t
+    }
+
     protected fun pickName(lines: List<Line>, now: Pick) = (picks(lines).firstOrNull { it.second == now }?.first ?: "골라 보기") + "  ▾"
 
     protected fun copy(t: String) {

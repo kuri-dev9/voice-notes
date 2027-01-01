@@ -11,9 +11,6 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
 import android.text.InputType
-import android.text.SpannableStringBuilder
-import android.text.style.ForegroundColorSpan
-import android.text.style.RelativeSizeSpan
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
@@ -37,6 +34,7 @@ class MainActivity : Page() {
     private var awake = false                    // 화면이 꺼지지 않게 하는 중
     private var looked = 0L                      // 보낸 소리를 마지막으로 확인한 때
     private var gap = 10_000L
+    private var air: OnAir? = null               // 다른 기기에서 진행 중인 녹음
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
@@ -63,6 +61,7 @@ class MainActivity : Page() {
         on(R.id.copy) { copy(store.lastReport) }
         on(R.id.battery) { appInfo() }
         on(R.id.update) { upgrade() }
+        on(R.id.watch) { air?.let { startActivity(Intent(this, WatchActivity::class.java).putExtra("id", it.id).putExtra("title", it.title)) } }
         on(R.id.langs) { if (Live.state == State.IDLE || Live.state == State.REC) askLangs(::changed) }
         v<CheckBox>(R.id.one).apply { isChecked = store.one; setOnCheckedChangeListener { _, x -> store.one = x } }
         drawMode()
@@ -90,12 +89,17 @@ class MainActivity : Page() {
     }
     override fun onStop() { ui.removeCallbacks(tick); ui.removeCallbacks(hello); sound.stop(); super.onStop() }      // 화면이 꺼지면 그리지 않는다
 
-    /** 앱을 보고 있는 동안 1분마다 노트북에 알린다: 노트북의 "지금 연결됨". 노트북에서 끊었으면 여기서 로그인이 풀린다. 녹음 중에는 소리를 보내고 있어 필요 없다 */
+    /**
+     * 앱을 보고 있는 동안 노트북에 묻는다: 다른 기기가 녹음 중인지. 노트북에는 "지금 연결됨"으로 보이고, 노트북에서 끊었으면 여기서 로그인이 풀린다.
+     * 녹음 중에는 소리를 보내고 있어 필요 없다. 이 길이 없는 옛 노트북이면 아무것도 보이지 않는다
+     */
     private val hello = object : Runnable {
         override fun run() {
-            if (Live.state == State.IDLE && net.auth() != null) thread { try { net.ask("/api/live") } catch (_: Told) { } }
-            ui.postDelayed(this, 60_000)
+            if (Live.state != State.IDLE || net.auth() == null) { air = null; return next() }
+            val mine = store.job?.takeIf { it.state != "DONE" }?.recId      // 이 휴대폰이 이어 보낼 녹음은 빼고
+            work({ onAir(net.ask("/api/live"), mine) }, { air = null; next() }) { air = it; next() }
         }
+        private fun next() { ui.removeCallbacks(this); if (front) ui.postDelayed(this, 10_000) }
     }
 
     private val tick = object : Runnable {
@@ -148,6 +152,9 @@ class MainActivity : Page() {
         show(R.id.paste, !ready && busy == null)
         show(R.id.forget, ready && s != State.IDLE && l == Link.WAITING)     // 평소에는 [설정]에 있다
         drawText(s)
+        val other = if (s == State.IDLE && ready) air else null
+        show(R.id.airCard, other != null)
+        if (other != null) { set(R.id.airText, "다른 기기에서 ${if (other.tr) "번역" else "녹음"}하고 있어요"); set(R.id.airNote, other.title); show(R.id.airNote, other.title.isNotEmpty()) }
         if (s == State.IDLE) look()
         Up.ask?.let { a -> if (s == State.IDLE) { Up.ask = null; try { startActivity(a) } catch (e: Exception) { Up.note = "설치 화면을 열지 못했어요 (${e.javaClass.simpleName})." } } }
         val r = Up.release
@@ -235,30 +242,8 @@ class MainActivity : Page() {
         val all = listOf(lines, now, draft, tr, orig, pick, s == State.REC)
         if (all == texts) return
         texts = all
-        val t = SpannableStringBuilder()
-        val gray = ForegroundColorSpan(getColor(R.color.gray))
-        if (tr) {
-            v<Button>(R.id.orig).text = if (orig) "통역만 보기" else "원문도 보기"
-            v<Button>(R.id.pick).text = pickName(lines, pick)
-            // 방금 한 말의 통역이 맨 위에 크게. 임시 통역은 흐리게 있다가 그 자리에서 바뀐다. 아래로 밀면 앞에 한 말이 나온다
-            if (draft.isNotEmpty()) t.put(tail(draft, 160), RelativeSizeSpan(1.5f), gray)
-            if (now.isNotEmpty() && (orig || draft.isEmpty())) t.put((if (t.isEmpty()) "" else "\n") + if (orig && pick == Pick()) tail(now, 90) else "듣고 있어요…", ForegroundColorSpan(getColor(R.color.gray)))
-            val rows = lines.filter { heard(it, pick, orig) }.takeLast(40)
-            val one = rows.distinctBy { it.spk }.size < 2
-            for (i in rows.indices.reversed()) {
-                if (t.isNotEmpty()) t.append("\n\n")
-                val l = if (one) rows[i].copy(who = "") else rows[i]     // 한 사람뿐이면 언어만 적는다
-                t.talk(this, l, if (orig) Face.BOTH else Face.TR, if (i == rows.lastIndex) 1.5f else 1.15f, true, wait = i >= rows.lastIndex - 1 && s == State.REC)
-            }
-            if (rows.isEmpty() && s == State.REC) t.put((if (t.isEmpty()) "" else "\n\n") + if (lines.isEmpty()) "통역이 여기에 크게 나와요." else "여기에 보일 통역이 아직 없어요. 한국어로 한 말은 [원문도 보기]를 누르면 보여요.", ForegroundColorSpan(getColor(R.color.gray)))
-        } else {
-            val rows = lines.takeLast(if (s == State.REC) 4 else 40)
-            rows.forEachIndexed { i, l ->
-                if (i > 0) t.append("\n")
-                t.talk(this, if (s == State.REC) l.copy(text = tail(l.text, 160)) else l, if (l.tr != null) Face.BOTH else Face.TEXT, 1f, i == 0 || rows[i - 1].spk != l.spk)
-            }
-            if (now.isNotEmpty()) t.put((if (t.isEmpty()) "" else "\n") + tail(now, 160), gray)
-        }
+        if (tr) { v<Button>(R.id.orig).text = if (orig) "통역만 보기" else "원문도 보기"; v<Button>(R.id.pick).text = pickName(lines, pick) }
+        val t = liveText(lines, now, draft, tr, orig, pick, s == State.REC, if (s == State.REC) 4 else 40, s == State.REC)
         v<TextView>(R.id.text).text = t
         show(R.id.text, t.isNotEmpty())
     }

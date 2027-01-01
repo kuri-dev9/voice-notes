@@ -39,6 +39,19 @@ class ProtoTest {
         assertEquals(Line("화자 1", "a b", "가 나", true, spk = 1), l.last(2)[0])
         assertEquals(Line("화자 1", "c", null, false, spk = 1), l.last(1)[0]); assertEquals("라", l.draft)
     }
+    @Test fun 다른_기기의_녹음() {
+        val live = """[{"id":"a","title":"가","mode":"notes","connected":false},{"id":"b","title":null,"mode":"translate","connected":true},{"id":"c","title":"다","mode":"notes","connected":true}]"""
+        assertNull(onAir("[]", null))
+        onAir(live, null)!!.let { assertEquals("b", it.id); assertEquals("", it.title); assertTrue(it.tr) }
+        onAir(live, "b")!!.let { assertEquals("c", it.id); assertEquals(false, it.tr) }
+        assertNull(onAir("""[{"id":"a","title":"가","mode":"notes","connected":true}]""", "a"))
+    }
+    @Test fun 함께_보는_상태() {
+        val s = { x: String -> watchState(JSONObject("{$x}")) }
+        assertEquals("실시간으로 보는 중", s(""""connected":true,"finishing":false,"record_only":false,"quiet":false"""))
+        assertTrue(s(""""connected":false""").contains("끊겼어요")); assertTrue(s(""""connected":false,"finishing":true""").contains("마무리"))
+        assertTrue(s(""""connected":true,"record_only":true,"quiet":true""").contains("소리만")); assertEquals("소리가 작아요", s(""""connected":true,"quiet":true"""))
+    }
     @Test fun 시작_주소() {
         assertEquals("/ws/stream?num_speakers=1&mode=translate&langs=ko,ja&glossary_on=1&light=0", startPath("translate", "ko,ja", true))
         assertEquals("/ws/stream?num_speakers=0&stt_langs=ko", startPath("notes", "ko", false))

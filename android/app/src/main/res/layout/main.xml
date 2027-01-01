@@ -19,6 +19,12 @@
                 <Button android:id="@+id/update" style="@style/Plain" />
             </LinearLayout>
 
+            <LinearLayout android:id="@+id/airCard" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="12dp" android:background="@drawable/card" android:orientation="vertical" android:padding="14dp" android:visibility="gone">
+                <TextView android:id="@+id/airText" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="@color/ink" android:textSize="17sp" android:textStyle="bold" />
+                <TextView android:id="@+id/airNote" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:ellipsize="end" android:maxLines="2" android:textColor="@color/gray" android:textSize="14sp" />
+                <Button android:id="@+id/watch" style="@style/Plain" android:text="실시간으로 보기" />
+            </LinearLayout>
+
             <LinearLayout android:id="@+id/linkCard" android:layout_width="match_parent" android:layout_height="wrap_content" android:background="@drawable/card" android:orientation="vertical" android:padding="14dp">
                 <TextView android:id="@+id/link" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="@color/ink" android:textSize="17sp" android:textStyle="bold" />
                 <TextView android:id="@+id/linkNote" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:textColor="@color/gray" android:textSize="14sp" />

@@ -2,6 +2,7 @@
 사용법: python android/ci/run.py <1|2|3|4> <ci.apk> <release.apk> <결과 폴더>   (cert.pem, key.pem은 결과 폴더의 옆 tls/에)
 앱은 https만 받으므로 시험용 인증서를 쓴다. 그 인증서는 ci용 앱만 믿고, 올리는 release 앱은 거절하는지도 본다.
 """
+import asyncio
 import json
 import os
 import re
@@ -18,6 +19,7 @@ from urllib.parse import unquote
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "bench/scripts"))
 import uvicorn  # noqa: E402
+from fastapi import WebSocket, WebSocketDisconnect  # noqa: E402
 from fake_server import A, port  # noqa: E402
 
 PART, CI_APK, REL_APK, OUT = sys.argv[1], sys.argv[2], sys.argv[3], Path(sys.argv[4])
@@ -56,6 +58,37 @@ def fake_summary(rec_id, what="both", tz=-540, job=None):
 
 A.resummarize = fake_summary
 A.STT_LANGS = (*A.STT_LANGS, ["ko", "en"])     # 노트북의 새 서버는 한국어가 든 묶음이면 무엇이든 받는다. 이 브랜치의 서버는 옛 묶음만 안다
+
+
+# 다른 기기의 녹음을 함께 보는 길 (/api/live, /ws/watch). 이 브랜치의 서버에는 아직 없어, 노트북의 새 서버(server/watch.py)와 같은 꼴의 말을 여기서 낸다
+class Air:
+    item, log, socks, joined, full = None, [], set(), 0, False      # item이 None이면 이 길이 없는 옛 노트북처럼 404
+    now = {"mode": "translate", "langs": ["ko", "en"], "missing": [], "notes": False, "record_only": False, "connected": True, "remote": True, "finishing": False,
+           "activity": "", "quiet": False, "engine": "apple", "engine_note": ""}
+
+
+def air_list():
+    from fastapi.responses import JSONResponse
+    return JSONResponse([{**Air.item, **Air.now}] if Air.item else {"detail": "Not Found"}, 200 if Air.item else 404)
+
+
+async def air_watch(ws: WebSocket):
+    await ws.accept(); Air.joined += 1
+    if Air.full or not Air.item or ws.path_params["rec_id"] != Air.item["id"]:
+        await ws.send_json({"type": "full", "max": 5} if Air.full else {"type": "gone"}); return await ws.close()
+    i = len(Air.log); await ws.send_json({**Air.hello(), **Air.now, "type": "hello", **Air.item})
+    try:
+        while True:
+            while i < len(Air.log):
+                await ws.send_json(Air.log[i]); i += 1
+                if Air.log[i - 1]["type"] == "final": return await ws.close()
+            await asyncio.sleep(.1)
+    except (WebSocketDisconnect, RuntimeError):
+        pass
+
+
+A.app.add_api_route("/api/live", air_list); A.app.add_api_websocket_route("/ws/watch/{rec_id}", air_watch)
+A.app.router.routes[:0] = [A.app.router.routes.pop() for _ in range(2)]     # 화면 파일을 주는 길보다 앞에
 TP = port()
 threading.Thread(target=uvicorn.Server(uvicorn.Config(A.app, host="127.0.0.1", port=TP, log_level="error", ssl_certfile="tls/cert.pem", ssl_keyfile="tls/key.pem")).run, daemon=True).start()
 
@@ -316,9 +349,43 @@ def part1():
     ok("쥐고 있던 WakeLock을 놓음", "VoiceNotesTest:rec" not in "".join(x for x in shell("dumpsys power").splitlines() if "_WAKE_LOCK " in x and "ACQ=" in x))
 
 
+def watching(rid):
+    """다른 기기의 녹음을 함께 본다. 끝나면 그 녹음의 글로 넘어간다 (rid: 이미 끝난 녹음을 빌려 쓴다)"""
+    line = lambda k, t, lang, tr=None: {"speaker": k, "start": 0.0, "end": 1.0, "text": t, "lang": lang, "tr": tr}
+    rows = [line(1, "첫 번째 말이에요", "ko"), line(2, "Second words", "en", "두 번째 통역이에요")]
+    up = lambda n: {"type": "update", "from": n, "lines": rows[n:], "names": {"1": "화자 1", "2": "화자 2"}, "open": {"speaker": None, "text": ""}, "tentative": "", "draft": "", "lang": "en"}
+    def status(**k): Air.now = {**Air.now, **k}; Air.log.append({"type": "status", **Air.now})
+    Air.hello = lambda: up(0)
+    tap("홈") if find("홈", 1) else None
+    ok("다른 녹음이 없으면 카드도 없음", find("실시간으로 보기", 1) is None)
+    Air.item = {"id": rid, "title": "함께 볼 회의", "seconds": 65}
+    see("다른 기기의 번역을 알려 줌", "다른 기기에서 번역하고 있어요", 20); see("제목도 보임", "함께 볼 회의"); shot("air")
+    n = len(A.SESSIONS); tap("실시간으로 보기"); see("지금까지의 통역이 보임", "두 번째 통역이에요"); see("보는 중이라고 알림", "실시간으로 보는 중"); shot("watch")
+    rows.append(line(2, "Third words", "en", "세 번째 통역이에요")); Air.log.append(up(2)); see("새 통역이 바로 보임", "세 번째 통역이에요")
+    tap("원문도 보기"); see("원문도 보임", "Third words"); tap("통역만 보기")
+    status(connected=False); see("녹음하는 기기가 끊기면 알림", "연결이 잠깐 끊겼어요"); status(connected=True)
+    j = Air.joined; road.cut(); see("내 연결이 끊기면 알림", "다시 잇고 있어요", 15)
+    rows.append(line(1, "Fourth words", "en", "네 번째 통역이에요")); road.up = True
+    see("다시 붙으면 그사이 글까지 보임", "네 번째 통역이에요", 20); ok("새로 붙음", Air.joined > j)
+    Air.log.append({**up(3), "from": 9}); j = Air.joined; ok("빠진 줄이 있으면 처음부터 다시 받음", until(lambda: Air.joined > j, 10)); see("글은 그대로 보임", "네 번째 통역이에요")
+    status(mode="notes"); see("녹음으로 바뀌면 글이 차례로 보임", "첫 번째 말이에요"); shot("watch-notes")
+    rows += [line(1 + i % 2, f"{i}번 줄이에요. 길게 이어지는 회의의 말이에요.", "ko") for i in range(40)]; Air.log.append(up(4)); time.sleep(1); see("줄이 많이 늘어도 보임", "39번 줄이에요"); shot("watch-long")
+    shell("input swipe 500 700 500 1700 200"); time.sleep(1.5); rows.append(line(1, "맨 끝 말이에요", "ko")); Air.log.append(up(44)); time.sleep(1.5); shot("watch-up")
+    Air.full = True; road.cut(); time.sleep(.5); road.up = True; see("자리가 없으면 알림", "이미 5대에서", 20); Air.full = False; tap("다시 해 보기"); see("자리가 나면 다시 봄", "실시간으로 보는 중")
+    with A.auth._lock:
+        d = A.auth._load(); A.auth._save({**d, "sessions": {}})
+    road.cut(); time.sleep(1); road.up = True; see("보는 중에 로그인이 풀리면 알림", "로그인이 풀렸어요", 20); shot("watch-login")
+    tap("뒤로"); tap("비밀번호 넣기"); password(PW); see("다시 연결됨", "노트북에 연결돼 있어요")
+    find("실시간으로 보기", 20); tap("실시간으로 보기"); see("다시 함께 봄", "실시간으로 보는 중")
+    Air.log.append({"type": "final", "id": rid, "lines": rows}); see("끝나면 알림", "녹음이 끝났어요"); shot("watch-end"); Air.item = None
+    tap("글과 통역 보기"); see("끝난 녹음의 글로 넘어감", "발표 자료부터"); tap("뒤로")
+    ok("끝나면 카드가 사라짐", until(lambda: find("녹음 시작", 1) and find("실시간으로 보기", 1) is None, 25)); ok("보기만 해서는 녹음이 생기지 않음", len(A.SESSIONS) == n)
+
+
 def part3():
     """끝난 녹음을 휴대폰에서 다시 보고 요약하고 치운다"""
     connect(); s = start(); rid = s.id; time.sleep(12); tap("중지"); ok("마무리됨", until(lambda: rid not in A.SESSIONS, 60)); same("짧은 녹음", rid)
+    watching(rid)
     # 녹음이 끝난 뒤에 켠다: 미리 켜 두면 마무리하면서 저절로 요약한다
     A.settings.engines = lambda order=None: [A.settings.Engine("ollama", "fake-model", "http://127.0.0.1:9")]
     tap("글과 통역 보기"); see("끝난 녹음의 글을 다시 봄", "발표 자료부터"); shot("note")

@@ -1,5 +1,6 @@
 package app.voicenotes.rectest
 
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
 import java.net.URLEncoder
@@ -60,6 +61,23 @@ class Lines {
             .filter { p -> !p.isNull(0) && p.optString(0).isNotEmpty() }.joinToString(" ") { p -> if (p.optBoolean(1)) soft = true; p.optString(0) }
         Line(str(names, "$k").ifEmpty { "화자 $k" }, str(it, "text"), tr.ifEmpty { null }, soft && tr.isNotEmpty(), str(it, "lang").ifEmpty { null }, k)
     }
+}
+
+/** 다른 기기에서 진행 중인 녹음. mine: 이 휴대폰의 녹음은 뺀다. 연결이 살아 있는 것부터 */
+class OnAir(val id: String, val title: String, val tr: Boolean)
+fun onAir(t: String, mine: String?): OnAir? {
+    val a = JSONArray(t)
+    val all = (0 until a.length()).map { a.getJSONObject(it) }.filter { str(it, "id").let { i -> i.isNotEmpty() && i != mine } }
+    return (all.firstOrNull { it.optBoolean("connected") } ?: all.firstOrNull())?.let { OnAir(str(it, "id"), str(it, "title"), str(it, "mode") == "translate") }
+}
+
+/** 함께 보는 화면의 상태 줄 */
+fun watchState(m: JSONObject): String = when {
+    m.optBoolean("finishing") -> "녹음이 끝나 마무리하고 있어요"
+    !m.optBoolean("connected", true) -> "녹음하는 기기의 연결이 잠깐 끊겼어요. 연결되면 이어져요"
+    m.optBoolean("record_only") -> "지금은 소리만 저장하고 있어요. 글은 나오지 않아요"
+    m.optBoolean("quiet") -> "소리가 작아요"
+    else -> "실시간으로 보는 중"
 }
 
 /** 내가 쓰는 언어. 한국어는 늘 들어 있고, 서버와 같은 순서로 적는다 */
