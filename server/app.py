@@ -24,6 +24,7 @@ from server import glossary as glossary_ai
 from server.glossary import Glossary
 from server import auth, glossary_fix, power, publish, quality, settings, settings_api, speakers, sumdoc, summary, suspect, voices
 from server import translate as tr
+from server.pack import unpack
 from server.stream import StreamSession, pcm_to_wav
 from server.words import WINDOWS, here
 
@@ -2907,11 +2908,16 @@ async def ticker(sess: StreamSession) -> None:
             pass
 
 
+PACK = True              # 줄여 보낸 소리(server/pack.py)를 받는다. 시험에서 끄면 이것을 모르는 옛 노트북처럼 답한다
+PACK_BAD = 1007          # 풀지 못했거나 자리가 어긋나 연결을 닫을 때의 번호. 녹음은 살아 있고, 다시 붙으면 received부터 받는다
+
+
 @app.websocket("/ws/stream")
 async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_sim: float = 0.0, mode: str = "",
                     reload: int = 0, langs: str = "ko,en", engine: str = "", glossary_on: int = 0, refine: int = -1,
-                    light: int = 0, stt_langs: str = "ko"):
+                    light: int = 0, stt_langs: str = "ko", pack: int = 0):
     await ws.accept()
+    packed, broken = PACK and pack == 1, False      # 연결마다 정한다: 이어 붙을 때 바뀌어도 된다
     sess = SESSIONS.get(resume) if resume else None
     if resume and (sess is None or getattr(sess, "finalizing", False)):
         await ws.send_json({"type": "error", "message": "이어서 녹음할 세션이 없어요 (이미 마무리됨)."})
@@ -2966,7 +2972,7 @@ async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_
         sess.gaps.append({"at": round(sess.now, 1), "lost": round(lost)})
     sess.activity_sent = None
     sess.ws, sess.remote = ws, not auth.is_local(ws.scope)  # remote: 휴대폰 등 외부 주소로 녹음 중 (그동안 외부 주소를 끄지 않는다)
-    await ws.send_json({"type": "session", "id": sess.id, "received": sess.total, **mode_of(sess)})
+    await ws.send_json({"type": "session", "id": sess.id, "received": sess.total, **mode_of(sess), **({"pack": 1} if packed else {})})
     if resume:
         await ws.send_json({**sess.update_message(), "from": 0, "lines": sess.lines})
 
@@ -2977,7 +2983,17 @@ async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_
                 raise WebSocketDisconnect()
             if msg.get("bytes"):
                 if sess.ws is ws:  # 새 연결로 바뀐 뒤에 온 옛 연결의 소리는 버린다 (received부터 다시 보내므로 두 번 들어간다)
-                    sess.feed(msg["bytes"])
+                    data = msg["bytes"]
+                    if packed:
+                        try:
+                            at, data = unpack(data)
+                            if at != sess.total % 2 ** 32:
+                                raise ValueError(f"자리가 다름 (받은 {sess.total}, 온 {at})")
+                        except ValueError as e:
+                            print(f"[voice-notes] {sess.id} 줄인 소리를 받지 못해 연결을 닫음 (녹음은 이어짐): {e}")
+                            broken = True
+                            raise WebSocketDisconnect(PACK_BAD)
+                    sess.feed(data)
             elif msg.get("text"):
                 data = json.loads(msg["text"])
                 if data.get("type") == "light":
@@ -2997,6 +3013,11 @@ async def stream_ws(ws: WebSocket, resume: str = "", num_speakers: int = 0, spk_
             sess.disc_at = time.time()
             sess.disc_seq = getattr(sess, "disc_seq", 0) + 1
             asyncio.create_task(expire_if_abandoned(sess, sess.disc_seq))
+        if broken:  # 끊긴 것으로 적은 뒤에 닫는다: 닫는 인사를 기다리는 동안 새 연결이 와도 된다
+            try:
+                await ws.close(PACK_BAD)
+            except Exception:
+                pass  # 그사이 상대가 먼저 끊었다
 
 
 @app.get("/api/stream/{rec_id}")

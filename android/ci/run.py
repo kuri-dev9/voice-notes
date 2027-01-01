@@ -394,6 +394,14 @@ def part2():
     ok("올린 파일이 휴대폰 WAV와 같음", next(A.ORIGINALS_DIR.glob(up["id"] + ".*")).read_bytes() == (OUT / "phone.wav").read_bytes() and len(ph) > 0)
     see("다 올렸다고 알림", "노트북에 저장했어요"); shot("uploaded")
 
+    # 6. 줄인 소리를 모르는 옛 노트북: 앱이 PCM 그대로 보낸다
+    A.PACK, A.RESUME_SEC = False, 120
+    s = start(); rid = s.id; time.sleep(6); tap("중지")
+    ok("마무리됨", until(lambda: rid not in A.SESSIONS, 60)); same("옛 노트북에 PCM으로 보낸 녹음", rid)
+    r = until(lambda: (x := report()) and "모두 보냄" in x and x, 15) or report()
+    ok("줄이지 않고 보냄", "원래의 100%" in r, r[-400:])
+    A.PACK = True
+
 
 
 def part4():
