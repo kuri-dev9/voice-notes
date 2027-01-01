@@ -86,8 +86,17 @@ class MainActivity : Page() {
             }
         }
         tick.run()
+        hello.run()
     }
-    override fun onStop() { ui.removeCallbacks(tick); sound.stop(); super.onStop() }      // 화면이 꺼지면 그리지 않는다
+    override fun onStop() { ui.removeCallbacks(tick); ui.removeCallbacks(hello); sound.stop(); super.onStop() }      // 화면이 꺼지면 그리지 않는다
+
+    /** 앱을 보고 있는 동안 1분마다 노트북에 알린다: 노트북의 "지금 연결됨". 노트북에서 끊었으면 여기서 로그인이 풀린다. 녹음 중에는 소리를 보내고 있어 필요 없다 */
+    private val hello = object : Runnable {
+        override fun run() {
+            if (Live.state == State.IDLE && net.auth() != null) thread { try { net.ask("/api/live") } catch (_: Told) { } }
+            ui.postDelayed(this, 60_000)
+        }
+    }
 
     private val tick = object : Runnable {
         override fun run() { draw(); ui.postDelayed(this, 300) }

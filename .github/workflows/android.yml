@@ -8,7 +8,7 @@ on:
 permissions:
   contents: read
 env:
-  TAG: android-test-8     # 숫자는 build.gradle.kts의 versionCode와 같아야 한다
+  TAG: android-test-9     # 숫자는 build.gradle.kts의 versionCode와 같아야 한다
 concurrency:
   group: android-${{ github.ref }}
   cancel-in-progress: true
@@ -177,10 +177,10 @@ jobs:
             echo '휴대폰에서 아래 `voice-notes-test.apk`를 눌러 받아요 (Android 10 이상).'
             echo '**시험판 5까지가 깔려 있으면 이번 한 번만 먼저 지워야 깔려요.** 지우기 전에 앱을 열어, 마지막 녹음이 "노트북에 저장했어요"인지 꼭 확인해 주세요. 아니면 [이어서 보내기]나 [전체 소리 올리기]를 먼저 눌러 주세요. 새 앱에서는 노트북 QR을 다시 찍고 비밀번호를 넣어요. 앞의 시험판이 남긴 소리(Music/VoiceNotes)와 기록(Documents/VoiceNotes)은 새 앱이 지울 수 없어, 필요 없으면 휴대폰의 파일 앱에서 지워 주세요.'
             echo
-            echo '바뀐 것: 아래에 **홈 · 지난 녹음 · 설정** 메뉴가 생겼어요. 지난 녹음을 휴대폰에서 바로 다시 듣고, 휴지통을 한 번에 비워요. 내가 쓰는 언어(한국어, 일본어, 영어, 중국어)를 한 번만 고르면 그 안에서 말마다 저절로 알아내요. 중국어는 아직 실제 목소리로 시험하지 않았고, 영어와 중국어는 노트북에 언어팩을 받아야 잘 나와요.'
+            echo '바뀐 것: 노트북의 **등록된 휴대폰** 목록에 이 휴대폰의 이름, 기종, Android 버전이 나와요. 앱을 보고 있는 동안에는 "지금 연결됨"으로 보이고, 노트북에서 [끊기]를 누르면 앱에도 곧 표시돼요. 이 정보는 로그인한 내 노트북에만 보내요.'
             echo
             echo "SHA-256: \`$(cut -d' ' -f1 out/voice-notes-test.apk.sha256)\`"
             echo "커밋: ${GITHUB_SHA}"
           } > notes.md
           if gh release view "$TAG" >/dev/null 2>&1; then gh release delete "$TAG" --yes --cleanup-tag; sleep 3; fi
-          gh release create "$TAG" out/voice-notes-test.apk out/voice-notes-test.apk.sha256 --target "$GITHUB_SHA" --title '안드로이드 앱 시험판 8' --notes-file notes.md --prerelease --latest=false
+          gh release create "$TAG" out/voice-notes-test.apk out/voice-notes-test.apk.sha256 --target "$GITHUB_SHA" --title '안드로이드 앱 시험판 9' --notes-file notes.md --prerelease --latest=false

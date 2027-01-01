@@ -1,6 +1,8 @@
 package app.voicenotes.rectest
 
 import android.content.Context
+import android.os.Build
+import android.provider.Settings
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -33,6 +35,8 @@ class Auth(val origin: String, val token: String) { override fun toString() = "A
 class Net(ctx: Context) {
     private val prefs = ctx.applicationContext.getSharedPreferences("net", Context.MODE_PRIVATE)
     val origin get() = prefs.getString("origin", null)
+    private val agent = agentOf(ctx.packageManager.getPackageInfo(ctx.packageName, 0).longVersionCode, Build.MODEL, Build.VERSION.RELEASE)
+    private val name = nameHeader(try { Settings.Global.getString(ctx.contentResolver, Settings.Global.DEVICE_NAME) } catch (_: Exception) { null })
     @Volatile private var cached: Pair<String, Auth>? = null      // 암호문과 함께 둔다: 다른 화면에서 새로 로그인하면 다시 읽는다
 
     private fun key(): SecretKey {
@@ -69,7 +73,8 @@ class Net(ctx: Context) {
 
     fun request(o: String, path: String, a: Auth?): Request.Builder {
         require(a == null || a.origin == o)
-        return Request.Builder().url(o.toHttpUrl().resolve(path)!!).header("Origin", o).header("User-Agent", "VoiceNotesAndroid").apply { if (a != null) header("Cookie", "__Host-vn=${a.token}") }
+        return Request.Builder().url(o.toHttpUrl().resolve(path)!!).header("Origin", o).header("User-Agent", agent)
+            .apply { if (a != null) header("Cookie", "__Host-vn=${a.token}").header("X-VN-Name", name) }     // 기기 이름은 로그인한 노트북에만
     }
 
     /** Voice Notes가 맞게 열리는지. 괜찮으면 null. 로그인 표는 보내지 않는다 */

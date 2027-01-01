@@ -13,6 +13,7 @@ import threading
 import time
 import wave
 from pathlib import Path
+from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "bench/scripts"))
@@ -36,6 +37,13 @@ def ok(name, cond, extra=""):
 A.auth.set_password(PW)
 _login = A.auth.login
 A.auth.login = lambda p: (lambda t: (t and tokens.append(t), t)[1])(_login(p))
+# 로그인한 앱이 보낸 기기 정보 (User-Agent, X-VN-Name)와 마지막으로 온 때
+said, _in = {}, A.auth.logged_in
+def logged_in(scope):
+    if yes := _in(scope):
+        h = dict(scope["headers"]); said.update(ua=h.get(b"user-agent", b"").decode(), name=unquote(h.get(b"x-vn-name", b"").decode()), at=time.time(), n=said.get("n", 0) + 1)
+    return yes
+A.auth.logged_in = logged_in
 A.convert_upload = lambda rec_id, orig: A.patch_meta(rec_id, status="recorded", duration=1.0)
 
 def fake_summary(rec_id, what="both", tz=-540, job=None):
@@ -264,6 +272,9 @@ def part1():
     address(ORIGIN); tap("연결"); password("wrong-" + PW)
     see("틀린 비밀번호", "비밀번호가 맞지 않아요"); shot("wrong")
     password(PW); see("맞는 비밀번호", "노트북에 연결돼 있어요"); shot("ready"); english(); keep()
+    model, ver, name = (shell(c).strip() for c in ("getprop ro.product.model", "getprop ro.build.version.release", "settings get global device_name"))
+    ok("노트북에 기종과 버전과 이름을 알림", re.fullmatch(rf"VoiceNotesAndroid/\d+ \({re.escape(model)}; Android {re.escape(ver)}\)", said.get("ua", "")) and said["name"] == (name if name != "null" else ""), (said, model, ver, name))
+    n = said["n"]; ok("첫 화면에 가만히 있어도 1분마다 알림", until(lambda: said["n"] > n, 70), said)
     tap("설정"); find("노트북 연결"); shot("settings"); shell("input swipe 500 1700 500 700 300"); time.sleep(1); shot("settings2"); tap("홈"); time.sleep(1)
 
     s = start(); rid = s.id

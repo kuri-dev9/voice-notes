@@ -2,6 +2,7 @@ package app.voicenotes.rectest
 
 import org.json.JSONObject
 import java.net.URI
+import java.net.URLEncoder
 
 /** QR이나 붙여넣은 글에서 노트북 주소를 읽는다. 맞으면 (주소, null), 아니면 (null, 까닭) */
 fun readAddress(text: String): Pair<String?, String?> {
@@ -15,6 +16,14 @@ fun readAddress(text: String): Pair<String?, String?> {
     if (u.userInfo != null || (u.path ?: "") !in setOf("", "/") || u.query != null || u.fragment != null) return null to "Voice Notes 주소가 아니에요. $where"
     return "https://$host" + (if (u.port > 0 && u.port != 443) ":${u.port}" else "") to null
 }
+
+/** 노트북의 "등록된 휴대폰"에 보일 기종과 버전. 머리글에는 ASCII만 실을 수 있고, 괄호와 ;는 구분하는 글자다 */
+fun agentOf(code: Long, model: String, android: String): String {
+    val ok = { x: String, n: Int -> x.filter { it in ' '..'~' && it !in "();" }.take(n).trim().ifEmpty { "?" } }
+    return "VoiceNotesAndroid/$code (${ok(model, 40)}; Android ${ok(android, 10)})"
+}
+/** 휴대폰 설정의 기기 이름. 한글이 있을 수 있어 URL 인코딩으로 */
+fun nameHeader(name: String?): String = URLEncoder.encode((name ?: "").trim().let { if (it.codePointCount(0, it.length) > 40) it.substring(0, it.offsetByCodePoints(0, 40)) else it }, "UTF-8").replace("+", "%20")
 
 /** 로그인 답의 Set-Cookie에서 로그인 표 */
 fun sessionOf(cookies: List<String>): String? = cookies.firstNotNullOfOrNull { Regex("^__Host-vn=([\\w-]{20,})(;|$)").find(it)?.groupValues?.get(1) }

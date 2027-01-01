@@ -47,6 +47,12 @@ class ProtoTest {
     @Test fun 다시_붙기() {
         assertEquals(0L, retryWait(0)); assertEquals(1000L, retryWait(1)); assertEquals(5000L, retryWait(7)); assertEquals(15000L, retryWait(99))
     }
+    @Test fun 기기_정보() {
+        assertEquals("VoiceNotesAndroid/9 (SM-S928N; Android 16)", agentOf(9, "SM-S928N", "16"))
+        assertEquals("VoiceNotesAndroid/9 (A B; Android ?)", agentOf(9, "A (한글;\n)B", ""))
+        assertEquals("%EB%82%98%EC%9D%98%20S24%2B", nameHeader(" 나의 S24+ ")); assertEquals("", nameHeader(null))
+        assertEquals(40, java.net.URLDecoder.decode(nameHeader("😀".repeat(50)), "UTF-8").let { it.codePointCount(0, it.length) })
+    }
     @Test fun 내가_쓰는_언어() {
         assertEquals("ko", langsOf(listOf())); assertEquals("ko,ja,en,zh", langsOf(listOf("zh", "en", "ja"))); assertEquals("ko,zh", langsOf(listOf("ko", "zh", "xx")))
         assertEquals("한국어 · 일본어", langNames("ko,ja"))
