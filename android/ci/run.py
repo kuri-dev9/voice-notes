@@ -3,6 +3,7 @@
 앱은 https만 받으므로 시험용 인증서를 쓴다. 그 인증서는 ci용 앱만 믿고, 올리는 release 앱은 거절하는지도 본다.
 """
 import json
+import os
 import re
 import secrets
 import socket
@@ -186,9 +187,9 @@ def keep():
 
 
 def english():
-    """가짜 받아쓰기에 영어 말이 있다: 내가 쓰는 언어에 영어를 더한다"""
-    see("처음에는 한국어와 일본어", "듣는 언어: 한국어 · 일본어"); tap("듣는 언어", True); find("내가 쓰는 언어"); tap("영어"); shot("langs"); tap("확인")
-    see("고른 언어가 보임", "한국어 · 일본어 · 영어")
+    """가짜 받아쓰기에는 영어 말이 있다. 이 브랜치의 서버는 앞의 두 언어만 받아써서 일본어는 뺀다"""
+    see("처음에는 한국어와 일본어", "듣는 언어: 한국어 · 일본어"); tap("듣는 언어", True); find("내가 쓰는 언어"); tap("영어"); tap("일본어"); time.sleep(0.5); shot("langs"); tap("확인")
+    see("고른 언어가 보임", "듣는 언어: 한국어 · 영어")
 
 
 def wavs(): return shell("ls /sdcard/Music/VoiceNotes 2>/dev/null", check=False).split()
@@ -514,4 +515,5 @@ finally:
     shot("end")
     (OUT / f"{PART}-log.txt").write_text(re.sub(re.escape(PW), "***", sh("logcat", "-d", "-t", "4000", check=False)), encoding="utf-8")
 print("실패", len(bad), bad)
-sys.exit(bool(bad))
+sys.stdout.flush()
+os._exit(bool(bad))     # 서버 스레드가 도는 채로 정리하다 죽는 일이 있어(종료 코드 139) 결과만 내고 바로 끝낸다
