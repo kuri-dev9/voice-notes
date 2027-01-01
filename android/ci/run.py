@@ -47,6 +47,7 @@ def fake_summary(rec_id, what="both", tz=-540, job=None):
 
 
 A.resummarize = fake_summary
+A.STT_LANGS = (*A.STT_LANGS, ["ko", "en"])     # 노트북의 새 서버는 한국어가 든 묶음이면 무엇이든 받는다. 이 브랜치의 서버는 옛 묶음만 안다
 TP = port()
 threading.Thread(target=uvicorn.Server(uvicorn.Config(A.app, host="127.0.0.1", port=TP, log_level="error", ssl_certfile="tls/cert.pem", ssl_keyfile="tls/key.pem")).run, daemon=True).start()
 
@@ -113,8 +114,14 @@ def shot(n): (OUT / f"{PART}-{n}.png").write_bytes(sh("exec-out", "screencap", "
 
 
 def screen():
-    shell("uiautomator dump /sdcard/ui.xml", check=False)
-    x = shell("cat /sdcard/ui.xml; rm -f /sdcard/ui.xml", check=False)
+    for _ in range(3):
+        shell("uiautomator dump /sdcard/ui.xml", check=False)
+        x = shell("cat /sdcard/ui.xml; rm -f /sdcard/ui.xml", check=False)
+        # 느린 러너에서 Android의 System UI가 멈췄다는 창이 앱을 가린다. 우리 앱이 멈췄다는 창은 닫지 않는다 (그건 실패다)
+        m = "System UI isn" in x and re.search(r'text="Wait"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', x)
+        if not m:
+            break
+        a, b, c, d = map(int, m.groups()); print("System UI가 멈췄다는 창을 닫음"); shell(f"input tap {(a + c) // 2} {(b + d) // 2}"); time.sleep(2)
     return re.sub(r"&#10;", "\n", x)
 
 

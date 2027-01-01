@@ -2,6 +2,7 @@
 실제 모델·워커·data 폴더·네트워크를 쓰지 않는다 (start_screen_check.py, phone_ui_check.py)
 """
 import contextlib
+import json
 import os
 import socket
 import sys
@@ -49,6 +50,8 @@ async def fake(path: str, req: fastapi.Request):
             new.append({"lang": lang, "words": [{"word": " " + w, "start": t + i * 0.12, "end": t + i * 0.12 + 0.1, "conf": 0.9} for i, w in enumerate(ws)]})
             live["n"] += 1
         return {"segments": new, "partial": "", "error": None, "lang": live["langs"][0]}
+    if path == "cluster":
+        return {"labels": [0] * len(json.loads(body)["embeddings"])}
     return {"embedding": [1.0, 0.0], "labels": [0], "spans": [], "segments": [], "language": "ko", "text": "초벌"}
 
 
