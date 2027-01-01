@@ -35,7 +35,7 @@ class ListActivity : Page() {
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         setContentView(R.layout.list)
-        bars(R.id.body)
+        bars(R.id.nav)
         nav(R.id.navPast)
         trash = b?.getBoolean("trash") ?: false
         v<View>(R.id.back).setOnClickListener { if (trash) { trash = false; draw() } else finish() }

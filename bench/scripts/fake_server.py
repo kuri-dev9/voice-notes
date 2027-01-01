@@ -44,7 +44,7 @@ async def fake(path: str, req: fastapi.Request):
         live["sec"] += len(body) / 32000 if req.method == "POST" else 0
         new = []
         while (live["n"] + 1) * 1.5 < live["sec"]:
-            t, lang = live["n"] * 1.5, live["langs"][live["n"] % min(2, len(live["langs"]))]
+            t, lang = live["n"] * 1.5, (know := [x for x in live["langs"] if x in SAY])[live["n"] % len(know)]
             ws = SAY[lang].split()
             new.append({"lang": lang, "words": [{"word": " " + w, "start": t + i * 0.12, "end": t + i * 0.12 + 0.1, "conf": 0.9} for i, w in enumerate(ws)]})
             live["n"] += 1

@@ -28,7 +28,7 @@
                 <TextView android:id="@+id/keepNote" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="@color/ink" android:textSize="15sp" />
                 <Button android:id="@+id/clean" style="@style/Plain" android:text="휴대폰에 남은 소리 지우기" android:visibility="gone" />
                 <CheckBox android:id="@+id/keep" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp" android:text="노트북에 저장한 뒤에도 휴대폰에 소리 남기기" android:textColor="@color/ink" android:textSize="15sp" />
-                <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="꺼 두면 노트북에 다 저장된 것을 확인하고 휴대폰에서 지워요. 켜면 지난 녹음을 휴대폰에서 들을 수 있어요. 받아쓴 글은 휴대폰에 저장하지 않아요." android:textColor="@color/gray" android:textSize="13sp" />
+                <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="꺼 두면 노트북에 다 저장된 것을 확인하고 휴대폰에서 지워요. 꺼 두어도 지난 녹음에서 노트북의 소리를 들을 수 있어요. 받아쓴 글은 휴대폰에 저장하지 않아요." android:textColor="@color/gray" android:textSize="13sp" />
             </LinearLayout>
             <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="12dp" android:background="@drawable/card" android:orientation="vertical" android:padding="14dp">
                 <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:accessibilityHeading="true" android:text="마이크" android:textColor="@color/ink" android:textSize="17sp" android:textStyle="bold" />
