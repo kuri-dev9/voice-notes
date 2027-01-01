@@ -156,7 +156,7 @@ def install(apk):
     sh("uninstall", P, check=False)
     sh("install", "-r", apk)
     for p in ("RECORD_AUDIO", "POST_NOTIFICATIONS"):
-        shell(f"pm grant {P} android.permission.{p}")
+        shell(f"pm grant {P} android.permission.{p}", check=p == "RECORD_AUDIO")     # 알림 권한은 Android 13부터
     open_app()
 
 
@@ -419,10 +419,20 @@ def part4():
     def go():
         tap("업데이트 (", part=True); find("내려받기"); tap("내려받기")
 
+    def system():
+        """Android가 설치를 묻는 화면의 단추 (묻지 않고 바로 바뀌기도 한다)"""
+        for _ in range(6):
+            x = screen()
+            m = re.search(r'<node [^>]*?text="(?:update|install)"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', x, re.I)
+            if m: a, b, c, d = map(int, m.groups()); return (a + c) // 2, (b + d) // 2
+            if version() == 99: return None
+            time.sleep(0.7)
+        return None
+
     def confirm():
-        """Android가 묻는 화면 (묻지 않고 바로 바뀌기도 한다)"""
-        if find("Update", 6): shot("system"); tap("Update"); return True
-        return False
+        at = system()
+        if at: shot("system"); shell(f"input tap {at[0]} {at[1]}")
+        return bool(at)
     connect(); was = version(); print("처음", was)
     tap("새 버전 확인", part=True); time.sleep(2); ok("없으면 카드도 없음", find("새 버전(시험판", 1, True) is None)
     offer(99, next_apk, "0" * 64); look(); shot("card")
@@ -430,7 +440,13 @@ def part4():
     shell(f"appops set {P} REQUEST_INSTALL_PACKAGES allow")
     go(); see("해시가 다르면 설치하지 않음", "올린 것과 달라서", 20); ok("그대로임", version() == was)
     offer(98, REL_APK); look(); go(); confirm(); see("서명이 다르면 Android가 막음", "설치하지 못했어요", 20); ok("그대로임", version() == was); shot("other-key")
-    offer(99, next_apk); look(); go(); print("물어봄", confirm())
+    offer(99, next_apk); look(); go(); at = system()
+    if at:      # 설치를 묻는 화면을 둔 채 녹음을 시작하면 그 설치는 버려진다
+        open_app(); s = start(); rid = s.id
+        time.sleep(3); n = s.total; time.sleep(6)
+        ok("설치를 기다리다 녹음을 시작해도 녹음이 이어짐", s.total > n + 16000 * 4 and version() == was, (s.total - n, version())); shot("rec-during")
+        tap("중지"); ok("마무리됨", until(lambda: rid not in A.SESSIONS, 60)); same("설치를 버린 녹음", rid)
+        look(); go(); print("물어봄", confirm())
     ok("새 버전으로 바뀜", until(lambda: version() == 99, 40), version()); time.sleep(2)
     open_app(); see("노트북 연결이 그대로임", "노트북에 연결돼 있어요"); shot("updated")
     s = start(); rid = s.id; time.sleep(8); tap("중지"); ok("마무리됨", until(lambda: rid not in A.SESSIONS, 60)); same("업데이트한 뒤의 녹음 (설정도 그대로)", rid)

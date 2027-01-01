@@ -103,6 +103,7 @@ class RecService : Service() {
         quit = false; stopAt = 0; stopWhy = ""; silences.set(0); offSince = 0; offTotal = 0; opened = 0; sender = null; job = null; shownMode = "notes"
         try {
             Live.state = first
+            dropUpdate(this)
             val n = note()
             if (Build.VERSION.SDK_INT >= 30) startForeground(NOTE, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE) else startForeground(NOTE, n)
         } catch (e: Exception) {

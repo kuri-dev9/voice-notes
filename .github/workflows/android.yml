@@ -7,6 +7,8 @@ on:
     paths: ['android/**', server/app.py, .github/workflows/android.yml]
 permissions:
   contents: read
+env:
+  TAG: android-test-6     # 숫자는 build.gradle.kts의 versionCode와 같아야 한다
 concurrency:
   group: android-${{ github.ref }}
   cancel-in-progress: true
@@ -14,7 +16,6 @@ jobs:
   build:
     name: Test, lint, APK
     runs-on: ubuntu-24.04
-    environment: android-release     # 서명 열쇠. android 브랜치에서만 쓸 수 있다
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -40,19 +41,6 @@ jobs:
           mkdir -p ci && cp android/app/build/outputs/apk/ci/app-ci.apk ci/
           gradle -p android --no-daemon -Pvc=99 assembleCi
           cp android/app/build/outputs/apk/ci/app-ci.apk ci/app-ci-next.apk
-      - name: Sign     # 같은 열쇠로 서명해야 앞의 앱 위에 덮어 깔린다. 열쇠는 이 단계만 본다
-        env:
-          P12: ${{ secrets.ANDROID_KEY_P12 }}
-          PASS: ${{ secrets.ANDROID_KEY_PASS }}
-          CERT: 8535324da97669f668f43d2e907e594b2909bb8fec5ab392ec92abe3dcaa0f8f
-        run: |
-          apk=android/app/build/outputs/apk/release/app-release.apk
-          tool=$(ls -d "$ANDROID_HOME"/build-tools/36.* | sort -V | tail -1)
-          trap 'rm -f "$RUNNER_TEMP/vn.p12"' EXIT
-          (umask 077; printf %s "$P12" | base64 -d > "$RUNNER_TEMP/vn.p12")
-          "$tool/apksigner" sign --ks "$RUNNER_TEMP/vn.p12" --ks-type PKCS12 --ks-key-alias vn --ks-pass env:PASS "$apk"
-          got=$("$tool/apksigner" verify --print-certs "$apk" | sed -n 's/.*certificate SHA-256 digest: //p' | sort -u)
-          [ "$got" = "$CERT" ] || { echo "certificate: $got"; exit 1; }
       - name: Permissions
         run: |
           apk=android/app/build/outputs/apk/release/app-release.apk
@@ -62,15 +50,15 @@ jobs:
           # 사용자에게 묻는 권한은 마이크, 알림, 이 앱의 새 버전 설치뿐이다. DYNAMIC_RECEIVER…는 앱 안에서만 쓰는 이름이다
           want='android.permission.ACCESS_NETWORK_STATE android.permission.FOREGROUND_SERVICE android.permission.FOREGROUND_SERVICE_MICROPHONE android.permission.INTERNET android.permission.POST_NOTIFICATIONS android.permission.RECORD_AUDIO android.permission.REQUEST_INSTALL_PACKAGES android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION android.permission.WAKE_LOCK '
           [ "$got" = "$want" ] || { echo "permissions: $got"; exit 1; }
-          "$tool/apksigner" verify "$apk"
+          # 번호가 릴리스 이름과 다르면 휴대폰이 같은 업데이트를 되풀이해 알린다
+          "$tool/aapt2" dump badging "$apk" | grep -q "versionCode='${TAG##*-}'" || { echo "versionCode와 $TAG가 다름"; exit 1; }
           if "$tool/aapt2" dump badging "$apk" | grep -q application-debuggable; then echo 'debuggable'; exit 1; fi
           if unzip -l "$apk" | grep -q ci_ca; then echo 'test certificate in the app'; exit 1; fi
           mkdir out && cp "$apk" out/voice-notes-test.apk && cp -r tls ci/
-          cd out && sha256sum voice-notes-test.apk | tee voice-notes-test.apk.sha256
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: apk
-          retention-days: 7
+          name: built
+          retention-days: 1
           path: out/
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
@@ -85,13 +73,47 @@ jobs:
           retention-days: 3
           if-no-files-found: ignore
           path: android/app/build/reports/
-  emulator:
-    name: Emulator ${{ matrix.part }}
+  sign:     # 열쇠는 저장소의 코드도 Gradle도 돌리지 않는 이 작업만 본다. android 브랜치에서만 쓸 수 있다
+    name: Sign
     needs: build
+    runs-on: ubuntu-24.04
+    environment: android-release
+    permissions: {}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: built
+          path: out
+      - name: Sign     # 같은 열쇠로 서명해야 앞의 앱 위에 덮어 깔린다
+        env:
+          P12: ${{ secrets.ANDROID_KEY_P12 }}
+          PASS: ${{ secrets.ANDROID_KEY_PASS }}
+          CERT: 8535324da97669f668f43d2e907e594b2909bb8fec5ab392ec92abe3dcaa0f8f
+        run: |
+          tool=$(ls -d "$ANDROID_HOME"/build-tools/36.* | sort -V | tail -1)
+          trap 'rm -f "$RUNNER_TEMP/vn.p12"' EXIT
+          (umask 077; printf %s "$P12" | base64 -d > "$RUNNER_TEMP/vn.p12")
+          "$tool/apksigner" sign --v4-signing-enabled false --ks "$RUNNER_TEMP/vn.p12" --ks-type PKCS12 --ks-key-alias vn --ks-pass env:PASS out/voice-notes-test.apk
+          got=$("$tool/apksigner" verify --print-certs out/voice-notes-test.apk | sed -n 's/.*certificate SHA-256 digest: //p' | sort -u)
+          [ "$got" = "$CERT" ] || { echo "certificate: $got"; exit 1; }
+          cd out && sha256sum voice-notes-test.apk | tee voice-notes-test.apk.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: apk
+          retention-days: 7
+          path: out/
+  emulator:
+    name: Emulator ${{ matrix.part }} (API ${{ matrix.api }})
+    needs: [build, sign]
     strategy:
       fail-fast: false
       matrix:
         part: [1, 2, 3, 4]  # 4: 앱 안에서 업데이트  3: 지난 녹음  1: 연결, 화면 끄기, 끊김, 바꾸기  2: 만료, 강제 종료, 전화, 늦은 재연결
+        api: [36]
+        include:     # 업데이트는 Android 판마다 묻는 방법이 달라 11과 13에서도 본다
+          - {part: 4, api: 30}
+          - {part: 4, api: 33}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -116,7 +138,7 @@ jobs:
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
       - uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d  # v2.38.0
         with:
-          api-level: 36
+          api-level: ${{ matrix.api }}
           target: google_apis
           arch: x86_64
           profile: pixel_7
@@ -126,13 +148,13 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: always()
         with:
-          name: emulator-${{ matrix.part }}
+          name: emulator-${{ matrix.part }}-${{ matrix.api }}
           retention-days: 7
           if-no-files-found: ignore
           path: emu/
   release:
     name: Pre-release
-    needs: [build, emulator]
+    needs: [sign, emulator]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -140,7 +162,6 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      TAG: android-test-6
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:

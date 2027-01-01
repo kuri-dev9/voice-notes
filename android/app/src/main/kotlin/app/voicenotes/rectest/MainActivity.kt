@@ -166,6 +166,7 @@ class MainActivity : Page() {
         show(R.id.forget, ready && (s == State.IDLE || l == Link.WAITING))
         drawText(s)
         if (s == State.IDLE) look()
+        Up.ask?.let { a -> if (s == State.IDLE) { Up.ask = null; try { startActivity(a) } catch (e: Exception) { Up.note = "설치 화면을 열지 못했어요 (${e.javaClass.simpleName})." } } }
         val r = Up.release
         show(R.id.updateCard, s == State.IDLE && (r != null || Up.note != null))
         show(R.id.version, s == State.IDLE)
@@ -388,7 +389,7 @@ class MainActivity : Page() {
     private fun has(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
 
     private fun ask() {
-        if (Up.busy) return toast("업데이트하는 중이에요. 끝난 뒤 시작해 주세요.")
+        if (Up.installing) return toast("새 버전을 설치하는 중이에요. 끝난 뒤 시작해 주세요.")
         val j = store.job
         if (j != null && j.state != "DONE" && (j.recId != null || net.origin != null))
             return askTo("앞 녹음을 노트북에 다 보내지 않았어요", "새로 시작하면 앞 녹음은 휴대폰에만 남아요. 아래 [휴대폰에 남은 소리 지우기]로 지울 수 있어요.", "새로 시작") { store.job = null; ask() }
