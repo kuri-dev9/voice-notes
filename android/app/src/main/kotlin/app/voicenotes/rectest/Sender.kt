@@ -187,7 +187,7 @@ fun uploadAll(net: Net, job: Job, read: (Long, ByteArray) -> Int, size: Long, qu
                 }
             }
             if (job.upload == null) {
-                net.call(a, "/api/uploads", "POST", net.form("filename" to "${job.name}.wav", "size" to "$size", "num_speakers" to if (job.one) "1" else "0", "stt_langs" to plainLangs(job.mode, job.langs))).use { r ->
+                net.call(a, "/api/uploads", "POST", net.form("filename" to "${job.name}.wav", "size" to "$size", "num_speakers" to if (job.one) "1" else "0", "stt_langs" to job.langs)).use { r ->
                     if (!r.isSuccessful) throw IOException("start")
                     job.upload = JSONObject(r.body.string()).getString("upload_id"); job.closing = false; save()
                 }

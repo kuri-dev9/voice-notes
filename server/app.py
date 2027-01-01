@@ -2030,21 +2030,27 @@ def undo_change(rec_id: str):
 
 # ---------- 소리 듣기 ----------
 AUDIO_MAX_SEC = 900
+AUDIO_PART = 1 << 20
 
 
 def _only_this_mac(request: Request, what: str = here("소리는 이 노트북에서 localhost 주소로 열었을 때만 들을 수 있어요")) -> None:
-    """회의 소리·설정·게시는 이 Mac의 브라우저에서만. 외부 주소로 로그인한 기기에도 열지 않는다"""
+    """음성 삭제·설정·게시는 이 Mac의 브라우저에서만. 외부 주소로 로그인한 기기에도 열지 않는다"""
     if not auth.is_local(request.scope) or request.headers.get("sec-fetch-site") in ("cross-site", "same-site"):
         raise HTTPException(403, what)
 
 
 @app.get("/api/recordings/{rec_id}/audio")
-def get_audio(rec_id: str, request: Request, start: float = 0, end: float = 0):
-    """녹음의 start~end초만 작은 wav로 준다. 파일은 그 구간만 읽는다. 브라우저가 조각(Range)으로 달라고 하면 조각만 준다"""
+def get_audio(rec_id: str, request: Request, start: float = 0, end: float = 0, whole: bool = False):
+    """녹음의 start~end초만 작은 wav로 준다. 파일은 그 구간만 읽는다. 브라우저가 조각(Range)으로 달라고 하면 조각만 준다.
+    로그인한 기기에서도 들을 수 있다 (로그인은 auth.Gate가 본다). whole: 휴대폰 앱이 녹음 전체를 1MB까지의 조각(Range)으로만 읽는다"""
     import struct
     import wave
     from fastapi.responses import Response
-    _only_this_mac(request)
+    if request.headers.get("sec-fetch-site") in ("cross-site", "same-site"):
+        raise HTTPException(403, "다른 사이트에서는 들을 수 없어요")
+    m = re.fullmatch(r"bytes=(\d*)-(\d*)", request.headers.get("range", ""))
+    if whole and not (m and m[1] and m[2] and 0 <= int(m[2]) - int(m[1]) < AUDIO_PART):
+        raise HTTPException(400, "전체 소리는 조각(Range)으로만 줄 수 있어요")
     if SESSIONS:
         raise HTTPException(409, "녹음 중에는 소리를 틀 수 없어요 (마이크로 다시 들어가요)")
     if not re.fullmatch(r"[0-9A-Za-z_]+", rec_id):
@@ -2058,10 +2064,11 @@ def get_audio(rec_id: str, request: Request, start: float = 0, end: float = 0):
             rate, size, ch, total = w.getframerate(), w.getsampwidth(), w.getnchannels(), w.getnframes()
             first = max(0, min(total, int(start * rate)))
             last = max(first, min(total, int((end if end > start else start + 10) * rate), first + AUDIO_MAX_SEC * rate))
+            if whole:
+                first, last = 0, total
             step, data = size * ch, (last - first) * size * ch
             head = struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + data, b"WAVE", b"fmt ", 16, 1, ch, rate, rate * step, step, size * 8, b"data", data)
             a, b, part = 0, len(head) + data - 1, False
-            m = re.fullmatch(r"bytes=(\d*)-(\d*)", request.headers.get("range", ""))
             if m and (m[1] or m[2]):
                 part, full = True, b + 1
                 a, b = (int(m[1]), min(b, int(m[2])) if m[2] else b) if m[1] else (max(0, full - int(m[2])), b)

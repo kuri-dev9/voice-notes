@@ -7,6 +7,6 @@
     <Button android:id="@+id/make" style="@style/Plain" android:visibility="gone" />
     <Button android:id="@+id/play" style="@style/Plain" android:visibility="gone" />
     <SeekBar android:id="@+id/seek" android:layout_width="match_parent" android:layout_height="48dp" android:contentDescription="들을 곳 고르기" android:visibility="gone" />
-    <TextView android:id="@+id/nowav" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:text="이 휴대폰에는 소리가 없어요. 노트북에서는 들을 수 있어요. 앞으로 휴대폰에서도 들으려면 첫 화면에서 [휴대폰에 소리 남기기]를 켜고 녹음해 주세요." android:textColor="@color/gray" android:textSize="13sp" android:visibility="gone" />
+    <TextView android:id="@+id/nowav" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:text="노트북에 이 녹음의 소리가 없어서 들을 수 없어요." android:textColor="@color/gray" android:textSize="13sp" android:visibility="gone" />
     <Button android:id="@+id/pick" style="@style/Plain" android:visibility="gone" />
 </LinearLayout>

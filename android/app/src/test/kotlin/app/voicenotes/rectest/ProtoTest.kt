@@ -46,6 +46,9 @@ class ProtoTest {
     @Test fun 끝부분만() { assertEquals("가 나", tail("가 나", 5)); assertEquals("… 다라 마", tail("가나 다라 마", 5)); assertEquals("… 나다", tail("가나다", 2)) }
     @Test fun 다시_붙기() {
         assertEquals(0L, retryWait(0)); assertEquals(1000L, retryWait(1)); assertEquals(5000L, retryWait(7)); assertEquals(15000L, retryWait(99))
-        assertEquals("ko,ja,en", plainLangs("translate", "ko,en")); assertEquals("ko", plainLangs("notes", "ko"))
+    }
+    @Test fun 내가_쓰는_언어() {
+        assertEquals("ko", langsOf(listOf())); assertEquals("ko,ja,en,zh", langsOf(listOf("zh", "en", "ja"))); assertEquals("ko,zh", langsOf(listOf("ko", "zh", "xx")))
+        assertEquals("한국어 · 일본어", langNames("ko,ja"))
     }
 }

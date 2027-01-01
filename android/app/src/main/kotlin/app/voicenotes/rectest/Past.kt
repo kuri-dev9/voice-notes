@@ -14,7 +14,6 @@ import java.util.Locale
 
 internal fun str(o: JSONObject, k: String) = if (o.isNull(k)) "" else o.optString(k)
 
-private val LANG = linkedMapOf("ko" to "한국어", "ja" to "일본어", "en" to "영어")
 fun langName(x: String?) = LANG[x] ?: ""
 
 /** 언어나 화자 하나만 골라 보기. 둘 다 비면 모두 */
@@ -35,7 +34,7 @@ fun heard(l: Line, pick: Pick, orig: Boolean) = pick.has(l) && (orig || l.tr != 
 val BUSY = setOf("recording", "finishing", "transcribing", "summarizing", "queued", "converting")
 
 /** 노트북의 녹음 하나 */
-data class Item(val id: String, val title: String, val at: Instant?, val sec: Double, val status: String, val translate: Boolean, val deleted: Boolean) {
+data class Item(val id: String, val title: String, val at: Instant?, val sec: Double, val status: String, val translate: Boolean, val deleted: Boolean, val sound: Boolean = true) {
     val busy get() = status in BUSY
     fun name(zone: ZoneId = ZoneId.systemDefault()) = title.ifEmpty { dayName(at, zone) }
     fun note(zone: ZoneId = ZoneId.systemDefault()) = listOfNotNull(if (title.isEmpty()) null else dayName(at, zone), if (sec > 0) fmtClock(sec) else null, if (translate) "번역" else null, statusText(status)).joinToString(" · ")
@@ -55,7 +54,7 @@ fun dayName(at: Instant?, zone: ZoneId, now: Instant = Instant.now()): String {
 }
 
 fun itemOf(o: JSONObject) = Item(o.getString("id"), str(o, "title").trim(), whenOf(str(o, "created_at")), o.optDouble("duration", 0.0).let { if (it.isNaN()) 0.0 else it },
-    str(o, "status"), str(o, "mode") == "translate", str(o, "deleted_at").isNotEmpty())
+    str(o, "status"), str(o, "mode") == "translate", str(o, "deleted_at").isNotEmpty(), !audioGone(o))
 
 /** 새것부터 */
 fun itemsOf(json: String): List<Item> = JSONArray(json).let { a -> (0 until a.length()).map { itemOf(a.getJSONObject(it)) } }.sortedByDescending { it.at ?: Instant.EPOCH }

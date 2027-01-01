@@ -93,8 +93,8 @@ class Net(ctx: Context) {
     class Expired : IOException()
 
     /** 로그인한 노트북에 묻는다. 로그인이 풀렸으면 Expired */
-    fun call(a: Auth, path: String, method: String = "GET", body: RequestBody? = null): Response {
-        val r = http.newCall(request(a.origin, path, a).method(method, body).build()).execute()
+    fun call(a: Auth, path: String, method: String = "GET", body: RequestBody? = null, range: String? = null): Response {
+        val r = http.newCall(request(a.origin, path, a).method(method, body).apply { if (range != null) header("Range", range) }.build()).execute()
         if (r.code == 401) { r.close(); throw Expired() }
         return r
     }

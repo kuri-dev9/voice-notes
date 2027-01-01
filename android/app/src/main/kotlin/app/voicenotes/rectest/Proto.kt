@@ -53,13 +53,12 @@ class Lines {
     }
 }
 
-val NOTE_LANGS = listOf("ko" to "한국어", "ko,ja" to "한국어 · 일본어", "ko,ja,en" to "한국어 · 일본어 · 영어")
-val TR_LANGS = listOf("ko,en" to "영어 → 한국어", "ko,ja" to "일본어 → 한국어", "ko,ja,en" to "일본어 · 영어 → 한국어")
+/** 내가 쓰는 언어. 한국어는 늘 들어 있고, 서버와 같은 순서로 적는다 */
+val LANG = linkedMapOf("ko" to "한국어", "ja" to "일본어", "en" to "영어", "zh" to "중국어")
+fun langsOf(x: Collection<String>) = LANG.keys.filter { it == "ko" || it in x }.joinToString(",")
+fun langNames(x: String) = x.split(",").mapNotNull { LANG[it] }.joinToString(" · ")
 /** 한 사람이 길게 말해도 끝부분만 (낱말 가운데서 자르지 않는다) */
 fun tail(t: String, n: Int): String { if (t.length <= n) return t; val i = t.indexOf(' ', t.length - n); return "… " + if (i < 0) t.takeLast(n) else t.substring(i + 1) }
-
-/** 번역에 쓴 언어를 파일 올리기의 회의 언어로 */
-fun plainLangs(mode: String, langs: String) = if (mode != "translate") langs else if ("en" in langs) "ko,ja,en" else "ko,ja"
 
 /** 새 녹음을 시작하는 주소. one: 한 명만 말한다 */
 fun startPath(mode: String, langs: String, one: Boolean) = "/ws/stream?num_speakers=${if (one) 1 else 0}" + if (mode == "translate") "&mode=translate&langs=$langs&glossary_on=1&light=0" else "&stt_langs=$langs"

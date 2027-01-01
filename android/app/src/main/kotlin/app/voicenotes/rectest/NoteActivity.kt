@@ -19,6 +19,8 @@ class NoteActivity : Page() {
     private val id by lazy { intent.getStringExtra("id") ?: "" }
     private val rows by lazy { Rows(this) }
     private val wav get() = store.wav(id)
+    private val far = { Far(net, id) }
+    private val canHear get() = note?.item?.let { wav != null || it.sound && !it.busy } == true
     private lateinit var sound: Sound
     private var note: Note? = null
     private var face: Face? = null          // null이면 요약
@@ -35,13 +37,13 @@ class NoteActivity : Page() {
         val list = v<ListView>(R.id.items)
         list.addHeaderView(layoutInflater.inflate(R.layout.note_head, list, false), null, false)
         list.adapter = rows
-        // 말을 누르면 그 자리부터 듣는다 (이 휴대폰에 소리가 있을 때)
-        list.setOnItemClickListener { _, _, i, _ -> if (face != null) seen.getOrNull(i - list.headerViewsCount)?.let { if (wav != null && it.at >= 0) sound.play(wav, (it.at * 1000).toInt()) } }
+        // 말을 누르면 그 자리부터 듣는다 (휴대폰에 없으면 노트북의 소리)
+        list.setOnItemClickListener { _, _, i, _ -> if (face != null) seen.getOrNull(i - list.headerViewsCount)?.let { if (canHear && it.at >= 0) sound.play(wav, (it.at * 1000).toInt(), far) } }
         sound = Sound(this, v(R.id.seek), v(R.id.play), "휴대폰에 저장된 소리 듣기")
         sound.stop()
         v<View>(R.id.back).setOnClickListener { finish() }
         for ((i, f) in listOf(R.id.tabTr to Face.TR, R.id.tabText to Face.TEXT, R.id.tabSum to null)) v<View>(i).setOnClickListener { face = f; draw(); list.setSelection(0) }
-        v<View>(R.id.play).setOnClickListener { sound.toggle(wav) }
+        v<View>(R.id.play).setOnClickListener { sound.toggle(wav, far) }
         v<View>(R.id.pick).setOnClickListener { note?.let { n -> choose(n.lines, pick) { pick = it } } }
         v<View>(R.id.more).setOnClickListener { menu() }
         v<View>(R.id.again).setOnClickListener { why = null; draw(); load() }
@@ -102,8 +104,9 @@ class NoteActivity : Page() {
         set(R.id.title, i?.name() ?: "지난 녹음")
         val about = i?.note() ?: ""
         set(R.id.about, about); show(R.id.about, about.isNotEmpty())
-        show(R.id.play, wav != null && n != null)
-        show(R.id.nowav, wav == null && n != null)
+        sound.name(if (wav != null) "휴대폰에 저장된 소리 듣기" else "노트북에 저장된 소리 듣기")
+        show(R.id.play, canHear)
+        show(R.id.nowav, i != null && !i.sound && wav == null)
         show(R.id.halt, n != null && !n.stopping && st in WORK)
         v<Button>(R.id.make).apply {
             text = when { i == null -> ""; i.deleted -> "되살리기"; st == "recorded" -> "글로 만들기"; n?.hasSummary == true -> "요약 다시 만들기"; else -> "요약 만들기" }
@@ -175,7 +178,7 @@ class NoteActivity : Page() {
         askTo("처음부터 다시 받아쓸까요?", "노트북이 소리를 더 꼼꼼히 듣고 글을 새로 만들어요. 몇 분 걸리고, 그동안 노트북이 느려질 수 있어요. 앞의 글은 노트북에 보관하고, 요약은 다시 만들어야 해요.", "다시 받아쓰기") { act("reprocess") }
     }
 
-    private fun wipe() = askTo("완전히 지울까요?", "노트북에서 이 녹음의 소리, 글, 통역, 요약이 모두 지워지고 되돌릴 수 없어요. 휴대폰에 남겨 둔 소리가 있으면 첫 화면에서 따로 지워요.", "완전히 지우기") {
+    private fun wipe() = askTo("완전히 지울까요?", "노트북에서 이 녹음의 소리, 글, 통역, 요약이 모두 지워지고 되돌릴 수 없어요. 휴대폰에 남겨 둔 소리가 있으면 [설정]에서 따로 지워요.", "완전히 지우기") {
         if (!sending) {
             sending = true
             work({ net.ask("/api/recordings/$id", "DELETE") }, { sending = false; tell("지우지 못했어요", it) }) { toast("완전히 지웠어요"); finish() }

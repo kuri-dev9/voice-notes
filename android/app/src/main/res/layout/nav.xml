@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/nav" android:layout_width="match_parent" android:layout_height="wrap_content" android:background="#ffffff" android:orientation="horizontal">
+    <Button android:id="@+id/navHome" style="@style/Nav" android:text="홈" />
+    <Button android:id="@+id/navPast" style="@style/Nav" android:text="지난 녹음" />
+    <Button android:id="@+id/navSet" style="@style/Nav" android:text="설정" />
+</LinearLayout>

@@ -5,14 +5,17 @@ import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.media.AudioAttributes
+import android.media.MediaDataSource
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
@@ -70,6 +73,28 @@ abstract class Page : Activity() {
             v<View>(body).setPadding(r.left, 0, r.right, r.bottom)
             i
         }
+    }
+
+    /** 아래 메뉴. 첫 화면 위에 하나만 겹쳐 연다 */
+    protected fun nav(here: Int) {
+        for ((id, to) in listOf(R.id.navHome to null, R.id.navPast to ListActivity::class.java, R.id.navSet to SetActivity::class.java)) v<Button>(id).apply {
+            isSelected = id == here
+            setTextColor(getColor(if (id == here) R.color.blue else R.color.gray))
+            setOnClickListener { if (id != here) { if (to != null) startActivity(Intent(this@Page, to)); if (here != R.id.navHome) finish() } }
+        }
+    }
+
+    /** 내가 쓰는 언어를 고른다. 한국어는 늘 듣는다 */
+    protected fun askLangs(done: () -> Unit) {
+        val all = LANG.keys.toList()
+        val on = store.langs.split(",").toMutableSet()
+        AlertDialog.Builder(this).setTitle("내가 쓰는 언어").setMultiChoiceItems(LANG.values.toTypedArray(), all.map { it in on }.toBooleanArray()) { d, i, x ->
+            if (i == 0) { (d as AlertDialog).listView.setItemChecked(0, true); toast("한국어는 늘 들어요.") } else if (x) on += all[i] else on -= all[i]
+        }.setNegativeButton("취소", null).setPositiveButton("확인") { _, _ -> val x = langsOf(on); if (x != store.langs) { store.langs = x; done() }; draw() }.show()
+    }
+
+    protected fun appInfo() {
+        try { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))) } catch (_: Exception) { toast("설정을 열지 못했어요") }
     }
 
     /** 뒤에서 하고 화면에 돌려준다. 그사이 화면이 닫혔으면 버린다 */
@@ -138,42 +163,102 @@ fun SpannableStringBuilder.talk(c: Context, l: Line, face: Face, big: Float, lab
     if (face == Face.BOTH && (l.tr != null || miss && wait)) put("\n" + l.text, ForegroundColorSpan(gray))
 }
 
-/** 휴대폰에 저장된 소리 듣기 */
-class Sound(private val page: Page, private val bar: SeekBar, private val button: Button, private val label: String) {
+/** 노트북에 있는 녹음의 소리. 전체를 받지 않고 듣는 곳만 4초씩 받고, 다음 것을 미리 받아 둔다. 휴대폰에는 남기지 않는다 */
+class Far(private val net: Net, id: String) : MediaDataSource() {
+    private val path = "/api/recordings/$id/audio?whole=1"
+    private val parts = object : LinkedHashMap<Long, ByteArray>() { override fun removeEldestEntry(e: Map.Entry<Long, ByteArray>) = size > 4 }
+    private var all = -1L
+    @Volatile private var shut = false
+    @Volatile var why: String? = null; private set     // 못 받은 까닭
+
+    @Synchronized private fun part(i: Long): ByteArray = parts[i] ?: run {
+        if (shut) throw IOException("닫음")
+        val a = net.auth() ?: throw IOException("로그인").also { why = "로그인이 풀렸어요. 첫 화면에서 비밀번호를 넣어 주세요." }
+        try {
+            net.call(a, path, range = "bytes=${i * PART}-${(i + 1) * PART - 1}").use { r ->
+                if (r.code != 206) { why = detailOf(r.peekBody(2000).string()) ?: "노트북이 소리를 주지 않아요. (${r.code})"; throw IOException("답 ${r.code}") }
+                all = r.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull() ?: throw IOException("길이")
+                r.body.bytes()
+            }
+        } catch (e: IOException) {
+            if (e is Net.Expired) net.expired(a)
+            if (why == null) why = if (e is Net.Expired) "로그인이 풀렸어요. 첫 화면에서 비밀번호를 넣어 주세요." else "소리를 받지 못했어요. 인터넷과 노트북의 외부 주소를 확인해 주세요."
+            throw e
+        }
+    }.also { parts[i] = it }
+
+    override fun getSize(): Long { if (all < 0) part(0); return all }
+    override fun readAt(at: Long, b: ByteArray, off: Int, n: Int): Int {
+        if (n == 0) return 0
+        if (at >= getSize()) return -1
+        val i = at / PART
+        val p = part(i)
+        val from = (at - i * PART).toInt()
+        val k = minOf(n, p.size - from)
+        if (k <= 0) return -1
+        System.arraycopy(p, from, b, off, k)
+        if ((i + 1) * PART < all && from > PART / 4 && next != i + 1) { next = i + 1; thread { try { part(i + 1) } catch (_: IOException) { } } }
+        return k
+    }
+    private var next = -1L
+    override fun close() { shut = true }
+    private companion object { const val PART = 128L * 1024 }
+}
+
+/** 소리 듣기: 휴대폰에 있으면 그것을, 없으면 노트북의 것을 */
+class Sound(private val page: Page, private val bar: SeekBar, private val button: Button, private var label: String) {
     private var p: MediaPlayer? = null
+    private var ready = false
+    private var net: Far? = null
     private var left = 0        // 멈춘 자리
     init {
         bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(s: SeekBar, at: Int, user: Boolean) { if (user) p?.seekTo(at) }
+            override fun onProgressChanged(s: SeekBar, at: Int, user: Boolean) { if (user && ready) p?.seekTo(at) }
             override fun onStartTrackingTouch(s: SeekBar) {}
             override fun onStopTrackingTouch(s: SeekBar) {}
         })
     }
-    fun toggle(uri: Uri?) { if (p != null) stop() else play(uri, left) }
-    fun play(uri: Uri?, at: Int) {
+    fun name(x: String) { label = x; if (p == null && button.text.toString() != x) button.text = x }
+    fun toggle(uri: Uri?, far: () -> Far? = { null }) { if (p != null) stop() else play(uri, left, far) }
+    fun play(uri: Uri?, at: Int, far: () -> Far? = { null }) {
         if (Live.state == State.REC) return page.toast("녹음하는 동안에는 들을 수 없어요. 소리가 녹음에 섞여요.")
-        if (uri == null) return
-        val m = p ?: MediaPlayer().also { x ->
-            try {
-                x.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-                x.setDataSource(page, uri)
-                x.prepare()
-            } catch (_: Exception) { x.release(); return page.toast("소리 파일을 열지 못했어요. 지웠거나 옮겼을 수 있어요.") }
+        left = at
+        p?.let { if (ready) { it.seekTo(at); bar.progress = at; it.start() }; return }
+        val src = if (uri == null) far() ?: return else null
+        val x = MediaPlayer()
+        try {
+            x.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
             x.setOnCompletionListener { reset() }
-        }
-        p = m
-        bar.max = m.duration
-        if (at > 0) m.seekTo(at)
-        bar.progress = at
-        bar.visibility = View.VISIBLE
-        button.text = "멈추기"
-        m.start()
+            x.setOnErrorListener { m, _, _ -> if (m === p) { if (ready) left = bar.progress; ready = false; stop(); page.toast(src?.why ?: "소리를 열지 못했어요. 지웠거나 옮겼을 수 있어요.") }; true }
+            x.setOnPreparedListener { m ->
+                if (m === p) {
+                    ready = true
+                    bar.max = m.duration
+                    if (left > 0) m.seekTo(left)
+                    bar.progress = left
+                    bar.visibility = View.VISIBLE
+                    button.text = "멈추기"
+                    m.start()
+                }
+            }
+            if (src != null) x.setDataSource(src) else x.setDataSource(page, uri!!)
+            p = x
+            net = src
+            button.text = "소리를 불러오는 중"
+            x.prepareAsync()
+        } catch (_: Exception) { p = null; x.release(); button.text = label; page.toast("소리를 열지 못했어요. 지웠거나 옮겼을 수 있어요.") }
     }
-    fun tick() { p?.let { if (it.isPlaying) bar.progress = it.currentPosition } }
+    fun tick() { p?.let { if (ready && it.isPlaying) bar.progress = it.currentPosition } }
     fun reset() { stop(); left = 0 }
     fun stop() {
-        p?.let { left = it.currentPosition; it.release() }
+        val x = p
+        if (x != null && ready) left = x.currentPosition
         p = null
+        ready = false
+        net?.close()
+        net = null
+        // 노트북의 소리를 받는 중이면 놓아주기가 그 답을 기다린다: 화면이 멈추지 않게 뒤에서 한다
+        if (x != null) thread { try { x.release() } catch (_: Exception) { } }
         bar.visibility = View.GONE
         button.text = label
     }

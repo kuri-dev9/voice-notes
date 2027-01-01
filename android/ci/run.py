@@ -173,10 +173,22 @@ def password(p):
     tap("로그인")
 
 
+def setting(*names):
+    """[설정]에서 차례로 누르고 홈으로 돌아온다"""
+    tap("설정"); find("노트북 연결")
+    for n in names: tap(n, part=True); time.sleep(0.7)
+    tap("홈"); find("듣는 언어", 5, True); time.sleep(0.5)
+
+
 def keep():
     """다 보낸 뒤에도 휴대폰에 소리를 남긴다 (휴대폰과 노트북의 소리를 견줘 보려고)"""
-    tap("노트북에 저장한 뒤에도 휴대폰에 소리 남기기"); time.sleep(0.5)
-    shell("input swipe 500 700 500 1900 300"); time.sleep(1)
+    setting("노트북에 저장한 뒤에도 휴대폰에 소리 남기기")
+
+
+def english():
+    """가짜 받아쓰기에 영어 말이 있다: 내가 쓰는 언어에 영어를 더한다"""
+    see("처음에는 한국어와 일본어", "듣는 언어: 한국어 · 일본어"); tap("듣는 언어", True); find("내가 쓰는 언어"); tap("영어"); shot("langs"); tap("확인")
+    see("고른 언어가 보임", "한국어 · 일본어 · 영어")
 
 
 def wavs(): return shell("ls /sdcard/Music/VoiceNotes 2>/dev/null", check=False).split()
@@ -188,7 +200,7 @@ def connect():
     tap("연결")
     password(PW)
     see("연결됨", "노트북에 연결돼 있어요")
-    keep()
+    english(); keep()
 
 
 def sess(): return next(iter(A.SESSIONS.values()), None)
@@ -233,7 +245,8 @@ def part1():
     install(CI_APK); shot("first")
     address(ORIGIN); tap("연결"); password("wrong-" + PW)
     see("틀린 비밀번호", "비밀번호가 맞지 않아요"); shot("wrong")
-    password(PW); see("맞는 비밀번호", "노트북에 연결돼 있어요"); shot("ready"); keep()
+    password(PW); see("맞는 비밀번호", "노트북에 연결돼 있어요"); shot("ready"); english(); keep()
+    tap("설정"); find("노트북 연결"); shot("settings"); shell("input swipe 500 1700 500 700 300"); time.sleep(1); shot("settings2"); tap("홈"); time.sleep(1)
 
     s = start(); rid = s.id
     see("보내는 중 표시", "노트북으로 보내는 중"); time.sleep(4)
@@ -294,7 +307,7 @@ def part3():
     ok("이름을 바꿈", until(lambda: meta(rid).get("title") == "Demo", 10), meta(rid).get("title"))
     tap("더보기"); shot("menu"); tap("휴지통으로 옮기기"); see("묻고 나서 옮김", "휴지통으로 옮길까요?"); tap("옮기기")
     ok("휴지통에 있음", until(lambda: meta(rid).get("deleted_at"), 10)); time.sleep(1.5)
-    tap("지난 녹음 보기"); see("목록에서는 사라짐", "아직 녹음이 없어요")
+    tap("지난 녹음"); see("목록에서는 사라짐", "아직 녹음이 없어요")
     tap("휴지통 (1)"); see("휴지통에는 있음", "Demo", 8); shot("trash"); tap("Demo", True); tap("되살리기")
     ok("되살림", until(lambda: not meta(rid).get("deleted_at"), 10)); time.sleep(1.5); tap("뒤로"); time.sleep(1)
     tap("지난 녹음으로 돌아가기"); see("목록에 다시 보임", "Demo"); shot("list")
@@ -304,15 +317,24 @@ def part3():
     tap("휴지통 (1)"); tap("Demo", True); tap("더보기"); tap("완전히 지우기"); see("되돌릴 수 없다고 알림", "되돌릴 수 없어요"); tap("완전히 지우기")
     ok("노트북에서 지워짐", until(lambda: not meta(rid) and not list(A.RECORDINGS_DIR.glob(rid + "*")), 10))
     # 남긴 소리를 손으로 지우고, 남기기를 끄면 저절로 지워지는지
-    time.sleep(1); tap("뒤로"); time.sleep(1); tap("뒤로"); find("녹음 시작", 5)
+    time.sleep(1.5); tap("홈"); find("녹음 시작", 5)
     ok("남긴 소리가 휴대폰에 있음", len(wavs()) == 1, wavs())
-    tap("휴대폰에 남은 소리 지우기"); see("묻고 나서 지움", "휴대폰에 남은 소리를 지울까요?"); shot("clean"); tap("지우기")
-    ok("휴대폰에서 지워짐", until(lambda: not wavs(), 10), wavs()); see("없다고 알림", "휴대폰에 남은 소리가 없어요")
-    keep()
+    tap("설정"); tap("휴대폰에 남은 소리 지우기"); see("묻고 나서 지움", "휴대폰에 남은 소리를 지울까요?"); shot("clean"); tap("지우기")
+    ok("휴대폰에서 지워짐", until(lambda: not wavs(), 10), wavs()); see("없다고 알림", "휴대폰에 남은 소리가 없어요"); tap("홈"); keep()
     s = start(); rid = s.id; time.sleep(6); n = len(shell("ls -A /sdcard/Music/VoiceNotes").split()); ok("녹음하는 동안에는 휴대폰에 있음", n == 1, n)
     tap("중지"); ok("마무리됨", until(lambda: rid not in A.SESSIONS, 60)); see("저장했다고 알림", "노트북에 저장했어요", 15)
     ok("노트북에 저장된 뒤 휴대폰에서 저절로 지워짐", until(lambda: not shell("ls -A /sdcard/Music/VoiceNotes", check=False).split(), 25), wavs()); shot("auto")
     with wave.open(str(A.RECORDINGS_DIR / f"{rid}.wav")) as w: ok("노트북에는 소리가 있음", w.getnframes() > 16000 * 5, w.getnframes())
+    # 휴대폰에 소리가 없으면 노트북의 소리를 듣는다
+    got = []; real_audio = A.find_audio_path
+    A.find_audio_path = lambda i: (got.append(i), real_audio(i))[1]
+    tap("글과 통역 보기"); at = find("노트북에 저장된 소리 듣기"); ok("노트북의 소리를 들을 수 있음", at is not None); shot("far")
+    shell(f"input tap {at[0]} {at[1]}"); ok("노트북의 소리를 틂", until(playing, 10) and rid in got, got); shot("far-play"); shell(f"input tap {at[0]} {at[1]}")
+    ok("다시 누르면 멈춤", until(lambda: not playing(), 8)); A.find_audio_path = real_audio
+    # 휴지통 비우기
+    tap("더보기"); tap("휴지통으로 옮기기"); tap("옮기기"); until(lambda: meta(rid).get("deleted_at"), 10); time.sleep(1.5)
+    tap("지난 녹음"); tap("휴지통 (1)"); find("휴지통 비우기"); shot("empty"); tap("휴지통 비우기"); see("비우기 전에 물음", "되돌릴 수 없어요"); tap("모두 지우기")
+    ok("휴지통을 비움", until(lambda: not meta(rid) and not list(A.RECORDINGS_DIR.glob(rid + "*")), 10)); see("비었다고 알림", "휴지통이 비어 있어요"); tap("홈"); find("녹음 시작", 5)
     ok("휴대폰에 글 파일이 없음", not shell("ls -A /sdcard/Documents/VoiceNotes 2>/dev/null", check=False).split())
     # 노트북에 있는 소리가 짧으면 지우지 않고, 맞는 것을 확인하면 지운다
     phone, real = lambda: shell("ls -A /sdcard/Music/VoiceNotes", check=False).split(), A.read_meta
@@ -326,7 +348,7 @@ def part3():
     s = start(); rid = s.id; time.sleep(6); A.read_meta = lambda: [{**m, "audio_deleted": "x"} if m["id"] == rid else m for m in real()]
     tap("중지"); ok("마무리됨", until(lambda: rid not in A.SESSIONS, 60)); see("저장했다고 알림", "노트북에 저장했어요", 20); time.sleep(8)
     ok("노트북에 소리가 없으면 휴대폰에 그대로 둠", len(phone()) == 1, phone()); A.read_meta = real
-    tap("휴대폰에 남은 소리 지우기"); see("지우기 전에 확인되지 않았다고 알림", "확인되지 않았어요"); shot("only"); tap("취소")
+    tap("설정"); tap("휴대폰에 남은 소리 지우기"); see("지우기 전에 확인되지 않았다고 알림", "확인되지 않았어요"); shot("only"); tap("취소")
 
 
 def part2():
@@ -376,8 +398,7 @@ def part2():
 
     # 시험용 마이크 방식: 고른 녹음에만 쓰고 결과에 적힌다
     ok("기본 마이크 방식", "마이크 방식 VOICE_RECOGNITION(기본) · 1초 소리 크기 중간값 -" in r, r[-900:])
-    shell("input swipe 500 1500 500 1100 300"); time.sleep(1); tap("마이크: 기본", part=True); time.sleep(1); tap("다른 방식 (시험용)"); time.sleep(1); shot("mic")
-    shell("input swipe 500 900 500 1500 300"); time.sleep(1)
+    setting("다른 마이크 방식 써 보기"); shot("mic")
     s = start(); rid = s.id; time.sleep(4); tap("중지"); ok("마무리됨", until(lambda: rid not in A.SESSIONS, 60)); same("다른 마이크 방식", rid)
     ok("고른 방식이 결과에 적힘", "마이크 방식 MIC(시험용)" in report())
 
@@ -434,9 +455,9 @@ def part4():
     version = lambda: int(re.search(r"versionCode=(\d+)", shell(f"dumpsys package {P}")).group(1))
 
     def check():
-        """끝까지 내린 뒤 누른다. 덜 내리면 단추가 키보드 막대 밑에 깔려 눌리지 않는다 (Android 13)"""
-        shell("input swipe 500 1700 500 700 300"); time.sleep(1); n = len(asked)
-        tap("새 버전 확인", part=True); ok("새 버전을 물어봄", until(lambda: len(asked) > n, 10))
+        """설정을 끝까지 내린 뒤 누른다. 새 버전이 있으면 홈으로 돌아오고, 없으면 설정에 남는다"""
+        tap("설정"); find("노트북 연결"); shell("input swipe 500 1700 500 700 300"); time.sleep(1); n = len(asked)
+        tap("새 버전 확인"); ok("새 버전을 물어봄", until(lambda: len(asked) > n, 10))
 
     def allow(how):
         """설치 허용을 바꾸면 Android 11은 앱을 끈다. 다시 열면 앱이 스스로 새 버전을 찾는다"""
@@ -463,7 +484,7 @@ def part4():
         if at: shot("system"); shell(f"input tap {at[0]} {at[1]}")
         return bool(at)
     connect(); was = version(); print("처음", was)
-    check(); time.sleep(2); ok("없으면 카드도 없음", find("새 버전(시험판", 1, True) is None)
+    check(); time.sleep(2); tap("홈"); time.sleep(1); ok("없으면 카드도 없음", find("새 버전(시험판", 1, True) is None)
     offer(99, next_apk, "0" * 64); look(); shot("card")
     allow("deny"); tap("업데이트 (", part=True); see("처음에는 설치 허용을 부탁함", "처음 한 번 설치를 허용해 주세요"); shot("allow"); tap("취소")
     allow("allow"); go(); see("해시가 다르면 설치하지 않음", "올린 것과 달라서", 20); ok("그대로임", version() == was)

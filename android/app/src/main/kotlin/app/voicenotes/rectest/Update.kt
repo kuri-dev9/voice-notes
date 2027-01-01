@@ -33,6 +33,7 @@ fun newest(json: String, have: Int, prefix: String): Release? = JSONArray(json).
 /** 업데이트의 지금 상태. 화면이 새로 만들어져도 이어진다 */
 object Up {
     @Volatile var release: Release? = null
+    @Volatile var top = false               // 설정에서 새 버전을 찾았다: 홈 맨 위의 알림 카드를 보여 준다
     @Volatile var checked = 0L              // 마지막으로 확인한 때 (elapsedRealtime)
     @Volatile var percent = -1              // 내려받는 중이면 0~100, 설치를 맡겼으면 101
     @Volatile var at = 0L                   // percent가 마지막으로 바뀐 때

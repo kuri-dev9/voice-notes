@@ -81,8 +81,10 @@ class Store(private val ctx: Context) {
     var orig: Boolean get() = prefs.getBoolean("orig", false); set(x) = prefs.edit().putBoolean("orig", x).apply()     // 통역할 때 원문도 보기
     var mode: String get() = prefs.getString("mode", "notes")!!; set(x) = prefs.edit().putString("mode", x).apply()
     var one: Boolean get() = prefs.getBoolean("one", false); set(x) = prefs.edit().putBoolean("one", x).apply()
-    fun langs(mode: String) = prefs.getString("langs_$mode", null) ?: if (mode == "translate") "ko,en" else "ko"
-    fun setLangs(mode: String, x: String) = prefs.edit().putString("langs_$mode", x).apply()
+    /** 내가 쓰는 언어: 녹음과 번역이 같이 쓴다. 시험판 7까지 따로 고른 것이 있으면 합친다 */
+    var langs: String
+        get() = prefs.getString("langs", null) ?: langsOf(listOf("langs_notes", "langs_translate").mapNotNull { prefs.getString(it, null) }.flatMap { it.split(",") }.ifEmpty { listOf("ja") })
+        set(x) = prefs.edit().putString("langs", x).apply()
 
     /** 끝난 녹음을 읽는다. 소리만(머리 44바이트를 빼고) */
     fun open(uri: String): Pair<ParcelFileDescriptor, Long>? = try {

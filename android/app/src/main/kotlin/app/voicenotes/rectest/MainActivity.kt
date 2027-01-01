@@ -16,12 +16,9 @@ import android.text.style.ForegroundColorSpan
 import android.text.style.RelativeSizeSpan
 import android.view.View
 import android.view.WindowManager
-import android.widget.AdapterView
-import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.ProgressBar
-import android.widget.Spinner
 import android.widget.TextView
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
@@ -37,16 +34,15 @@ class MainActivity : Page() {
     private var mode = "notes"
     private var busy: String? = null             // 연결을 확인하는 중
     private var texts: Any? = null
-    private var checking = false                 // 새 버전을 확인하는 중
     private var awake = false                    // 화면이 꺼지지 않게 하는 중
-    private var left = listOf<Triple<String, Long, Boolean>>()       // 휴대폰에 남은 소리
-    private var looked = 0L                      // 남은 소리를 마지막으로 본 때
+    private var looked = 0L                      // 보낸 소리를 마지막으로 확인한 때
     private var gap = 10_000L
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         setContentView(R.layout.main)
-        bars(R.id.scroll)
+        bars(R.id.nav)
+        nav(R.id.navHome)
         sound = Sound(this, v(R.id.seek), v(R.id.play), "들어 보기")
         mode = store.mode
         on(R.id.tabNotes) { pick("notes") }
@@ -60,38 +56,15 @@ class MainActivity : Page() {
         on(R.id.send) { store.later = null; store.job?.let { send(if (it.state == "ACTIVE") RecService.SEND else RecService.UPLOAD) } }
         on(R.id.leave) { store.job = null }
         on(R.id.play) { sound.toggle(store.lastUri) }
-        on(R.id.past) { startActivity(Intent(this, ListActivity::class.java)) }
         on(R.id.openNote) { store.job?.recId?.let { startActivity(Intent(this, NoteActivity::class.java).putExtra("id", it)) } }
         on(R.id.orig) { store.orig = !store.orig }
         on(R.id.pick) { choose(Live.lines, pick) { pick = it } }
         on(R.id.more) { show(R.id.detail, v<View>(R.id.detail).visibility != View.VISIBLE); v<Button>(R.id.more).text = if (v<View>(R.id.detail).visibility == View.VISIBLE) "접기" else "자세히" }
         on(R.id.copy) { copy(store.lastReport) }
-        v<CheckBox>(R.id.keep).apply { isChecked = store.keep; setOnCheckedChangeListener { _, x -> store.keep = x } }
-        on(R.id.clean) { clean() }
-        on(R.id.battery) { settings() }
+        on(R.id.battery) { appInfo() }
         on(R.id.update) { upgrade() }
-        on(R.id.version) { if (!checking) { Up.note = null; check(true) } }
-        v<Button>(R.id.version).text = "시험판 ${packageManager.getPackageInfo(packageName, 0).versionName?.removePrefix("test-")} · 새 버전 확인"
-        v<Spinner>(R.id.langs).onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(p: AdapterView<*>?, w: View?, at: Int, id: Long) {
-                val x = options()[at].first
-                if (x == store.langs(mode)) return
-                store.setLangs(mode, x)
-                changed()
-            }
-            override fun onNothingSelected(p: AdapterView<*>?) {}
-        }
+        on(R.id.langs) { if (Live.state == State.IDLE || Live.state == State.REC) askLangs(::changed) }
         v<CheckBox>(R.id.one).apply { isChecked = store.one; setOnCheckedChangeListener { _, x -> store.one = x } }
-        v<Spinner>(R.id.mic).apply {
-            adapter = object : ArrayAdapter<String>(this@MainActivity, android.R.layout.simple_spinner_item, listOf("기본", "다른 방식 (시험용)")) {
-                override fun getView(p: Int, w: View?, g: android.view.ViewGroup) = super.getView(p, w, g).also { (it as TextView).text = "마이크: ${getItem(p)}  ▾"; it.setTextColor(getColor(R.color.gray)) }
-            }.apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
-            setSelection(if (Live.otherMic) 1 else 0)
-            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                override fun onItemSelected(p: AdapterView<*>?, w: View?, at: Int, id: Long) { Live.otherMic = at == 1 }
-                override fun onNothingSelected(p: AdapterView<*>?) {}
-            }
-        }
         drawMode()
     }
     private fun on(id: Int, f: () -> Unit) = v<View>(id).setOnClickListener { f(); draw() }
@@ -100,7 +73,8 @@ class MainActivity : Page() {
         super.onStart()
         shown = ""
         looked = 0; gap = 10_000
-        if (Live.state == State.IDLE && (Up.checked == 0L || SystemClock.elapsedRealtime() - Up.checked > 6 * 3600_000L)) check(false)
+        if (Up.top) { Up.top = false; v<View>(R.id.scroll).scrollTo(0, 0) }
+        if (Live.state == State.IDLE && (Up.checked == 0L || SystemClock.elapsedRealtime() - Up.checked > 6 * 3600_000L)) work({ findUpdate(this) }, {}) { }
         if (Live.state == State.IDLE) thread {
             val m = store.recover()
             val j = store.job
@@ -163,13 +137,14 @@ class MainActivity : Page() {
         show(R.id.login, origin != null && !ready && busy == null)
         show(R.id.scan, !ready && busy == null)
         show(R.id.paste, !ready && busy == null)
-        show(R.id.forget, ready && (s == State.IDLE || l == Link.WAITING))
+        show(R.id.forget, ready && s != State.IDLE && l == Link.WAITING)     // 평소에는 [설정]에 있다
         drawText(s)
         if (s == State.IDLE) look()
         Up.ask?.let { a -> if (s == State.IDLE) { Up.ask = null; try { startActivity(a) } catch (e: Exception) { Up.note = "설치 화면을 열지 못했어요 (${e.javaClass.simpleName})." } } }
         val r = Up.release
         show(R.id.updateCard, s == State.IDLE && (r != null || Up.note != null))
-        show(R.id.version, s == State.IDLE)
+        for (i in listOf(R.id.navHome, R.id.navPast, R.id.navSet)) show(i, s != State.REC)      // 틀은 남겨 둔다: 시스템 단추에 가리지 않는 여백이 여기에 있다
+        set(R.id.langs, "듣는 언어: ${langNames(store.langs)}  ▾")
         set(R.id.updateText, listOfNotNull(if (r != null) "새 버전(시험판 ${r.code})이 있어요." else null, Up.note).joinToString("\n"))
         show(R.id.update, r != null)
         v<View>(R.id.update).isEnabled = !Up.busy
@@ -179,7 +154,7 @@ class MainActivity : Page() {
         set(R.id.notice, msg); show(R.id.notice, msg.isNotEmpty())
 
         val j = if (s == State.IDLE) store.job else null
-        val key = "$s|$mode|$ready|${j?.state}|${store.lastSummary}|${store.lastUri}|$left"
+        val key = "$s|$mode|$ready|${j?.state}|${store.lastSummary}|${store.lastUri}"
         if (key == shown) return
         shown = key
         v<Button>(R.id.go).apply {
@@ -189,10 +164,7 @@ class MainActivity : Page() {
             alpha = if (isEnabled) 1f else .6f
         }
         show(R.id.later, s == State.SENDING)
-        show(R.id.mic, s == State.IDLE)
-        show(R.id.past, ready && s != State.REC)
         show(R.id.one, s == State.IDLE)
-        show(R.id.keepCard, s == State.IDLE)
         if (s != State.IDLE) { looked = 0; gap = 10_000 }
         if (s != State.IDLE) sound.reset()
         v<View>(R.id.langs).isEnabled = s == State.IDLE || s == State.REC
@@ -216,26 +188,17 @@ class MainActivity : Page() {
         v<TextView>(R.id.summary).text = sum
         show(R.id.play, store.lastUri != null)
         if (store.lastUri == null) sound.reset()
-        val only = left.count { !it.third }
-        set(R.id.keepNote, if (left.isEmpty()) "휴대폰에 남은 소리가 없어요." else "휴대폰에 남은 소리 ${left.size}개, ${fmtSize(left.sumOf { it.second })}" + if (only > 0) " (노트북에 없는 것 ${only}개)" else "")
-        show(R.id.clean, left.isNotEmpty())
         v<TextView>(R.id.why).text = store.lastReport.ifEmpty { store.lastWhy }
     }
 
     // ---------- 새 버전 ----------
-    /** byHand: 사용자가 눌렀을 때만 없거나 안 된 것을 알린다 */
-    private fun check(byHand: Boolean) {
-        checking = true
-        work({ findUpdate(this) }, { checking = false; if (byHand) tell("새 버전 확인", it) }) { checking = false; if (byHand) { if (it == null) toast("지금 쓰는 것이 가장 새 버전이에요.") else v<View>(R.id.scroll).scrollTo(0, 0) } }
-    }
-
     private fun upgrade() {
         val r = Up.release ?: return
         if (Up.busy) return
         Up.note = null
         if (!packageManager.canRequestPackageInstalls())
             return askTo("처음 한 번 설치를 허용해 주세요", "다음 화면에서 Voice Notes의 [이 출처 허용]을 켜고 돌아와 [업데이트]를 다시 눌러 주세요. 이 앱은 자기 새 버전만 설치해요.", "설정 열기") {
-                try { startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.fromParts("package", packageName, null))) } catch (_: Exception) { settings() }
+                try { startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.fromParts("package", packageName, null))) } catch (_: Exception) { appInfo() }
             }
         askTo("시험판 ${r.code}로 바꿀까요?", "약 ${fmtSize(r.size)}를 내려받아 설치해요. 설치되면 앱이 닫히니 다시 열어 주세요. 노트북 연결과 설정은 그대로예요.", "내려받기") {
             if (Live.state != State.IDLE || Up.busy) return@askTo
@@ -245,24 +208,12 @@ class MainActivity : Page() {
         }
     }
 
-    /** 휴대폰에 남은 소리를 세고, 지울 차례인 것은 노트북에 있는지 확인해 지운다. 확인이 안 되면 묻는 사이를 10초에서 5분까지 늘린다 */
+    /** 지울 차례인 소리를 노트북에 있는지 확인해 지운다. 확인이 안 되면 묻는 사이를 10초에서 5분까지 늘린다 */
     private fun look() {
         val now = SystemClock.elapsedRealtime()
         if (looked != 0L && now - looked < gap) return
         looked = now
-        work({ if (store.clears().isNotEmpty() && net.auth() != null) tidy(store, net); store.clears().isEmpty() to store.left() }) { (none, l) -> left = l; gap = if (none) 10_000 else (gap * 2).coerceAtMost(300_000) }
-    }
-
-    private fun clean() {
-        val all = left
-        val only = all.count { !it.third }
-        askTo("휴대폰에 남은 소리를 지울까요?", "${all.size}개, ${fmtSize(all.sumOf { it.second })}를 지워요. 노트북에 있는 녹음은 그대로예요." +
-            if (only > 0) "\n\n이 가운데 ${only}개는 노트북에 다 보냈는지 확인되지 않았어요. 지우면 되돌릴 수 없어요." else "", "지우기") {
-            if (Live.state != State.IDLE) return@askTo
-            sound.reset()
-            store.job?.let { j -> if (j.state != "DONE" && all.any { it.first == j.uri }) store.job = null }
-            work({ all.count { !store.erase(it.first) } to store.left() }) { (bad, now) -> left = now; if (bad > 0) tell("다 지우지 못했어요", "${bad}개가 남았어요. 다시 눌러 주세요.") else toast("휴대폰에서 지웠어요") }
-        }
+        work({ if (store.clears().isNotEmpty() && net.auth() != null) tidy(store, net); store.clears().isEmpty() }) { none -> gap = if (none) 10_000 else (gap * 2).coerceAtMost(300_000) }
     }
 
     private fun drawText(s: State) {
@@ -304,11 +255,11 @@ class MainActivity : Page() {
     }
 
     // ---------- 녹음과 번역, 언어 ----------
-    private fun options() = if (mode == "translate") TR_LANGS else NOTE_LANGS
     private fun color() = if (mode == "translate") R.color.green else R.color.blue
 
     private fun pick(m: String) {
         if (m == mode || Live.state == State.SAVING || Live.state == State.SENDING) return
+        if (m == "translate" && store.langs == "ko") { toast("번역할 언어를 하나 더 골라 주세요."); return askLangs { pick(m) } }
         mode = m
         store.mode = m
         drawMode()
@@ -323,12 +274,6 @@ class MainActivity : Page() {
             isSelected = m == mode
             if (isSelected) setBackgroundResource(R.drawable.tab_on) else setBackgroundColor(Color.TRANSPARENT)
             setTextColor(if (isSelected) getColor(color()) else Color.WHITE)
-        }
-        v<Spinner>(R.id.langs).apply {
-            adapter = object : ArrayAdapter<String>(this@MainActivity, android.R.layout.simple_spinner_item, options().map { it.second }) {
-                override fun getView(p: Int, w: View?, g: android.view.ViewGroup) = super.getView(p, w, g).also { (it as TextView).text = "언어: ${getItem(p)}  ▾" }
-            }.apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
-            setSelection(options().indexOfFirst { it.first == store.langs(mode) }.coerceAtLeast(0))
         }
         shown = ""
     }
@@ -389,10 +334,11 @@ class MainActivity : Page() {
     private fun has(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
 
     private fun ask() {
+        if (mode == "translate" && store.langs == "ko") { toast("번역할 언어를 하나 더 골라 주세요."); return askLangs { ask() } }
         if (Up.installing) return toast("새 버전을 설치하는 중이에요. 끝난 뒤 시작해 주세요.")
         val j = store.job
         if (j != null && j.state != "DONE" && (j.recId != null || net.origin != null))
-            return askTo("앞 녹음을 노트북에 다 보내지 않았어요", "새로 시작하면 앞 녹음은 휴대폰에만 남아요. 아래 [휴대폰에 남은 소리 지우기]로 지울 수 있어요.", "새로 시작") { store.job = null; ask() }
+            return askTo("앞 녹음을 노트북에 다 보내지 않았어요", "새로 시작하면 앞 녹음은 휴대폰에만 남아요. [설정]의 [휴대폰에 남은 소리 지우기]로 지울 수 있어요.", "새로 시작") { store.job = null; ask() }
         if (has(Manifest.permission.RECORD_AUDIO)) return begin()
         if (asking) return
         asking = true
@@ -405,7 +351,7 @@ class MainActivity : Page() {
         if (r.isEmpty()) return
         if (has(Manifest.permission.RECORD_AUDIO)) return begin()
         tell("마이크 권한이 필요해요", "앱 정보의 [권한]에서 마이크를 켜 주세요.")
-        settings()
+        appInfo()
     }
 
     private fun begin() {
@@ -416,11 +362,7 @@ class MainActivity : Page() {
     }
 
     private fun send(a: String) {
-        val i = Intent(this, RecService::class.java).setAction(a).putExtra("mode", mode).putExtra("langs", store.langs(mode))
+        val i = Intent(this, RecService::class.java).setAction(a).putExtra("mode", mode).putExtra("langs", store.langs)
         try { if (a in setOf(RecService.START, RecService.SEND, RecService.UPLOAD)) startForegroundService(i) else startService(i) } catch (e: Exception) { Live.notice = "실패했어요 (${e.javaClass.simpleName}). 다시 눌러 주세요." }
-    }
-
-    private fun settings() {
-        try { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))) } catch (_: Exception) { toast("설정을 열지 못했어요") }
     }
 }
