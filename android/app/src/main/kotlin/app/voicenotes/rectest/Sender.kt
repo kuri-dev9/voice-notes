@@ -45,6 +45,7 @@ class Sender(private val net: Net, private val job: Job, private val read: (Long
     @Volatile private var quit = false
     @Volatile private var redo = false      // 네트워크가 바뀌었다: 새로 붙는다
     @Volatile private var want: Want? = null
+    @Volatile private var plain = false     // 노트북이 줄인 소리를 풀지 못했다: 이 녹음은 PCM으로 보낸다 (같은 덩이로 끊기기를 되풀이하지 않게)
     private var seq = 0
     private var stopped = false             // 다 보내고 중지까지 알렸다
     var cuts = 0; private set
@@ -97,10 +98,10 @@ class Sender(private val net: Net, private val job: Job, private val read: (Long
     private fun once(a: Auth, opened: () -> Unit): End {
         val ev = LinkedBlockingQueue<Any>()
         // pack=1: 소리를 그대로 두고 줄여 보낼 수 있는지 묻는다. 모르는 노트북은 답에 pack이 없고, 그러면 PCM으로 보낸다
-        val path = (job.recId?.let { "/ws/stream?resume=$it" } ?: startPath(job.mode, job.langs, job.one)) + "&pack=1"
+        val path = (job.recId?.let { "/ws/stream?resume=$it" } ?: startPath(job.mode, job.langs, job.one)) + if (plain) "" else "&pack=1"
         val ws = Net.http.newWebSocket(net.request(a.origin, path, a).build(), object : WebSocketListener() {
             override fun onMessage(webSocket: WebSocket, text: String) { ev.put(text) }
-            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null); ev.put(END) }
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { if (code == PACK_BAD) { plain = true; log("노트북이 줄인 소리를 풀지 못해 그대로 보냄") }; webSocket.close(1000, null); ev.put(END) }
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { ev.put(END) }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { ev.put(response?.code ?: END) }
         })
@@ -162,6 +163,7 @@ class Sender(private val net: Net, private val job: Job, private val read: (Long
     companion object {
         private val END = Any()
         const val CHUNK = 16000             // 0.5초
+        const val PACK_BAD = 1007           // server/app.py와 같다
         const val LEAST = 6400              // 0.2초
         const val BACKLOG = 256_000L        // 밀린 것을 한꺼번에 쌓지 않는다
         const val LIMIT = 300_000L          // 녹음이 끝난 뒤 연결을 기다리는 시간

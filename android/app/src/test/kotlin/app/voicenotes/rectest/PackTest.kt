@@ -44,9 +44,8 @@ class PackTest {
         assertTrue(pack(quiet, quiet.size, 0).size < quiet.size * 0.5)
     }
 
-    @Test fun 적어_둔_바이트() {   // 서버 시험(pack_check.py)과 같은 보기
-        val p = pack(bytes(intArrayOf(0, 1, -1, 5, 100, -32768)), 12, 258)
-        assertEquals("020100000600" , p.take(6).joinToString("") { "%02x".format(it) })
-        assertArrayEquals(bytes(intArrayOf(0, 1, -1, 5, 100, -32768)), open(p).second)
+    @Test fun 적어_둔_바이트() {   // 서버 시험(bench/scripts/pack_check.py)과 같은 보기
+        for ((x, hex) in listOf(intArrayOf(0, 1, -1, 5, 100, -32768) to "020100000600ff00000100ffff050064000080", intArrayOf(0, 1, -1, 5, 100, -98) to "02010000060000050082a40cf02040"))
+            assertEquals(hex, pack(bytes(x), 12, 258).joinToString("") { "%02x".format(it) })
     }
 }

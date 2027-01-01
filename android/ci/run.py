@@ -269,7 +269,7 @@ def part1():
     see("다 보냈다고 알림", "노트북에 저장했어요")
     ok("녹음이 하나만 생김", len(A.read_meta()) == 1, len(A.read_meta()))
     r = report(); print(r); ok("빠진 소리 0초, 끊긴 것 기록", "녹음되지 않은 소리 0.00초" in r and "모두 보냄" in r and "이상한 답" not in r)
-    ok("소리를 줄여서 보냄", (m := re.search(r"원래의 (\d+)%", r)) is not None and int(m[1]) < 90, r)
+    ok("소리를 줄여서 보냄", (m := re.search(r"압축하지 않은 소리의 (\d+)%", r)) is not None and int(m[1]) < 90, r)
     ok("결과에 주소나 비밀번호가 없음", not any(x in r for x in (PW, "10.0.2.2", *tokens)))
     ok("쥐고 있던 WakeLock을 놓음", "VoiceNotesTest:rec" not in "".join(x for x in shell("dumpsys power").splitlines() if "_WAKE_LOCK " in x and "ACQ=" in x))
 
@@ -399,8 +399,17 @@ def part2():
     s = start(); rid = s.id; time.sleep(6); tap("중지")
     ok("마무리됨", until(lambda: rid not in A.SESSIONS, 60)); same("옛 노트북에 PCM으로 보낸 녹음", rid)
     r = until(lambda: (x := report()) and "모두 보냄" in x and x, 15) or report()
-    ok("줄이지 않고 보냄", "원래의 100%" in r, r[-400:])
+    ok("줄이지 않고 보냄", "압축하지 않은 소리의 100%" in r, r[-400:])
     A.PACK = True
+
+    # 7. 노트북이 줄인 소리를 풀지 못하면 한 번 끊긴 뒤 PCM으로 이어 보낸다
+    real = A.unpack
+    def bad(_): raise ValueError("시험")
+    s = start(); rid = s.id; time.sleep(4); n = s.total; A.unpack = bad; time.sleep(7)
+    ok("풀지 못해도 PCM으로 이어짐", s.total > n + 16000 * 4, s.total - n); A.unpack = real
+    tap("중지"); ok("마무리됨", until(lambda: rid not in A.SESSIONS, 60)); same("줄이다가 PCM으로 바뀐 녹음", rid)
+    r = until(lambda: (x := report()) and "모두 보냄" in x and x, 15) or report()
+    ok("한 번만 끊김", "끊긴 횟수 1" in r and "그대로 보냄" in r, r[-600:])
 
 
 

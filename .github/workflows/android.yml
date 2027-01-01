@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches: [android]
-    paths: ['android/**', server/app.py, .github/workflows/android.yml]
+    paths: ['android/**', server/app.py, server/pack.py, .github/workflows/android.yml]
 permissions:
   contents: read
 env:
