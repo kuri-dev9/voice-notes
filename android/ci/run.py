@@ -147,6 +147,16 @@ def tap(text, part=False):
     shell(f"input tap {at[0]} {at[1]}")
 
 
+def still(text):
+    """자리가 멈춘 뒤 누른다: 글을 넣으면 키보드가 올라오며 창이 움직여, 먼저 본 자리를 누르면 빗나간다"""
+    at = None
+    for _ in range(6):
+        was, at = at, find(text)
+        if at and at == was:
+            break
+    tap(text)
+
+
 def see(name, text, tries=12): ok(name, find(text, tries, part=True) is not None, f"화면에 '{text}' 없음")
 def until(f, sec=30):
     end = time.time() + sec
@@ -172,13 +182,13 @@ def address(a):
     tap("주소 붙여넣기")
     find("다음")
     shell(f"input text '{a}'")
-    tap("다음")
+    still("다음")
 
 
 def password(p):
     find("로그인")
     shell(f"input text '{p}'")
-    tap("로그인")
+    still("로그인")
 
 
 def setting(*names):
