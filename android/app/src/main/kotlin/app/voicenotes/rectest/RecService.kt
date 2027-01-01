@@ -328,7 +328,7 @@ class RecService : Service() {
         sender = null
         if (net.origin == null && j.recId == null) return
         store.append("\n[노트북으로 보내기]\n" + when (j.state) { "DONE" -> "모두 보냄"; "GONE" -> "앞부분만 보냄"; "UNSENT" -> "보내지 못함"; else -> "보내다 멈춤" } +
-            " · 노트북이 받은 소리 ${f(j.acked / 2.0 / RATE)}초 / ${f(j.size / 2.0 / RATE)}초 · 끊긴 횟수 ${s.cuts}" + (if (s.odd > 0) " · 이상한 답 ${s.odd}" else "") + "\n")
+            " · 노트북이 받은 소리 ${f(j.acked / 2.0 / RATE)}초 / ${f(j.size / 2.0 / RATE)}초 · 끊긴 횟수 ${s.cuts}" + (if (s.raw > 0) " · 보낸 데이터 ${fmtSize(s.wire)} (원래의 ${s.wire * 100 / s.raw}%)" else "") + (if (s.odd > 0) " · 이상한 답 ${s.odd}" else "") + "\n")
         Log.i(TAG, "보내기: ${j.state}")
         if (j.state == "DONE") clear(j)
     }

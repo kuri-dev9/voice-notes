@@ -48,6 +48,8 @@ class Sender(private val net: Net, private val job: Job, private val read: (Long
     private var seq = 0
     private var stopped = false             // 다 보내고 중지까지 알렸다
     var cuts = 0; private set
+    var raw = 0L; private set               // 보낸 소리(바이트)와 줄여서 실제로 보낸 것
+    var wire = 0L; private set
     var odd = 0; private set                // 보낸 것보다 많이 받았다는 답 (있으면 안 된다)
 
     fun giveUp() { quit = true; ring() }
@@ -94,8 +96,8 @@ class Sender(private val net: Net, private val job: Job, private val read: (Long
 
     private fun once(a: Auth, opened: () -> Unit): End {
         val ev = LinkedBlockingQueue<Any>()
-        val path = job.recId?.let { "/ws/stream?resume=$it" }
-            ?: startPath(job.mode, job.langs, job.one)
+        // pack=1: 소리를 그대로 두고 줄여 보낼 수 있는지 묻는다. 모르는 노트북은 답에 pack이 없고, 그러면 PCM으로 보낸다
+        val path = (job.recId?.let { "/ws/stream?resume=$it" } ?: startPath(job.mode, job.langs, job.one)) + "&pack=1"
         val ws = Net.http.newWebSocket(net.request(a.origin, path, a).build(), object : WebSocketListener() {
             override fun onMessage(webSocket: WebSocket, text: String) { ev.put(text) }
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null); ev.put(END) }
@@ -107,6 +109,7 @@ class Sender(private val net: Net, private val job: Job, private val read: (Long
             val born = SystemClock.elapsedRealtime()
             var open = false
             var sent = 0L
+            var packed = false
             var told = -1               // 이 연결에서 알린 전환
             var stopAt = 0L
             val buf = ByteArray(CHUNK)
@@ -122,7 +125,7 @@ class Sender(private val net: Net, private val job: Job, private val read: (Long
                         "session" -> {
                             val got = m.getLong("received") * 2
                             if (got > size()) { log("노트북이 휴대폰보다 많이 가지고 있음"); return End.GONE }
-                            job.recId = m.getString("id"); job.acked = got; sent = got; open = true
+                            job.recId = m.getString("id"); job.acked = got; sent = got; open = true; packed = m.optInt("pack") == 1
                             save(); opened(); Live.server = null
                             log("노트북에 연결됨 (${fmtClock(got / 2.0 / RATE)}부터 보냄)")
                         }
@@ -141,10 +144,12 @@ class Sender(private val net: Net, private val job: Job, private val read: (Long
                 if (stopAt > 0) { if (now - stopAt > 90000) return check(a); continue }
                 want?.let { if (it.seq != told) { told = it.seq; ws.send(it.text) } }
                 while (sent < size() && ws.queueSize() < BACKLOG) {
+                    if (packed && !ended() && size() - sent < LEAST) break      // 너무 잘게 보내면 겉봉투가 더 크다
                     val n = read(sent, buf)
                     if (n <= 0) break
-                    if (!ws.send(buf.toByteString(0, n))) return End.RETRY
-                    sent += n
+                    val b = if (packed) pack(buf, n, sent / 2).toByteString() else buf.toByteString(0, n)
+                    if (!ws.send(b)) return End.RETRY
+                    sent += n; raw += n; wire += b.size
                 }
                 if (ended() && sent == size() && job.acked == sent) { save(); ws.send("{\"type\":\"stop\"}"); stopAt = now; stopped = true }
             }
@@ -157,6 +162,7 @@ class Sender(private val net: Net, private val job: Job, private val read: (Long
     companion object {
         private val END = Any()
         const val CHUNK = 16000             // 0.5초
+        const val LEAST = 6400              // 0.2초
         const val BACKLOG = 256_000L        // 밀린 것을 한꺼번에 쌓지 않는다
         const val LIMIT = 300_000L          // 녹음이 끝난 뒤 연결을 기다리는 시간
     }

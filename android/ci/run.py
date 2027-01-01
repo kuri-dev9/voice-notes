@@ -269,6 +269,7 @@ def part1():
     see("다 보냈다고 알림", "노트북에 저장했어요")
     ok("녹음이 하나만 생김", len(A.read_meta()) == 1, len(A.read_meta()))
     r = report(); print(r); ok("빠진 소리 0초, 끊긴 것 기록", "녹음되지 않은 소리 0.00초" in r and "모두 보냄" in r and "이상한 답" not in r)
+    ok("소리를 줄여서 보냄", (m := re.search(r"원래의 (\d+)%", r)) is not None and int(m[1]) < 90, r)
     ok("결과에 주소나 비밀번호가 없음", not any(x in r for x in (PW, "10.0.2.2", *tokens)))
     ok("쥐고 있던 WakeLock을 놓음", "VoiceNotesTest:rec" not in "".join(x for x in shell("dumpsys power").splitlines() if "_WAKE_LOCK " in x and "ACQ=" in x))
 
