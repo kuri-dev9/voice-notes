@@ -5,6 +5,7 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString.Companion.toByteString
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.LinkedBlockingQueue
@@ -20,14 +21,15 @@ class Job(val uri: String, val name: String, @Volatile var mode: String, @Volati
     @Volatile var size = 0L                 // 녹음 전체 (끝난 뒤)
     @Volatile var state = "ACTIVE"
     @Volatile var upload: String? = null    // 파일로 올리던 것
+    @Volatile var marks = listOf<Double>()  // 중요 표시 (녹음 시작부터의 초)
     @Volatile var closing = false           // 올리기 마무리를 부탁했는데 답을 못 받았다: 다시 올려 둘로 만들지 않는다
     fun json() = JSONObject().put("uri", uri).put("name", name).put("mode", mode).put("langs", langs).put("one", one).put("rec", recId).put("acked", acked).put("size", size)
-        .put("state", state).put("upload", upload).put("closing", closing).toString()
+        .put("state", state).put("upload", upload).put("closing", closing).put("marks", JSONArray(marks)).toString()
     companion object {
         fun of(s: String) = JSONObject(s).let { o ->
             Job(o.getString("uri"), o.getString("name"), o.getString("mode"), o.getString("langs")).apply {
                 one = o.optBoolean("one")
-                recId = o.optString("rec").ifEmpty { null }; acked = o.optLong("acked"); size = o.optLong("size"); state = o.getString("state"); upload = o.optString("upload").ifEmpty { null }; closing = o.optBoolean("closing")
+                recId = o.optString("rec").ifEmpty { null }; acked = o.optLong("acked"); size = o.optLong("size"); state = o.getString("state"); upload = o.optString("upload").ifEmpty { null }; closing = o.optBoolean("closing"); marks = numbers(o.optJSONArray("marks"))
             }
         }
     }
@@ -113,6 +115,7 @@ class Sender(private val net: Net, private val job: Job, private val read: (Long
             var sent = 0L
             var packed = false
             var told = -1               // 이 연결에서 알린 전환
+            var stars = listOf<Double>()    // 이 연결에서 알린 중요 표시
             var stopAt = 0L
             val buf = ByteArray(CHUNK)
             while (true) {
@@ -144,6 +147,7 @@ class Sender(private val net: Net, private val job: Job, private val read: (Long
                 val now = SystemClock.elapsedRealtime()
                 if (!open) { if (now - born > 20000) return End.RETRY; continue }
                 if (stopAt > 0) { if (now - stopAt > 90000) return check(a); continue }
+                job.marks.let { if (it != stars) { stars = it; ws.send(JSONObject().put("type", "marks").put("at", JSONArray(it)).toString()) } }      // 늘 전부: 끊긴 사이에 한 표시도 빠지지 않는다
                 if (calm() != slow) { slow = !slow; ws.send("{\"type\":\"calm\",\"on\":$slow}") }
                 want?.let { if (it.seq != told) { told = it.seq; ws.send(it.text) } }
                 while (sent < size() && ws.queueSize() < BACKLOG) {
@@ -189,7 +193,7 @@ fun uploadAll(net: Net, job: Job, read: (Long, ByteArray) -> Int, size: Long, qu
                 }
             }
             if (job.upload == null) {
-                net.call(a, "/api/uploads", "POST", net.form("filename" to "${job.name}.wav", "size" to "$size", "num_speakers" to if (job.one) "1" else "0", "stt_langs" to job.langs)).use { r ->
+                net.call(a, "/api/uploads", "POST", net.form("filename" to "${job.name}.wav", "size" to "$size", "num_speakers" to if (job.one) "1" else "0", "stt_langs" to job.langs, "marks" to job.marks.joinToString(","))).use { r ->
                     if (!r.isSuccessful) throw IOException("start")
                     job.upload = JSONObject(r.body.string()).getString("upload_id"); job.closing = false; save()
                 }

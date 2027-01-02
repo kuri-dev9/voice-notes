@@ -40,6 +40,18 @@ class PastTest {
         val old = Note(JSONObject("""{"id":"b","status":"done","transcript":"가\n\n나","summary_error":"멈춤","summary_fail":{"stopped":true}}"""))
         assertEquals(listOf("가", "나"), old.lines.map { it.text }); assertEquals("", old.sumError); assertFalse(old.hasSummary)
     }
+    @Test fun 중요_표시와_찾기와_공유() {
+        fun note(marks: String) = Note(JSONObject("""{"id":"a","title":"회의","status":"done","mode":"translate","marks":$marks,"lines":[{"speaker":1,"start":1.44,"text":"はい","lang":"ja","tr":"네"},
+            {"speaker":2,"start":3.0,"text":"좋아요","lang":"ko","tr":null},{"speaker":2,"start":9.0,"text":"끝","lang":"ko","tr":null}],"summaries":{"brief":{"plain":"요약이에요"}}}"""))
+        assertEquals(listOf(false, true, false), note("[8.9]").lines.map { it.star }); assertEquals(listOf(true, false, true), note("[0.2,1.5,100]").lines.map { it.star })      // 쉬는 중이면 바로 앞의 말
+        val n = note("[3.5,4.8]"); assertEquals(listOf(1.44, 3.5, 4.8), n.toggled(n.lines[0])); assertEquals(listOf<Double>(), n.toggled(n.lines[1]))
+        assertEquals(listOf("간략 요약", "통역", "원문"), n.shares().map { it.first }); assertTrue(n.shares()[1].second, n.shares()[1].second.startsWith("회의\n") && n.shares()[1].second.endsWith("[화자 1] 네\n★ [화자 2] 좋아요\n[화자 2] 끝"))
+        assertTrue("[화자 1] はい" in n.shares()[2].second); assertEquals(listOf<Pair<String, String>>(), Note(JSONObject("""{"id":"b","status":"recorded","marks":[1]}""")).shares())
+        assertEquals(-1, starOf(listOf(Line("", "시각 없음", null)), 3.0))
+        val h = hitsOf("""[{"id":"a","where":"line","at":65.0,"text":"예산"},{"id":"b","where":"title","at":null,"text":"예산 회의"},{"id":"c","where":"summary","at":null,"text":"예산"}]""")
+        assertEquals(listOf("1:05 예산", "", "요약: 예산"), h.map { it.line() }); assertEquals(listOf(65.0, -1.0, -1.0), h.map { it.at })
+        assertEquals(listOf(1.5, 30.0), Job.of(Job("u", "n", "notes", "ko").apply { marks = listOf(1.5, 30.0) }.json()).marks)
+    }
     @Test fun 요약할_AI() {
         assertNull(engines("""{"order":[]}""")); assertNull(engines("{}"))
         val (by, t) = engines("""{"order":[{"backend":"claude","name":"Claude","company":"Anthropic"},{"backend":"ollama","name":"gemma4","company":null,"remote":false}]}""")!!

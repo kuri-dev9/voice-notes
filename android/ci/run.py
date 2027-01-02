@@ -89,7 +89,17 @@ async def air_watch(ws: WebSocket):
 
 
 A.app.add_api_route("/api/live", air_list); A.app.add_api_websocket_route("/ws/watch/{rec_id}", air_watch)
-A.app.router.routes[:0] = [A.app.router.routes.pop() for _ in range(2)]     # 화면 파일을 주는 길보다 앞에
+# 찾기와 중요 표시도 노트북의 새 서버(server/find.py)에만 있다
+def seek(q: str): said["q"] = q; return [{"id": m["id"], "where": "line", "at": (A._lines_of(m["id"]) or [{"start": 0}])[0]["start"], "text": "찾은 말이에요"} for m in A.read_meta() if q.lower() in (m.get("title") or "").lower()]
+def put_marks(rec_id: str, body: dict): A.patch_meta(rec_id, marks=body["at"]); return {"marks": body["at"]}
+_receive = WebSocket.receive
+async def receive(ws):
+    m = await _receive(ws)
+    if '"marks"' in (m.get("text") or ""): said["marks"] = json.loads(m["text"])["at"]
+    return m
+WebSocket.receive = receive
+A.app.add_api_route("/api/search", seek); A.app.add_api_route("/api/recordings/{rec_id}/marks", put_marks, methods=["PUT"])
+A.app.router.routes[:0] = [A.app.router.routes.pop() for _ in range(4)]     # 화면 파일을 주는 길보다 앞에
 TP = port()
 threading.Thread(target=uvicorn.Server(uvicorn.Config(A.app, host="127.0.0.1", port=TP, log_level="error", ssl_certfile="tls/cert.pem", ssl_keyfile="tls/key.pem")).run, daemon=True).start()
 
@@ -202,6 +212,14 @@ def still(text):
         if at and at == was:
             break
     tap(text)
+
+
+def tall(text):
+    """그 글이 든 칸의 높이"""
+    m = re.search(r'text="[^"]*%s[^"]*"[^>]*?bounds="\[\d+,(\d+)\]\[\d+,(\d+)\]"' % re.escape(text), screen()); return int(m[2]) - int(m[1]) if m else 0
+
+
+def size(name): tap("글자 크기"); find("실시간 글의 크기"); tap(name); time.sleep(.8)
 
 
 def see(name, text, tries=12): ok(name, find(text, tries, part=True) is not None, f"화면에 '{text}' 없음")
@@ -373,7 +391,7 @@ def watching(rid):
     ok("다른 녹음이 없으면 카드도 없음", find("실시간으로 보기", 1) is None)
     Air.item = {"id": rid, "title": "함께 볼 회의", "seconds": 65}
     see("다른 기기의 번역을 알려 줌", "다른 기기에서 번역하고 있어요", 20); see("제목도 보임", "함께 볼 회의"); shot("air")
-    n = len(A.SESSIONS); tap("실시간으로 보기"); see("지금까지의 통역이 보임", "두 번째 통역이에요"); see("보는 중이라고 알림", "실시간으로 보는 중"); shot("watch")
+    n = len(A.SESSIONS); tap("실시간으로 보기"); see("지금까지의 통역이 보임", "두 번째 통역이에요"); a = tall("두 번째 통역이에요"); size("가장 크게"); b = tall("두 번째 통역이에요"); ok("글자를 키움", b > a * 1.4 > 0, (a, b)); shot("watch-big"); size("보통"); ok("글자를 되돌림", tall("두 번째 통역이에요") == a); see("보는 중이라고 알림", "실시간으로 보는 중"); shot("watch")
     rows.append(line(2, "Third words", "en", "세 번째 통역이에요")); Air.log.append(up(2)); see("새 통역이 바로 보임", "세 번째 통역이에요")
     view("외국어 원문까지 모두"); see("원문도 보임", "Third words"); view("외국어로 한 말의 통역만")
     # 차분하게: 완성되지 않은 글은 보이지 않는다. 빠르게로 바꾸면 새로 붙어 바로 보인다
@@ -406,11 +424,18 @@ def watching(rid):
 
 def part3():
     """끝난 녹음을 휴대폰에서 다시 보고 요약하고 치운다"""
-    connect(); s = start(); rid = s.id; time.sleep(12); tap("중지"); ok("마무리됨", until(lambda: rid not in A.SESSIONS, 60)); same("짧은 녹음", rid)
+    connect(); s = start(); rid = s.id; time.sleep(5); see("받은 글이 보임", "발표 자료부터")
+    tap("★ 중요 표시"); ok("중요 표시를 노트북에 알림", until(lambda: len(said.get("marks", [])) == 1, 8), said.get("marks")); see("표시한 수가 보임", "중요 표시 · 1곳")
+    ok("표시한 때가 맞음", abs(said["marks"][0] - s.total / 16000) < 6, (said["marks"], s.total / 16000)); size("아주 크게"); shot("rec-big"); size("보통")
+    road.cut(); time.sleep(1); tap("★ 중요 표시", True); see("끊겨 있어도 표시됨", "중요 표시 · 2곳"); ok("아직 모름", len(said["marks"]) == 1); road.up = True
+    ok("다시 붙으면 모두 알림", until(lambda: len(said["marks"]) == 2, 25), said["marks"]); time.sleep(2); tap("중지"); ok("마무리됨", until(lambda: rid not in A.SESSIONS, 60)); same("짧은 녹음", rid)
     watching(rid)
     # 녹음이 끝난 뒤에 켠다: 미리 켜 두면 마무리하면서 저절로 요약한다
     A.settings.engines = lambda order=None: [A.settings.Engine("ollama", "fake-model", "http://127.0.0.1:9")]
     ok("끝난 뒤 홈에는 글이 없음", find("발표 자료부터", 1, True) is None); shot("home"); tap("마지막 녹음 보기"); see("끝난 녹음의 글을 다시 봄", "발표 자료부터"); shot("note")
+    ok("표시가 없으면 단추도 없음", find("중요 표시", 1, True) is None); hold("발표 자료부터"); tap("중요 표시"); ok("꾹 누른 말에 표시함", until(lambda: len(meta(rid).get("marks") or []) == 1, 10), meta(rid).get("marks"))
+    see("별이 보임", "★ 중요 표시 1곳"); shot("star"); tap("★ 중요 표시 1곳", True); see("표시한 말을 모아 봄", "중요 표시한 말"); shot("stars"); tap("닫기")
+    hold("발표 자료부터"); tap("중요 표시 지우기"); ok("표시를 지움", until(lambda: meta(rid).get("marks") == [], 10), meta(rid).get("marks")); time.sleep(1)
     ok("휴대폰의 소리를 들을 수 있음", find("휴대폰에 저장된 소리 듣기", 3) is not None)
     # 재생 막대가 계속 움직이는 동안에는 uiautomator가 화면을 읽지 못한다: 소리가 나는지는 시스템에 묻고, 같은 자리를 눌러 멈춘다
     uid = re.search(r"uid:(\d+)", shell(f"pm list packages -U {P}")).group(1)
@@ -428,7 +453,12 @@ def part3():
     tap("지난 녹음"); see("목록에서는 사라짐", "아직 녹음이 없어요")
     tap("휴지통 (1)"); see("휴지통에는 있음", "Demo", 8); shot("trash"); tap("Demo", True); tap("되살리기")
     ok("되살림", until(lambda: not meta(rid).get("deleted_at"), 10)); time.sleep(1.5); tap("뒤로"); time.sleep(1)
-    tap("지난 녹음으로 돌아가기"); see("목록에 다시 보임", "Demo"); shot("list")
+    tap("지난 녹음으로 돌아가기"); see("목록에 다시 보임", "Demo"); see("목록에 짧은 요약도 보임", "가짜 간략이에요"); shot("list")
+    tap("제목, 요약, 대화에서 찾기"); time.sleep(1); shell("input text zzz"); see("없으면 없다고 알림", "찾은 녹음이 없어요"); still("지우기"); time.sleep(.5); shell("input text demo"); see("찾은 말이 보임", "찾은 말이에요"); ok("찾는 말을 물어봄", said["q"] == "demo", said["q"]); shot("find")
+    tap("찾은 말이에요", True); see("찾은 녹음의 글로 감", "발표 자료부터"); tap("뒤로"); see("찾던 것이 그대로 있음", "찾은 말이에요"); still("지우기"); time.sleep(1)
+    see("지우면 모두 보임", "가짜 간략이에요")
+    hold("Demo"); tap("공유하기"); see("무엇을 공유할지 고름", "무엇을 공유할까요?"); shot("share"); tap("간략 요약")
+    ok("보낼 앱을 고르는 화면이 뜸", until(lambda: "hooser" in "".join(x for x in shell("dumpsys activity activities").splitlines() if "ResumedActivity" in x), 10)); time.sleep(1.5); shot("chooser"); shell("input keyevent KEYCODE_BACK"); time.sleep(1); find("지난 녹음", 5)
     hold("Demo"); see("꾹 누르면 할 일이 나옴", "정확하게 다시 받아쓰기"); shot("hold"); tap("이름 바꾸기"); find("바꾸기"); shell("input text 2"); still("바꾸기")
     ok("목록에서 이름을 바꿈", until(lambda: meta(rid).get("title") == "Demo2", 10), meta(rid).get("title")); see("목록에도 바뀐 이름", "Demo2")
     hold("Demo2"); tap("휴지통으로 옮기기"); tap("옮기기"); ok("목록에서 휴지통으로", until(lambda: meta(rid).get("deleted_at"), 10)); time.sleep(1.5)

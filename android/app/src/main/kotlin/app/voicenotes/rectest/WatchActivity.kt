@@ -37,6 +37,7 @@ class WatchActivity : Page() {
         v<View>(R.id.back).setOnClickListener { finish() }
         v<View>(R.id.orig).setOnClickListener { chooseView { if (end == null) join() } }
         v<View>(R.id.pick).setOnClickListener { choose(rows, pick) { pick = it } }
+        v<View>(R.id.size).setOnClickListener { chooseSize() }
         v<View>(R.id.next).setOnClickListener {
             if (end == End.FULL) { end = null; tries = 0; join() }
             else { startActivity(Intent(this, NoteActivity::class.java).putExtra("id", id)); finish() }
@@ -102,7 +103,7 @@ class WatchActivity : Page() {
         show(R.id.tools, tr && rows.isNotEmpty())
         val now = if (live) lines.open else ""
         val draft = if (live && tr) lines.draft else ""
-        val all = listOf(rows, now, draft, tr, store.view, store.calm, pick, live, s == null)
+        val all = listOf(rows, now, draft, tr, store.view, store.calm, store.size, pick, live, s == null)
         if (all == texts) return
         texts = all
         v<Button>(R.id.orig).text = "보기: ${VIEWS[store.view].first}  ▾"
@@ -111,7 +112,7 @@ class WatchActivity : Page() {
         // 녹음은 새 말이 아래에 붙는다: 맨 아래를 보고 있을 때만 따라 내려간다
         val sc = v<ScrollView>(R.id.scroll)
         val follow = !tr && !sc.canScrollVertically(1)
-        v<TextView>(R.id.text).text = t
+        v<TextView>(R.id.text).apply { text = t; textSize = 17f * SIZES[store.size].second }
         show(R.id.text, t.isNotEmpty())
         if (follow) sc.post { sc.scrollTo(0, sc.getChildAt(0).height) }
     }

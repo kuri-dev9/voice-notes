@@ -36,6 +36,13 @@ abstract class ItemPage : Page() {
         }
     }
 
+    /** 무엇을 공유할지 고른다 */
+    protected fun share(n: Note) {
+        val all = n.shares()
+        if (all.isEmpty()) return tell("공유할 글이 없어요", "글이나 요약을 만든 뒤에 할 수 있어요.")
+        AlertDialog.Builder(this).setTitle("무엇을 공유할까요?").setItems(all.map { it.first }.toTypedArray()) { _, i -> share(n.item.name(), all[i].second) }.setNegativeButton("닫기", null).show()
+    }
+
     protected fun rename(x: Item) {
         val e = field(x.name(), InputType.TYPE_CLASS_TEXT).apply { setText(x.title); setSelection(text.length) }
         dialog("이름 바꾸기", null, e, "바꾸기") { act(x.id, "title", "", {}, "title" to e.text.toString()) }

@@ -33,7 +33,7 @@ fun sessionOf(cookies: List<String>): String? = cookies.firstNotNullOfOrNull { R
 fun loginError(html: String): String? = Regex("<p class=\"e\"[^>]*>([^<]{1,200})</p>").find(html)?.groupValues?.get(1)
 
 /** soft: 아직 다듬는 중인 임시 번역. at: 말이 시작한 때(초), 모르면 -1. wait: 통역이 다 끝나지 않았다, sure: 그 가운데 완성된 통역만 */
-data class Line(val who: String, val text: String, val tr: String?, val soft: Boolean = false, val lang: String? = null, val spk: Int = 0, val at: Double = -1.0, val sure: String? = null, val wait: Boolean = false)
+data class Line(val who: String, val text: String, val tr: String?, val soft: Boolean = false, val lang: String? = null, val spk: Int = 0, val at: Double = -1.0, val sure: String? = null, val wait: Boolean = false, val star: Boolean = false)
 
 /** 서버가 보내는 글. 웹과 같은 방법으로 바뀐 줄부터 갈아 끼운다 */
 class Lines {
@@ -69,6 +69,8 @@ fun settled(lines: List<Line>) = lines.mapNotNull { if (!it.wait) it else if (it
 
 /** 번역 화면에 보일 말: 짧은 이름과 설명 */
 val VIEWS = listOf("통역만" to "외국어로 한 말의 통역만", "한국어 말도" to "한국어로 한 말도 함께", "원문까지" to "외국어 원문까지 모두")
+/** 실시간 글의 크기 */
+val SIZES = listOf("보통" to 1f, "크게" to 1.4f, "아주 크게" to 1.9f, "가장 크게" to 2.6f)
 fun paceName(calm: Boolean) = if (calm) "차분하게" else "빠르게"
 
 /** 다른 기기에서 진행 중인 녹음. mine: 이 휴대폰의 녹음은 뺀다. 연결이 살아 있는 것부터 */

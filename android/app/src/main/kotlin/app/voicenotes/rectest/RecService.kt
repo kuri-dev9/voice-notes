@@ -56,6 +56,7 @@ object Live {
     @Volatile var lines = listOf<Line>()
     @Volatile var open = ""
     @Volatile var draft = ""                // 말하는 중인 글의 임시 번역
+    @Volatile var marks = 0                 // 중요 표시한 곳
     @Volatile var progress = -1                 // 파일로 올리는 중이면 %
 }
 
@@ -87,6 +88,7 @@ class RecService : Service() {
             SEND -> if (Live.state == State.IDLE && worker == null) begin(State.SENDING) { sendRest() }
             UPLOAD -> if (Live.state == State.IDLE && worker == null) begin(State.SENDING) { upload() }
             MODE -> change(i.getStringExtra("mode")!!, i.getStringExtra("langs")!!)
+            MARK -> mark()
             LATER -> { quit = true; if (Live.state == State.SENDING) sender?.giveUp() }
             WAKE -> sender?.ring()
             STOP -> if (Live.state == State.REC && worker != null) end("[중지]를 눌렀음") else if (worker == null) stopSelf()
@@ -99,7 +101,7 @@ class RecService : Service() {
         begin = SystemClock.elapsedRealtime()
         Live.since = begin; Live.notice = null; Live.zero = 0.0; Live.rms = 0.0; Live.silenced = false; Live.quiet = false
         if (first == State.REC) Live.lines = listOf()       // 남은 소리를 보낼 때는 보던 글을 둔다
-        Live.open = ""; Live.draft = ""; Live.server = null; Live.progress = -1; Live.link = Link.OFF
+        Live.open = ""; Live.draft = ""; Live.server = null; Live.marks = 0; Live.progress = -1; Live.link = Link.OFF
         quit = false; stopAt = 0; stopWhy = ""; silences.set(0); offSince = 0; offTotal = 0; opened = 0; sender = null; job = null; shownMode = "notes"
         try {
             Live.state = first
@@ -375,6 +377,18 @@ class RecService : Service() {
     }
     private var shownMode = "notes"
 
+    /** 지금 하는 말에 중요 표시. 끊겨 있어도 휴대폰에 적어 두었다가 붙으면 보낸다 */
+    private fun mark() {
+        val j = job ?: return
+        if (Live.state != State.REC) return
+        val at = Math.round((SystemClock.elapsedRealtime() - begin) / 100.0) / 10.0
+        if (j.marks.isNotEmpty() && at - j.marks.last() < 1) return      // 두 번 눌림
+        j.marks = j.marks + at
+        store.job = j
+        Live.marks = j.marks.size
+        renote()
+    }
+
     private fun linked(l: Link) { Live.link = l; ui.post { renote() } }
     private fun renote() { if (worker != null) getSystemService(NotificationManager::class.java).notify(NOTE, note()) }
     private val online = object : ConnectivityManager.NetworkCallback() {
@@ -444,11 +458,12 @@ class RecService : Service() {
         val stop = PendingIntent.getService(this, 1, Intent(this, RecService::class.java).setAction(if (Live.state == State.REC) STOP else LATER), PendingIntent.FLAG_IMMUTABLE)
         val rec = Live.state == State.REC
         val b = Notification.Builder(this, channel("rec", "녹음 중", NotificationManager.IMPORTANCE_LOW))
-            .setSmallIcon(R.drawable.ic_stat).setColor(getColor(if (shownMode == "translate") R.color.green else R.color.blue)).setContentTitle(if (rec) if (shownMode == "translate") "번역 중" else "녹음 중" else "노트북으로 보내는 중")
+            .setSmallIcon(R.drawable.ic_stat).setColor(getColor(if (shownMode == "translate") R.color.green else R.color.blue)).setContentTitle(if (rec) (if (shownMode == "translate") "번역 중" else "녹음 중") + (if (Live.marks > 0) " · 중요 표시 ${Live.marks}곳" else "") else "노트북으로 보내는 중")
             .setContentText(when { !rec -> "녹음은 끝났고 휴대폰에 저장했어요"; Live.link == Link.ON -> "노트북으로 보내는 중"; Live.link == Link.OFF -> "휴대폰에 저장 중"; Live.link == Link.GONE -> "휴대폰에만 저장 중"; Live.link == Link.LOGIN -> "다시 로그인해 주세요 · 휴대폰에 저장 중"; else -> "연결을 기다리는 중 · 휴대폰에 저장 중" })
             .setWhen(System.currentTimeMillis() - (SystemClock.elapsedRealtime() - begin)).setShowWhen(rec).setUsesChronometer(rec).setOngoing(true).setOnlyAlertOnce(true)
             .setVisibility(Notification.VISIBILITY_PUBLIC).setCategory(Notification.CATEGORY_SERVICE).setContentIntent(openApp())
             .addAction(Notification.Action.Builder(null, if (rec) "중지" else "나중에 보내기", stop).build())
+        if (rec) b.addAction(Notification.Action.Builder(null, "중요 표시", PendingIntent.getService(this, 2, Intent(this, RecService::class.java).setAction(MARK), PendingIntent.FLAG_IMMUTABLE)).build())
         if (Build.VERSION.SDK_INT >= 31) b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
         return b.build()
     }
@@ -467,6 +482,7 @@ class RecService : Service() {
         const val SEND = "send"
         const val UPLOAD = "upload"
         const val MODE = "mode"
+        const val MARK = "mark"
         const val LATER = "later"
         const val WAKE = "wake"
         const val NOTE = 1

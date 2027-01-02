@@ -8,5 +8,6 @@
     <Button android:id="@+id/play" style="@style/Plain" android:visibility="gone" />
     <SeekBar android:id="@+id/seek" android:layout_width="match_parent" android:layout_height="48dp" android:contentDescription="들을 곳 고르기" android:visibility="gone" />
     <TextView android:id="@+id/nowav" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:text="노트북에 이 녹음의 소리가 없어서 들을 수 없어요." android:textColor="@color/gray" android:textSize="13sp" android:visibility="gone" />
+    <Button android:id="@+id/stars" style="@style/Plain" android:textColor="@color/star" android:visibility="gone" />
     <Button android:id="@+id/pick" style="@style/Plain" android:visibility="gone" />
 </LinearLayout>

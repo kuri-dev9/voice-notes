@@ -34,7 +34,7 @@ fun heard(l: Line, pick: Pick, orig: Boolean) = pick.has(l) && (orig || l.tr != 
 val BUSY = setOf("recording", "finishing", "transcribing", "summarizing", "queued", "converting")
 
 /** 노트북의 녹음 하나 */
-data class Item(val id: String, val title: String, val at: Instant?, val sec: Double, val status: String, val translate: Boolean, val deleted: Boolean, val sound: Boolean = true) {
+data class Item(val id: String, val title: String, val at: Instant?, val sec: Double, val status: String, val translate: Boolean, val deleted: Boolean, val sound: Boolean = true, val brief: String = "") {
     val busy get() = status in BUSY
     fun name(zone: ZoneId = ZoneId.systemDefault()) = title.ifEmpty { dayName(at, zone) }
     fun note(zone: ZoneId = ZoneId.systemDefault()) = listOfNotNull(if (title.isEmpty()) null else dayName(at, zone), if (sec > 0) fmtClock(sec) else null, if (translate) "번역" else null, statusText(status)).joinToString(" · ")
@@ -54,15 +54,28 @@ fun dayName(at: Instant?, zone: ZoneId, now: Instant = Instant.now()): String {
 }
 
 fun itemOf(o: JSONObject) = Item(o.getString("id"), str(o, "title").trim(), whenOf(str(o, "created_at")), o.optDouble("duration", 0.0).let { if (it.isNaN()) 0.0 else it },
-    str(o, "status"), str(o, "mode") == "translate", str(o, "deleted_at").isNotEmpty(), !audioGone(o))
+    str(o, "status"), str(o, "mode") == "translate", str(o, "deleted_at").isNotEmpty(), !audioGone(o), str(o, "brief").trim())
 
 /** 새것부터 */
 fun itemsOf(json: String): List<Item> = JSONArray(json).let { a -> (0 until a.length()).map { itemOf(a.getJSONObject(it)) } }.sortedByDescending { it.at ?: Instant.EPOCH }
 
+internal fun numbers(a: JSONArray?): List<Double> = if (a == null) listOf() else (0 until a.length()).map { a.optDouble(it) }.filter { !it.isNaN() }
+
+/** 중요 표시한 줄: 그때 하던 말, 쉬는 중이었으면 바로 앞의 말 (노트북의 server/find.py와 같다). 시각을 모르는 글에는 없다 */
+fun starOf(lines: List<Line>, at: Double): Int = if (lines.none { it.at >= 0 }) -1 else lines.indexOfLast { it.at in 0.0..at }.coerceAtLeast(0)
+
+/** 찾은 녹음. where: title note summary line */
+class Hit(val id: String, val where: String, val at: Double, val text: String) {
+    fun line() = when (where) { "title" -> ""; "note" -> "적어 둔 내용: $text"; "summary" -> "요약: $text"; else -> (if (at >= 0) fmtClock(at) + " " else "") + text }
+}
+fun hitsOf(json: String): List<Hit> = JSONArray(json).let { a -> (0 until a.length()).map { a.getJSONObject(it) }.map { Hit(it.getString("id"), str(it, "where"), it.optDouble("at", -1.0).let { x -> if (x.isNaN()) -1.0 else x }, str(it, "text")) } }
+
 /** 녹음 하나의 글과 요약 */
 class Note(o: JSONObject) {
     val item = itemOf(o)
-    val lines: List<Line> = run {
+    val marks = numbers(o.optJSONArray("marks"))
+    val lines: List<Line> = plainLines(o).let { all -> val on = marks.map { starOf(all, it) }.toSet(); if (on.isEmpty()) all else all.mapIndexed { i, l -> if (i in on) l.copy(star = true) else l } }
+    private fun plainLines(o: JSONObject): List<Line> = run {
         val names = o.optJSONObject("speaker_names") ?: JSONObject()
         val a = o.optJSONArray("lines")
         if (a != null && a.length() > 0) (0 until a.length()).map { i ->
@@ -79,6 +92,27 @@ class Note(o: JSONObject) {
     val stopping = o.optBoolean("stopping")
     val error = str(o, "error")
     val sumError = if (o.optJSONObject("summary_fail")?.optBoolean("stopped") == true) "" else str(o, "summary_error")
+    /** 이 줄의 중요 표시를 켜거나 끈 뒤의 표시 전부 */
+    fun toggled(l: Line): List<Double> {
+        val k = lines.indexOf(l)
+        return if (l.star) marks.filter { starOf(lines, it) != k } else (marks + l.at).sorted()
+    }
+    /** 공유할 수 있는 것: (이름, 글) */
+    fun shares(): List<Pair<String, String>> {
+        val head = item.name() + "\n" + item.note() + "\n\n"
+        fun talk(f: (Line) -> String): String {
+            val many = lines.distinctBy { it.spk }.size > 1
+            return lines.joinToString("\n") { (if (it.star) "★ " else "") + (if (many && it.who.isNotEmpty()) "[${it.who}] " else "") + f(it) }
+        }
+        return buildList {
+            if (brief.isNotEmpty()) add("간략 요약" to head + brief)
+            if (detail.isNotEmpty()) add("상세 요약" to head + detail)
+            if (lines.isNotEmpty()) {
+                if (hasTr) add("통역" to head + talk { it.tr ?: it.text })
+                add((if (hasTr) "원문" else "대화 글") to head + talk { it.text })
+            }
+        }
+    }
     val hasSummary get() = brief.isNotEmpty() || detail.isNotEmpty()
     private fun plain(o: JSONObject, k: String) = o.optJSONObject("summaries")?.optJSONObject(k)?.let { str(it, "plain") }?.trim() ?: ""
 }

@@ -104,6 +104,7 @@ class Net(ctx: Context) {
         return r
     }
     fun form(vararg f: Pair<String, String>): RequestBody = FormBody.Builder().apply { f.forEach { (k, v) -> add(k, v) } }.build()
+    fun json(s: String): RequestBody = s.toRequestBody("application/json".toMediaType())
     fun bytes(b: ByteArray, n: Int): RequestBody = b.toRequestBody("application/octet-stream".toMediaType(), 0, n)
 
     companion object {

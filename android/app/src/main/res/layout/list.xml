@@ -11,6 +11,10 @@
     </LinearLayout>
 
     <LinearLayout android:id="@+id/body" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:orientation="vertical">
+        <LinearLayout android:id="@+id/findBar" android:layout_width="match_parent" android:layout_height="wrap_content" android:focusableInTouchMode="true" android:gravity="center_vertical" android:orientation="horizontal" android:paddingStart="16dp" android:paddingTop="10dp" android:paddingEnd="16dp" android:visibility="gone">
+            <EditText android:id="@+id/find" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:background="@drawable/card" android:hint="제목, 요약, 대화에서 찾기" android:imeOptions="actionSearch|flagNoExtractUi" android:importantForAutofill="no" android:inputType="text" android:maxLength="100" android:minHeight="48dp" android:paddingStart="14dp" android:paddingEnd="14dp" android:textColor="@color/ink" android:textColorHint="@color/gray" android:textSize="16sp" />
+            <Button android:id="@+id/clear" style="@style/Top" android:text="지우기" android:textColor="@color/blue" android:visibility="gone" />
+        </LinearLayout>
         <TextView android:id="@+id/note" android:layout_width="match_parent" android:layout_height="wrap_content" android:accessibilityLiveRegion="polite" android:padding="20dp" android:textColor="@color/ink" android:textSize="16sp" />
         <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:paddingStart="20dp" android:paddingEnd="20dp">
             <Button android:id="@+id/again" style="@style/Plain" android:text="다시 해 보기" android:visibility="gone" />

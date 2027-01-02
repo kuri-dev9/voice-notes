@@ -10,7 +10,7 @@ android {
         applicationId = "app.voicenotes.phone"
         minSdk = 29
         targetSdk = 36
-        versionCode = (findProperty("vc") as String?)?.toInt() ?: 12      // 릴리스 이름 android-test-N의 N. vc는 업데이트 시험에만 쓴다
+        versionCode = (findProperty("vc") as String?)?.toInt() ?: 13      // 릴리스 이름 android-test-N의 N. vc는 업데이트 시험에만 쓴다
         versionName = "test-$versionCode"
     }
     buildTypes {

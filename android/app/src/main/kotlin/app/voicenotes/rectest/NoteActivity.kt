@@ -1,5 +1,6 @@
 package app.voicenotes.rectest
 
+import android.app.AlertDialog
 import android.graphics.Typeface
 import android.os.Bundle
 import android.text.SpannableStringBuilder
@@ -7,6 +8,7 @@ import android.text.style.StyleSpan
 import android.view.View
 import android.widget.Button
 import android.widget.ListView
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** 지난 녹음 하나: 통역, 원문, 요약을 다시 보고 휴대폰의 소리를 듣는다. 일은 모두 노트북이 한다 */
@@ -33,6 +35,8 @@ class NoteActivity : ItemPage() {
         list.adapter = rows
         // 말을 누르면 그 자리부터 듣는다 (휴대폰에 없으면 노트북의 소리)
         list.setOnItemClickListener { _, _, i, _ -> if (face != null) seen.getOrNull(i - list.headerViewsCount)?.let { if (canHear && it.at >= 0) sound.play(wav, (it.at * 1000).toInt(), far) } }
+        list.setOnItemLongClickListener { _, _, i, _ -> if (face != null) seen.getOrNull(i - list.headerViewsCount)?.let { held(it) }; true }
+        v<View>(R.id.stars).setOnClickListener { stars() }
         sound = Sound(this, v(R.id.seek), v(R.id.play), "휴대폰에 저장된 소리 듣기")
         sound.stop()
         v<View>(R.id.back).setOnClickListener { finish() }
@@ -61,9 +65,11 @@ class NoteActivity : ItemPage() {
     private fun got(n: Note) {
         val made = note?.item?.status == "summarizing" && n.item.status == "done" && n.hasSummary
         note = n; why = null
-        if (first) { first = false; face = if (n.hasTr) Face.TR else Face.TEXT }
+        val start = first
+        if (first) { first = false; face = if (intent.getStringExtra("where") == "summary" && n.hasSummary) null else if (n.hasTr) Face.TR else Face.TEXT }
         if (made) face = null       // 방금 만든 요약은 펼쳐 보인다
         draw()
+        if (start) intent.getDoubleExtra("at", -1.0).let { at -> if (at >= 0 && face != null) show(n.lines.indexOfFirst { it.at == at }) }      // 찾은 말로 바로 간다
         askLater()
     }
     /** 노트북이 일하는 동안만 다시 묻는다 */
@@ -108,6 +114,9 @@ class NoteActivity : ItemPage() {
             isEnabled = !sending
         }
         show(R.id.more, i != null && !i.busy)
+        val star = n?.lines?.count { it.star } ?: 0
+        show(R.id.stars, star > 0)
+        set(R.id.stars, "★ 중요 표시 ${star}곳  ▾")
         show(R.id.pick, n != null && face != null && picks(n.lines).size > 2)
         if (n == null) return
         set(R.id.pick, pickName(n.lines, pick))
@@ -124,6 +133,38 @@ class NoteActivity : ItemPage() {
         }
     }
 
+    /** 글에서 그 줄이 보이게 민다 */
+    private fun show(k: Int) {
+        val l = note?.lines?.getOrNull(k) ?: return
+        if (face == null) face = if (note?.hasTr == true) Face.TR else Face.TEXT
+        if (!pick.has(l)) pick = Pick()
+        draw()
+        val list = v<ListView>(R.id.items)
+        list.post { list.setSelection(seen.indexOf(l) + list.headerViewsCount) }
+    }
+
+    /** 중요 표시한 말을 골라 그 자리로 간다 */
+    private fun stars() {
+        val n = note ?: return
+        val all = n.lines.withIndex().filter { it.value.star }
+        AlertDialog.Builder(this).setTitle("중요 표시한 말").setItems(all.map { (_, l) -> fmtClock(l.at) + "  " + (l.tr ?: l.text).let { if (it.length > 60) it.take(60) + "…" else it } }.toTypedArray()) { _, i -> show(all[i].index) }.setNegativeButton("닫기", null).show()
+    }
+
+    /** 꾹 누른 말에 할 수 있는 일 */
+    private fun held(l: Line) {
+        val n = note ?: return
+        val all = buildList<Pair<String, () -> Unit>> {
+            if (l.at >= 0 && !n.item.deleted) add((if (l.star) "중요 표시 지우기" else "중요 표시") to { star(n, l) })
+            add("이 말 복사" to { copy(listOfNotNull(l.tr, l.text).joinToString("\n")) })
+        }
+        AlertDialog.Builder(this).setItems(all.map { it.first }.toTypedArray()) { _, i -> all[i].second() }.setNegativeButton("닫기", null).show()
+    }
+    private fun star(n: Note, l: Line) {
+        if (sending) return
+        sending = true
+        work({ net.ask("/api/recordings/$id/marks", "PUT", net.json(JSONObject().put("at", JSONArray(n.toggled(l))).toString())) }, { sending = false; tell("하지 못했어요", it) }) { sending = false; load() }
+    }
+
     private fun menu() {
         val n = note ?: return
         val x = n.item
@@ -131,6 +172,7 @@ class NoteActivity : ItemPage() {
         menu(x, buildList<Pair<String, () -> Unit>> {
             if (x.deleted) add("완전히 지우기" to { wipe(x) { finish() } })
             else {
+                add("공유하기" to { share(n) })
                 add("이름 바꾸기" to { rename(x) })
                 if (rows.all.isNotEmpty()) add((if (face == null) "요약 복사" else if (face == Face.TR) "통역 복사" else "글 복사") to { copy(rows.all.joinToString("\n\n")) })
                 if (x.status in setOf("done", "error")) add("정확하게 다시 받아쓰기" to { redo(x) })

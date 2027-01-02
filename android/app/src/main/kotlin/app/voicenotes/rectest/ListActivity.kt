@@ -3,16 +3,22 @@ package app.voicenotes.rectest
 import android.content.Intent
 import android.graphics.Typeface
 import android.os.Bundle
+import android.text.Editable
 import android.text.SpannableStringBuilder
+import android.text.TextWatcher
 import android.text.style.ForegroundColorSpan
 import android.text.style.RelativeSizeSpan
 import android.text.style.StyleSpan
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.InputMethodManager
 import android.widget.BaseAdapter
 import android.widget.Button
+import android.widget.EditText
 import android.widget.ListView
 import android.widget.TextView
+import org.json.JSONObject
+import java.net.URLEncoder
 
 /** 줄마다 글 하나인 목록 */
 class Rows(private val page: Page) : BaseAdapter() {
@@ -31,6 +37,9 @@ class ListActivity : ItemPage() {
     private var trash = false
     private var wiping = false              // 휴지통을 비우는 중
     private var why: String? = null         // 못 읽은 까닭
+    private var q = ""                      // 찾는 말
+    private var hits: List<Hit>? = null     // 찾은 것. 찾는 중이면 null
+    private var lost: String? = null        // 찾지 못한 까닭
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
@@ -44,14 +53,37 @@ class ListActivity : ItemPage() {
         v<View>(R.id.empty).setOnClickListener { empty() }
         v<ListView>(R.id.items).apply {
             adapter = rows
-            setOnItemClickListener { _, _, i, _ -> shown().getOrNull(i)?.let { startActivity(Intent(this@ListActivity, NoteActivity::class.java).putExtra("id", it.id)) } }
+            setOnItemClickListener { _, _, i, _ -> shown().getOrNull(i)?.let { x ->
+                val h = if (q.isEmpty()) null else hits?.firstOrNull { it.id == x.id }
+                startActivity(Intent(this@ListActivity, NoteActivity::class.java).putExtra("id", x.id).putExtra("at", h?.at ?: -1.0).putExtra("where", h?.where))
+            } }
             setOnItemLongClickListener { _, _, i, _ -> shown().getOrNull(i)?.let { hold(it) }; true }
         }
+        v<EditText>(R.id.find).apply {
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: Editable) {
+                    val x = s.toString().trim()
+                    if (x == q) return
+                    q = x; hits = null; lost = null
+                    ui.removeCallbacks(seek)
+                    if (x.isNotEmpty()) ui.postDelayed(seek, 400)       // 글자를 치는 동안에는 묻지 않는다
+                    this@ListActivity.draw()
+                }
+            })
+            setOnEditorActionListener { _, _, _ -> getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(windowToken, 0); true }
+        }
+        v<View>(R.id.clear).setOnClickListener { v<EditText>(R.id.find).setText("") }
         draw()
     }
+    private val seek = Runnable {
+        val x = q
+        if (x.isNotEmpty()) work({ hitsOf(net.ask("/api/search?q=" + URLEncoder.encode(x, "UTF-8"))) }, { if (x == q) { lost = it; draw() } }) { if (x == q) { hits = it; draw() } }
+    }
     override fun onSaveInstanceState(b: Bundle) { super.onSaveInstanceState(b); b.putBoolean("trash", trash) }
-    override fun onStart() { super.onStart(); load() }
-    override fun onStop() { ui.removeCallbacks(later); super.onStop() }
+    override fun onStart() { super.onStart(); load(); if (q.isNotEmpty()) seek.run() }
+    override fun onStop() { ui.removeCallbacks(later); ui.removeCallbacks(seek); super.onStop() }
 
     private val later = Runnable { load() }
     override fun load() {
@@ -74,6 +106,7 @@ class ListActivity : ItemPage() {
                 add("되살리기" to { act(x.id, "untrash", done = { toast("지난 녹음으로 되살렸어요") }) })
                 add("완전히 지우기" to { wipe(x) { load() } })
             } else {
+                add("공유하기" to { work({ Note(JSONObject(net.ask("/api/recordings/${x.id}"))) }) { share(it) } })
                 add("이름 바꾸기" to { rename(x) })
                 if (x.status == "recorded") add("글로 만들기" to { act(x.id, "transcribe") })
                 if (x.status == "done") add("요약 만들기" to { summary(x.id, null, false) })
@@ -96,17 +129,29 @@ class ListActivity : ItemPage() {
             }
         }
     }
-    private fun shown() = (all ?: listOf()).filter { it.deleted == trash }
+    private fun shown(): List<Item> {
+        val x = (all ?: listOf()).filter { it.deleted == trash }
+        if (trash || q.isEmpty()) return x
+        val by = x.associateBy { it.id }
+        return (hits ?: listOf()).mapNotNull { by[it.id] }
+    }
 
     override fun draw() {
         val gray = getColor(R.color.gray)
         set(R.id.title, if (trash) "휴지통" else "지난 녹음")
         val x = shown()
-        rows.all = x.map { SpannableStringBuilder().put(it.name(), StyleSpan(Typeface.BOLD)).put("\n" + it.note(), RelativeSizeSpan(.85f), ForegroundColorSpan(gray)) }
-        val msg = why ?: if (all == null) "불러오는 중이에요" else if (x.isNotEmpty()) "" else if (trash) "휴지통이 비어 있어요." else "아직 녹음이 없어요."
+        val seeking = !trash && q.isNotEmpty()
+        val found = if (seeking) (hits ?: listOf()).associateBy { it.id } else mapOf()
+        rows.all = x.map {
+            val more = found[it.id]?.line() ?: it.brief.replace('\n', ' ').let { b -> if (b.length > 80) b.take(80) + "…" else b }      // 평소에는 짧은 요약, 찾을 때는 찾은 곳
+            SpannableStringBuilder().put(it.name(), StyleSpan(Typeface.BOLD)).put("\n" + it.note(), RelativeSizeSpan(.85f), ForegroundColorSpan(gray)).apply { if (more.isNotEmpty()) put("\n" + more, RelativeSizeSpan(.85f)) }
+        }
+        show(R.id.findBar, !trash && why == null && (all ?: listOf()).any { !it.deleted })
+        show(R.id.clear, q.isNotEmpty())
+        val msg = why ?: if (all == null) "불러오는 중이에요" else if (x.isNotEmpty()) "" else if (seeking) (lost ?: if (hits == null) "찾는 중이에요" else "찾은 녹음이 없어요.") else if (trash) "휴지통이 비어 있어요." else "아직 녹음이 없어요."
         set(R.id.note, msg); show(R.id.note, msg.isNotEmpty())
         show(R.id.again, why != null)
-        show(R.id.tip, x.isNotEmpty() && why == null && !store.held)
+        show(R.id.tip, x.isNotEmpty() && why == null && !store.held && !seeking)
         show(R.id.empty, trash && why == null && x.any { !it.busy })
         v<Button>(R.id.empty).apply { isEnabled = !wiping; text = if (wiping) "지우는 중" else "휴지통 비우기" }
         val n = (all ?: listOf()).count { it.deleted }

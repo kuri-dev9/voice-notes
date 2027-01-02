@@ -11,6 +11,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
 import android.text.InputType
+import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
@@ -46,6 +47,11 @@ class MainActivity : Page() {
         on(R.id.tabNotes) { pick("notes") }
         on(R.id.tabTr) { pick("translate") }
         on(R.id.go) { if (Live.state == State.REC) send(RecService.STOP) else if (Live.state == State.IDLE) ask() }
+        v<View>(R.id.mark).setOnClickListener {
+            if (Live.state != State.REC) return@setOnClickListener
+            it.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            send(RecService.MARK)
+        }
         on(R.id.later) { store.later = store.job?.uri; send(RecService.LATER) }
         on(R.id.scan) { scan() }
         on(R.id.paste) { paste() }
@@ -55,6 +61,7 @@ class MainActivity : Page() {
         on(R.id.leave) { store.job = null }
         on(R.id.play) { sound.toggle(store.lastUri) }
         on(R.id.openNote) { store.job?.recId?.let { startActivity(Intent(this, NoteActivity::class.java).putExtra("id", it)) } }
+        on(R.id.size) { chooseSize() }
         on(R.id.orig) { chooseView() }
         on(R.id.pick) { choose(Live.lines, pick) { pick = it } }
         on(R.id.more) { show(R.id.detail, v<View>(R.id.detail).visibility != View.VISIBLE); v<Button>(R.id.more).text = if (v<View>(R.id.detail).visibility == View.VISIBLE) "접기" else "자세히" }
@@ -120,6 +127,8 @@ class MainActivity : Page() {
         if (awake != wide) { awake = wide; if (wide) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); v<TextView>(R.id.now).minLines = if (wide) 1 else 2
             v<View>(R.id.go).apply { layoutParams = layoutParams.apply { height = ((if (wide) 52 else 68) * resources.displayMetrics.density).toInt() } } }      // 들고 보는 동안 꺼지지 않게
         show(R.id.linkCard, !sending)
+        show(R.id.markRow, s == State.REC)
+        set(R.id.mark, if (Live.marks == 0) "★ 중요 표시" else "★ 중요 표시 · ${Live.marks}곳")
         set(R.id.now, (if (wide) fmtClock(sec) + " · " else "") + when {
             s == State.IDLE -> if (ready) "화면을 꺼도 녹음하고 노트북으로 보내요" else "노트북에 연결하지 않으면\n휴대폰에만 저장돼요"
             s == State.SAVING -> "저장하고 있어요"
@@ -239,12 +248,12 @@ class MainActivity : Page() {
         val now = Live.open
         val draft = if (tr) Live.draft else ""
         show(R.id.tools, tr && lines.isNotEmpty())
-        val all = listOf(lines, now, draft, tr, store.view, store.calm, pick)
+        val all = listOf(lines, now, draft, tr, store.view, store.calm, store.size, pick)
         if (all == texts) return
         texts = all
         if (tr) { v<Button>(R.id.orig).text = "보기: ${VIEWS[store.view].first}  ▾"; v<Button>(R.id.pick).text = pickName(lines, pick) }
         val t = liveText(lines, now, draft, tr, pick, true, 4, true)
-        v<TextView>(R.id.text).text = t
+        v<TextView>(R.id.text).apply { text = t; textSize = 17f * SIZES[store.size].second }
         show(R.id.text, t.isNotEmpty())
     }
 

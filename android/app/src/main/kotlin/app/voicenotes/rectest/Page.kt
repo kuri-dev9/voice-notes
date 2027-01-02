@@ -136,6 +136,9 @@ abstract class Page : Activity() {
         AlertDialog.Builder(this).setTitle("무슨 말을 보여 줄까요?").setSingleChoiceItems(VIEWS.map { it.second }.toTypedArray(), store.view) { d, i -> d.dismiss(); store.view = i; draw() }
             .setNeutralButton("나오는 속도") { _, _ -> choosePace(done) }.setNegativeButton("취소", null).show()
     }
+    protected fun chooseSize() {
+        AlertDialog.Builder(this).setTitle("실시간 글의 크기").setSingleChoiceItems(SIZES.map { it.first }.toTypedArray(), store.size) { d, i -> d.dismiss(); store.size = i; draw() }.setNegativeButton("취소", null).show()
+    }
     protected fun choosePace(done: () -> Unit = {}) {
         val all = arrayOf("차분하게: 완성된 글만 모아서 보여요. 몇 초 늦지만 덜 깜빡이고 데이터도 적게 써요", "빠르게: 말하는 도중에도 바로 보이고, 글이 자주 바뀌어요")
         AlertDialog.Builder(this).setTitle("글이 나오는 속도").setSingleChoiceItems(all, if (store.calm) 0 else 1) { d, i -> d.dismiss(); if (store.calm != (i == 0)) { store.calm = i == 0; done() }; draw() }.setNegativeButton("취소", null).show()
@@ -183,6 +186,12 @@ abstract class Page : Activity() {
         if (Build.VERSION.SDK_INT < 33) toast("복사했어요")      // 13부터는 시스템이 알려 준다
     }
 
+    /** 다른 앱으로 글을 보낸다. 어디로 보낼지는 사용자가 고른다. 파일은 만들지 않는다 */
+    protected fun share(title: String, t: String) {
+        if (t.length > 200_000) return tell("한 번에 보내기에는 글이 너무 길어요", "요약을 공유하거나, 노트북 화면에서 파일로 내보내 주세요.")
+        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_SUBJECT, title).putExtra(Intent.EXTRA_TEXT, t), "공유하기"))
+    }
+
     protected fun tab(b: Button, on: Boolean, color: Int) {
         b.isSelected = on
         if (on) b.setBackgroundResource(R.drawable.tab_on) else b.setBackgroundColor(Color.TRANSPARENT)
@@ -204,6 +213,7 @@ fun SpannableStringBuilder.put(x: String, vararg span: Any): SpannableStringBuil
 fun SpannableStringBuilder.talk(c: Context, l: Line, face: Face, big: Float, label: Boolean, clock: Boolean = false, wait: Boolean = false) {
     val gray = c.getColor(R.color.gray)
     val head = listOf(if (clock && l.at >= 0) fmtClock(l.at) else "", l.who, langName(l.lang)).filter { it.isNotEmpty() }.joinToString(" · ")
+    if (l.star) put(if (label && head.isNotEmpty()) "★ " else "★ 중요\n", RelativeSizeSpan(.8f), StyleSpan(Typeface.BOLD), ForegroundColorSpan(c.getColor(R.color.star)))
     if (label && head.isNotEmpty()) put(head + "\n", RelativeSizeSpan(.8f), StyleSpan(Typeface.BOLD), ForegroundColorSpan(if (l.spk > 0) WHO[(l.spk - 1) % WHO.size] else gray))
     val miss = face != Face.TEXT && l.tr == null && (l.lang ?: "ko") != "ko"      // 통역이 아직 없거나 못 한 외국어: 통역처럼 보이지 않게 흐리게
     val main = if (face == Face.TEXT) l.text else l.tr ?: if (miss && wait) "통역하는 중…" else l.text + if (miss && clock) " (통역 없음)" else ""

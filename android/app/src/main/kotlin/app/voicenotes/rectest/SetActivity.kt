@@ -25,6 +25,7 @@ class SetActivity : Page() {
         on(R.id.langs) { askLangs {} }
         on(R.id.view) { chooseView() }
         on(R.id.pace) { choosePace() }
+        on(R.id.size) { chooseSize() }
         v<CheckBox>(R.id.keep).apply { isChecked = store.keep; setOnCheckedChangeListener { _, x -> store.keep = x } }
         v<CheckBox>(R.id.mic).apply { isChecked = Live.otherMic; setOnCheckedChangeListener { _, x -> Live.otherMic = x } }
         on(R.id.clean) { clean() }
@@ -48,6 +49,7 @@ class SetActivity : Page() {
         set(R.id.linkNote, if (origin == null) "홈에서 노트북 QR을 찍어요." else (Uri.parse(origin).host ?: "") + if (ready) "" else "\n홈에서 비밀번호를 넣어 주세요.")
         v<Button>(R.id.forget).apply { text = if (origin == null) "홈에서 연결하기" else "연결 바꾸기"; isEnabled = Live.state == State.IDLE }
         set(R.id.view, "번역 화면에 보일 말: ${VIEWS[store.view].first}  ▾")
+        set(R.id.size, "글자 크기: ${SIZES[store.size].first}  ▾")
         set(R.id.pace, "나오는 속도: ${paceName(store.calm)}  ▾")
         show(R.id.report, store.lastReport.isNotEmpty())
         set(R.id.langNote, langNames(store.langs))

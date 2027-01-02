@@ -5,6 +5,7 @@
     <LinearLayout android:id="@+id/head" android:layout_width="match_parent" android:layout_height="wrap_content" android:background="@color/blue" android:gravity="center_vertical" android:orientation="horizontal" android:padding="12dp">
         <Button android:id="@+id/back" style="@style/Top" android:text="뒤로" />
         <TextView android:id="@+id/title" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="4dp" android:layout_weight="1" android:accessibilityHeading="true" android:ellipsize="end" android:maxLines="2" android:textColor="#ffffff" android:textSize="18sp" android:textStyle="bold" />
+        <Button android:id="@+id/size" style="@style/Top" android:text="글자 크기" />
     </LinearLayout>
 
     <LinearLayout android:id="@+id/body" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:orientation="vertical">
