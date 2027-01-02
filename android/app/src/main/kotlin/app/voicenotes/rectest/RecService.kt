@@ -196,7 +196,7 @@ class RecService : Service() {
         store.job = j
         val pcm = PcmIn(out.copy)
         val closed = java.util.concurrent.atomic.AtomicBoolean()
-        val s = Sender(net, j, pcm::read, { out.data }, closed::get, { store.job = j }, ::linked, ::log)
+        val s = Sender(net, j, pcm::read, { out.data }, closed::get, { store.job = j }, { store.calm }, ::linked, ::log)
         sender = s
         val sending = thread(name = "send") { try { s.run() } catch (e: Throwable) { Log.e(TAG, "보내기 오류", e); log("보내기 오류 ${e.javaClass.simpleName}") } }
         val battery0 = battery()
@@ -340,7 +340,7 @@ class RecService : Service() {
         val pcm = PcmIn(fd)
         j.size = n
         job = j
-        val s = Sender(net, j, pcm::read, { n }, { true }, { store.job = j }, ::linked, ::log)
+        val s = Sender(net, j, pcm::read, { n }, { true }, { store.job = j }, { store.calm }, ::linked, ::log)
         sender = s
         sent(s, thread(name = "send") { s.run() }, j, pcm)
     }

@@ -24,6 +24,12 @@
                 <Button android:id="@+id/langs" style="@style/Plain" android:text="언어 고르기" />
             </LinearLayout>
             <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="12dp" android:background="@drawable/card" android:orientation="vertical" android:padding="14dp">
+                <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:accessibilityHeading="true" android:text="실시간 글" android:textColor="@color/ink" android:textSize="17sp" android:textStyle="bold" />
+                <Button android:id="@+id/view" style="@style/Plain" />
+                <Button android:id="@+id/pace" style="@style/Plain" />
+                <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:text="차분하게는 완성된 글만 모아서 보여 줘요. 녹음하는 휴대폰과 함께 보는 휴대폰에서 따로 고를 수 있어요." android:textColor="@color/gray" android:textSize="14sp" />
+            </LinearLayout>
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="12dp" android:background="@drawable/card" android:orientation="vertical" android:padding="14dp">
                 <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:accessibilityHeading="true" android:text="휴대폰에 남은 소리" android:textColor="@color/ink" android:textSize="17sp" android:textStyle="bold" />
                 <TextView android:id="@+id/keepNote" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="@color/ink" android:textSize="15sp" />
                 <Button android:id="@+id/clean" style="@style/Plain" android:text="휴대폰에 남은 소리 지우기" android:visibility="gone" />

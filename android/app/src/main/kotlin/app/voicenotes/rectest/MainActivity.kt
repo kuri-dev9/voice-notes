@@ -55,7 +55,7 @@ class MainActivity : Page() {
         on(R.id.leave) { store.job = null }
         on(R.id.play) { sound.toggle(store.lastUri) }
         on(R.id.openNote) { store.job?.recId?.let { startActivity(Intent(this, NoteActivity::class.java).putExtra("id", it)) } }
-        on(R.id.orig) { store.orig = !store.orig }
+        on(R.id.orig) { chooseView() }
         on(R.id.pick) { choose(Live.lines, pick) { pick = it } }
         on(R.id.more) { show(R.id.detail, v<View>(R.id.detail).visibility != View.VISIBLE); v<Button>(R.id.more).text = if (v<View>(R.id.detail).visibility == View.VISIBLE) "접기" else "자세히" }
         on(R.id.copy) { copy(store.lastReport) }
@@ -235,15 +235,14 @@ class MainActivity : Page() {
     private fun drawText(s: State) {
         val tr = mode == "translate"
         val lines = Live.lines          // 끝나도 다음 녹음까지 남겨 둔다
-        val orig = store.orig
         val now = if (s == State.REC) Live.open else ""
         val draft = if (s == State.REC && tr) Live.draft else ""
         show(R.id.tools, tr && lines.isNotEmpty())
-        val all = listOf(lines, now, draft, tr, orig, pick, s == State.REC)
+        val all = listOf(lines, now, draft, tr, store.view, store.calm, pick, s == State.REC)
         if (all == texts) return
         texts = all
-        if (tr) { v<Button>(R.id.orig).text = if (orig) "통역만 보기" else "원문도 보기"; v<Button>(R.id.pick).text = pickName(lines, pick) }
-        val t = liveText(lines, now, draft, tr, orig, pick, s == State.REC, if (s == State.REC) 4 else 40, s == State.REC)
+        if (tr) { v<Button>(R.id.orig).text = "보기: ${VIEWS[store.view].first}  ▾"; v<Button>(R.id.pick).text = pickName(lines, pick) }
+        val t = liveText(lines, now, draft, tr, pick, s == State.REC, if (s == State.REC) 4 else 40, s == State.REC)
         v<TextView>(R.id.text).text = t
         show(R.id.text, t.isNotEmpty())
     }

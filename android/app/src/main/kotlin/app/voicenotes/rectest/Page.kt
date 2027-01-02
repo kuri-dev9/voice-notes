@@ -128,12 +128,28 @@ abstract class Page : Activity() {
         val all = picks(lines)
         AlertDialog.Builder(this).setTitle("무엇을 볼까요?").setSingleChoiceItems(all.map { it.first }.toTypedArray(), all.indexOfFirst { it.second == now }) { d, i -> d.dismiss(); f(all[i].second); draw() }.setNegativeButton("취소", null).show()
     }
+    /** 번역 화면에 보일 말을 고른다. 녹음 중에는 설정에 갈 수 없어 속도도 여기서 바꾼다 */
+    protected fun chooseView(done: () -> Unit = {}) {
+        AlertDialog.Builder(this).setTitle("무슨 말을 보여 줄까요?").setSingleChoiceItems(VIEWS.map { it.second }.toTypedArray(), store.view) { d, i -> d.dismiss(); store.view = i; draw() }
+            .setNeutralButton("나오는 속도") { _, _ -> choosePace(done) }.setNegativeButton("취소", null).show()
+    }
+    protected fun choosePace(done: () -> Unit = {}) {
+        val all = arrayOf("차분하게: 완성된 글만 모아서 보여요. 몇 초 늦지만 덜 깜빡이고 데이터도 적게 써요", "빠르게: 말하는 도중에도 바로 보이고, 글이 자주 바뀌어요")
+        AlertDialog.Builder(this).setTitle("글이 나오는 속도").setSingleChoiceItems(all, if (store.calm) 0 else 1) { d, i -> d.dismiss(); if (store.calm != (i == 0)) { store.calm = i == 0; done() }; draw() }.setNegativeButton("취소", null).show()
+    }
+
     /**
      * 진행 중인 글. 번역이면 방금 한 말의 통역이 맨 위에 크게: 임시 통역은 흐리게 있다가 그 자리에서 바뀌고, 아래로 밀면 앞에 한 말이 나온다.
-     * 녹음이면 말한 순서대로 마지막 n줄. rec: 아직 진행 중, short: 긴 말은 끝부분만
+     * 녹음이면 말한 순서대로 마지막 n줄. rec: 아직 진행 중, short: 긴 말은 끝부분만. 차분하게(store.calm) 볼 때는 완성된 글만: 옛 노트북이 도중의 글을 보내도 보이지 않는다
      */
-    protected fun liveText(lines: List<Line>, now: String, draft: String, tr: Boolean, orig: Boolean, pick: Pick, rec: Boolean, n: Int, short: Boolean): SpannableStringBuilder {
+    protected fun liveText(got: List<Line>, open: String, soon: String, tr: Boolean, pick: Pick, rec: Boolean, n: Int, short: Boolean): SpannableStringBuilder {
         val t = SpannableStringBuilder()
+        val calm = store.calm && rec
+        val lines = if (calm && tr) settled(got) else got
+        val now = if (calm) "" else open
+        val draft = if (calm) "" else soon
+        val more = store.view > 0       // 한국어로 한 말도
+        val orig = store.view == 2
         fun gray() = ForegroundColorSpan(getColor(R.color.gray))
         if (!tr) {
             val rows = lines.takeLast(n)
@@ -146,14 +162,14 @@ abstract class Page : Activity() {
         }
         if (draft.isNotEmpty()) t.put(tail(draft, 160), RelativeSizeSpan(1.5f), gray())
         if (now.isNotEmpty() && (orig || draft.isEmpty())) t.put((if (t.isEmpty()) "" else "\n") + if (orig && pick == Pick()) tail(now, 90) else "듣고 있어요…", gray())
-        val rows = lines.filter { heard(it, pick, orig) }.takeLast(40)
+        val rows = lines.filter { heard(it, pick, more) }.takeLast(40)
         val one = rows.distinctBy { it.spk }.size < 2
         for (i in rows.indices.reversed()) {
             if (t.isNotEmpty()) t.append("\n\n")
             val l = if (one) rows[i].copy(who = "") else rows[i]     // 한 사람뿐이면 언어만 적는다
             t.talk(this, l, if (orig) Face.BOTH else Face.TR, if (i == rows.lastIndex) 1.5f else 1.15f, true, wait = i >= rows.lastIndex - 1 && rec)
         }
-        if (rows.isEmpty() && rec) t.put((if (t.isEmpty()) "" else "\n\n") + if (lines.isEmpty()) "통역이 여기에 크게 나와요." else "여기에 보일 통역이 아직 없어요. 한국어로 한 말은 [원문도 보기]를 누르면 보여요.", gray())
+        if (rows.isEmpty() && rec) t.put((if (t.isEmpty()) "" else "\n\n") + if (lines.isEmpty()) "통역이 여기에 크게 나와요." else "여기에 보일 통역이 아직 없어요. 한국어로 한 말은 [보기]를 눌러 바꾸면 보여요.", gray())
         return t
     }
 

@@ -44,6 +44,7 @@ said, _in = {}, A.auth.logged_in
 def logged_in(scope):
     if yes := _in(scope):
         h = dict(scope["headers"]); said.update(ua=h.get(b"user-agent", b"").decode(), name=unquote(h.get(b"x-vn-name", b"").decode()), at=time.time(), n=said.get("n", 0) + 1)
+        if scope["path"] == "/ws/stream": said["stream"] = scope["query_string"].decode()
     return yes
 A.auth.logged_in = logged_in
 A.convert_upload = lambda rec_id, orig: A.patch_meta(rec_id, status="recorded", duration=1.0)
@@ -62,7 +63,7 @@ A.STT_LANGS = (*A.STT_LANGS, ["ko", "en"])     # 노트북의 새 서버는 한�
 
 # 다른 기기의 녹음을 함께 보는 길 (/api/live, /ws/watch). 이 브랜치의 서버에는 아직 없어, 노트북의 새 서버(server/watch.py)와 같은 꼴의 말을 여기서 낸다
 class Air:
-    item, log, socks, joined, full = None, [], set(), 0, False      # item이 None이면 이 길이 없는 옛 노트북처럼 404
+    item, log, joined, full, calm = None, [], 0, False, None      # item이 None이면 이 길이 없는 옛 노트북처럼 404
     now = {"mode": "translate", "langs": ["ko", "en"], "missing": [], "notes": False, "record_only": False, "connected": True, "remote": True, "finishing": False,
            "activity": "", "quiet": False, "engine": "apple", "engine_note": ""}
 
@@ -73,7 +74,7 @@ def air_list():
 
 
 async def air_watch(ws: WebSocket):
-    await ws.accept(); Air.joined += 1
+    await ws.accept(); Air.joined += 1; Air.calm = ws.query_params.get("calm")
     if Air.full or not Air.item or ws.path_params["rec_id"] != Air.item["id"]:
         await ws.send_json({"type": "full", "max": 5} if Air.full else {"type": "gone"}); return await ws.close()
     i = len(Air.log); await ws.send_json({**Air.hello(), **Air.now, "type": "hello", **Air.item})
@@ -239,6 +240,11 @@ def setting(*names):
     tap("홈"); find("듣는 언어", 5, True); time.sleep(0.5)
 
 
+def view(name, now="보기: "):
+    """번역 화면의 [보기]에서 고른다"""
+    tap(now, part=True); find("무슨 말을 보여 줄까요?"); tap(name); time.sleep(.7)
+
+
 def keep():
     """다 보낸 뒤에도 휴대폰에 소리를 남긴다 (휴대폰과 노트북의 소리를 견줘 보려고)"""
     setting("노트북에 저장한 뒤에도 휴대폰에 소리 남기기")
@@ -334,10 +340,12 @@ def part1():
     tap("번역"); ok("녹음 중에 번역으로 바꿈", until(lambda: s.shown == "translate", 10), s.shown); time.sleep(5); shot("translate")
     see("번역이 보임", "시연을 금요일로")
     ok("원문은 숨겨 둠", find("Could we move", 1, True) is None)
-    tap("원문도 보기"); see("누르면 원문이 보임", "Could we move"); see("한국어로 한 말도 보임", "발표 자료부터"); shot("original")
+    ok("글을 차분하게 받겠다고 알림", "calm=1" in said["stream"], said["stream"]); ok("통역만 볼 때 한국어 말은 숨겨 둠", find("발표 자료부터", 1, True) is None)
+    view("한국어로 한 말도 함께"); see("한국어로 한 말도 보임", "발표 자료부터"); ok("원문은 아직 숨겨 둠", find("Could we move", 1, True) is None); shot("korean")
+    view("외국어 원문까지 모두"); see("원문까지 보임", "Could we move"); shot("original")
     tap("모두 보기", True); find("무엇을 볼까요?"); tap("영어로 한 말만"); time.sleep(1); shot("pick")
     ok("고른 언어만 보임", find("발표 자료부터", 1, True) is None and find("시연을 금요일로", 3, True) is not None)
-    tap("통역만 보기")
+    view("외국어로 한 말의 통역만")
     tap("녹음"); ok("다시 녹음으로 바꿈", until(lambda: s.shown != "translate", 10), s.shown)
     tap("중지"); ok("마무리됨", until(lambda: rid not in A.SESSIONS, 60))
     same("화면 끄고 30초 끊긴 녹음", rid); time.sleep(1); shot("done")
@@ -362,7 +370,16 @@ def watching(rid):
     see("다른 기기의 번역을 알려 줌", "다른 기기에서 번역하고 있어요", 20); see("제목도 보임", "함께 볼 회의"); shot("air")
     n = len(A.SESSIONS); tap("실시간으로 보기"); see("지금까지의 통역이 보임", "두 번째 통역이에요"); see("보는 중이라고 알림", "실시간으로 보는 중"); shot("watch")
     rows.append(line(2, "Third words", "en", "세 번째 통역이에요")); Air.log.append(up(2)); see("새 통역이 바로 보임", "세 번째 통역이에요")
-    tap("원문도 보기"); see("원문도 보임", "Third words"); tap("통역만 보기")
+    view("외국어 원문까지 모두"); see("원문도 보임", "Third words"); view("외국어로 한 말의 통역만")
+    # 차분하게: 완성되지 않은 글은 보이지 않는다. 빠르게로 바꾸면 새로 붙어 바로 보인다
+    ok("처음에는 차분하게 받음", Air.calm == "1", Air.calm)
+    half = {**line(2, "Half words", "en", ""), "tr_pending": True, "tr_parts": [["반쯤 된 통역", True]]}
+    Air.hello = lambda: {**up(0), "lines": rows + [half], "draft": "말하는 도중의 통역"}
+    Air.log.append({**up(3), "lines": [half], "draft": "말하는 도중의 통역"}); time.sleep(1.5)
+    ok("완성되지 않은 통역은 숨김", find("반쯤 된 통역", 1, True) is None and find("말하는 도중의", 1, True) is None and find("세 번째 통역이에요", 2, True) is not None); shot("calm")
+    tap("보기: ", part=True); tap("나오는 속도"); find("글이 나오는 속도"); shot("pace"); tap("빠르게: ", part=True)
+    see("빠르게 하면 도중의 통역도 보임", "말하는 도중의 통역"); see("다듬는 중인 통역도 보임", "반쯤 된 통역"); ok("빠르게 받겠다고 알림", Air.calm is None, Air.calm); shot("fast")
+    Air.hello = lambda: up(0); Air.log.append(up(3)); tap("보기: ", part=True); tap("나오는 속도"); find("글이 나오는 속도"); tap("차분하게: ", part=True); ok("다시 차분하게", until(lambda: Air.calm == "1", 10), Air.calm)
     status(connected=False); see("녹음하는 기기가 끊기면 알림", "연결이 잠깐 끊겼어요"); status(connected=True)
     j = Air.joined; road.cut(); see("내 연결이 끊기면 알림", "다시 잇고 있어요", 15)
     rows.append(line(1, "Fourth words", "en", "네 번째 통역이에요")); road.up = True

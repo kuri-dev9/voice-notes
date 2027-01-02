@@ -38,7 +38,7 @@ class Job(val uri: String, val name: String, @Volatile var mode: String, @Volati
  * 끊기면 서버가 받았다고 답한 자리(received)부터 다시 보낸다.
  */
 class Sender(private val net: Net, private val job: Job, private val read: (Long, ByteArray) -> Int, private val size: () -> Long, private val ended: () -> Boolean,
-             private val save: () -> Unit, private val on: (Link) -> Unit, private val log: (String) -> Unit) {
+             private val save: () -> Unit, private val calm: () -> Boolean, private val on: (Link) -> Unit, private val log: (String) -> Unit) {
     private class Want(val seq: Int, val text: String)
     private enum class End { DONE, GONE, LOGIN, RETRY }
     private val bell = Object()
@@ -97,8 +97,9 @@ class Sender(private val net: Net, private val job: Job, private val read: (Long
 
     private fun once(a: Auth, opened: () -> Unit): End {
         val ev = LinkedBlockingQueue<Any>()
+        var slow = calm()           // 글을 모아서 받기로 한 것. 모르는 노트북은 그냥 자주 보낸다
         // pack=1: 소리를 그대로 두고 줄여 보낼 수 있는지 묻는다. 모르는 노트북은 답에 pack이 없고, 그러면 PCM으로 보낸다
-        val path = (job.recId?.let { "/ws/stream?resume=$it" } ?: startPath(job.mode, job.langs, job.one)) + if (plain) "" else "&pack=1"
+        val path = (job.recId?.let { "/ws/stream?resume=$it" } ?: startPath(job.mode, job.langs, job.one)) + (if (plain) "" else "&pack=1") + if (slow) "&calm=1" else ""
         val ws = Net.http.newWebSocket(net.request(a.origin, path, a).build(), object : WebSocketListener() {
             override fun onMessage(webSocket: WebSocket, text: String) { ev.put(text) }
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { if (code == PACK_BAD) { plain = true; log("노트북이 줄인 소리를 풀지 못해 그대로 보냄") }; webSocket.close(1000, null); ev.put(END) }
@@ -136,13 +137,14 @@ class Sender(private val net: Net, private val job: Job, private val read: (Long
                         "mode" -> if (m.optInt("seq") == seq) { want = null; if (m.has("error")) Live.server = "바꾸지 못했어요: " + m.optString("error") }
                         "warning" -> Live.server = m.optString("message")
                         "error" -> if (!open && job.recId != null) return if (stopped || ended() && job.acked == size()) End.DONE else End.GONE
-                        "final" -> return End.DONE
+                        "final" -> { m.optJSONArray("lines")?.let { lines.update(JSONObject().put("from", 0).put("lines", it)); Live.lines = lines.last(100) }; return End.DONE }
                     }
                     e = ev.poll()
                 }
                 val now = SystemClock.elapsedRealtime()
                 if (!open) { if (now - born > 20000) return End.RETRY; continue }
                 if (stopAt > 0) { if (now - stopAt > 90000) return check(a); continue }
+                if (calm() != slow) { slow = !slow; ws.send("{\"type\":\"calm\",\"on\":$slow}") }
                 want?.let { if (it.seq != told) { told = it.seq; ws.send(it.text) } }
                 while (sent < size() && ws.queueSize() < BACKLOG) {
                     if (packed && !ended() && size() - sent < LEAST) break      // 너무 잘게 보내면 겉봉투가 더 크다

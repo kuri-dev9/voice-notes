@@ -32,8 +32,8 @@ fun sessionOf(cookies: List<String>): String? = cookies.firstNotNullOfOrNull { R
 /** 로그인 화면에 적힌 까닭 (틀림, 잠깐 막힘) */
 fun loginError(html: String): String? = Regex("<p class=\"e\"[^>]*>([^<]{1,200})</p>").find(html)?.groupValues?.get(1)
 
-/** soft: 아직 다듬는 중인 임시 번역. at: 말이 시작한 때(초), 모르면 -1 */
-data class Line(val who: String, val text: String, val tr: String?, val soft: Boolean = false, val lang: String? = null, val spk: Int = 0, val at: Double = -1.0)
+/** soft: 아직 다듬는 중인 임시 번역. at: 말이 시작한 때(초), 모르면 -1. wait: 통역이 다 끝나지 않았다, sure: 그 가운데 완성된 통역만 */
+data class Line(val who: String, val text: String, val tr: String?, val soft: Boolean = false, val lang: String? = null, val spk: Int = 0, val at: Double = -1.0, val sure: String? = null, val wait: Boolean = false)
 
 /** 서버가 보내는 글. 웹과 같은 방법으로 바뀐 줄부터 갈아 끼운다 */
 class Lines {
@@ -59,9 +59,17 @@ class Lines {
         var soft = false
         val tr = if (parts == null || parts.length() == 0) str(it, "tr") else (0 until parts.length()).map { i -> parts.getJSONArray(i) }
             .filter { p -> !p.isNull(0) && p.optString(0).isNotEmpty() }.joinToString(" ") { p -> if (p.optBoolean(1)) soft = true; p.optString(0) }
-        Line(str(names, "$k").ifEmpty { "화자 $k" }, str(it, "text"), tr.ifEmpty { null }, soft && tr.isNotEmpty(), str(it, "lang").ifEmpty { null }, k)
+        val wait = it.optBoolean("tr_pending")
+        Line(str(names, "$k").ifEmpty { "화자 $k" }, str(it, "text"), tr.ifEmpty { null }, soft && tr.isNotEmpty(), str(it, "lang").ifEmpty { null }, k, sure = if (wait) str(it, "tr").ifEmpty { null } else null, wait = wait)
     }
 }
+
+/** 차분하게 볼 때: 통역이 완성된 말만. 길게 이어지는 말은 완성된 데까지 보인다 */
+fun settled(lines: List<Line>) = lines.mapNotNull { if (!it.wait) it else if (it.sure == null && (it.lang ?: "ko") != "ko") null else it.copy(tr = it.sure, soft = false) }
+
+/** 번역 화면에 보일 말: 짧은 이름과 설명 */
+val VIEWS = listOf("통역만" to "외국어로 한 말의 통역만", "한국어 말도" to "한국어로 한 말도 함께", "원문까지" to "외국어 원문까지 모두")
+fun paceName(calm: Boolean) = if (calm) "차분하게" else "빠르게"
 
 /** 다른 기기에서 진행 중인 녹음. mine: 이 휴대폰의 녹음은 뺀다. 연결이 살아 있는 것부터 */
 class OnAir(val id: String, val title: String, val tr: Boolean)

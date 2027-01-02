@@ -35,7 +35,7 @@ class WatchActivity : Page() {
         bars(R.id.body)
         name = intent.getStringExtra("title") ?: ""
         v<View>(R.id.back).setOnClickListener { finish() }
-        v<View>(R.id.orig).setOnClickListener { store.orig = !store.orig; draw() }
+        v<View>(R.id.orig).setOnClickListener { chooseView { if (end == null) join() } }
         v<View>(R.id.pick).setOnClickListener { choose(rows, pick) { pick = it } }
         v<View>(R.id.next).setOnClickListener {
             if (end == End.FULL) { end = null; tries = 0; join() }
@@ -52,7 +52,7 @@ class WatchActivity : Page() {
         ui.removeCallbacks(again)
         leave()
         val a = net.auth() ?: return stop(End.LOGIN)
-        ws = Net.http.newWebSocket(net.request(a.origin, "/ws/watch/$id", a).build(), object : WebSocketListener() {
+        ws = Net.http.newWebSocket(net.request(a.origin, "/ws/watch/$id" + if (store.calm) "?calm=1" else "", a).build(), object : WebSocketListener() {
             private fun mine(w: WebSocket, f: () -> Unit) { ui.post { if (ws === w) f() } }      // 앞 연결에서 늦게 온 것은 버린다
             override fun onMessage(webSocket: WebSocket, text: String) { val m = JSONObject(text); mine(webSocket) { got(m) } }
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null); mine(webSocket) { lost(0) } }
@@ -68,7 +68,8 @@ class WatchActivity : Page() {
             "status" -> st = m
             "time" -> sec = m.optInt("seconds")
             "full" -> { max = m.optInt("max"); return stop(End.FULL) }
-            "final", "gone" -> return stop(End.OVER)
+            "final" -> { if (m.has("lines")) text(JSONObject().put("from", 0).put("lines", m.getJSONArray("lines"))); return stop(End.OVER) }
+            "gone" -> return stop(End.OVER)
         }
         draw()
     }
@@ -99,15 +100,14 @@ class WatchActivity : Page() {
         show(R.id.next, end == End.OVER || end == End.FULL)
         set(R.id.next, if (end == End.FULL) "다시 해 보기" else "글과 통역 보기")
         show(R.id.tools, tr && rows.isNotEmpty())
-        val orig = store.orig
         val now = if (live) lines.open else ""
         val draft = if (live && tr) lines.draft else ""
-        val all = listOf(rows, now, draft, tr, orig, pick, live, s == null)
+        val all = listOf(rows, now, draft, tr, store.view, store.calm, pick, live, s == null)
         if (all == texts) return
         texts = all
-        v<Button>(R.id.orig).text = if (orig) "통역만 보기" else "원문도 보기"
+        v<Button>(R.id.orig).text = "보기: ${VIEWS[store.view].first}  ▾"
         v<Button>(R.id.pick).text = pickName(rows, pick)
-        val t: CharSequence = if (s == null) "" else liveText(rows, now, draft, tr, orig, pick, live, 100, false).ifEmpty { if (live) "말하면 여기에 글이 나와요." else "" }
+        val t: CharSequence = if (s == null) "" else liveText(rows, now, draft, tr, pick, live, 100, false).ifEmpty { if (live) "말하면 여기에 글이 나와요." else "" }
         // 녹음은 새 말이 아래에 붙는다: 맨 아래를 보고 있을 때만 따라 내려간다
         val sc = v<ScrollView>(R.id.scroll)
         val follow = !tr && !sc.canScrollVertically(1)

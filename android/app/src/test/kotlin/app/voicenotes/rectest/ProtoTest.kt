@@ -52,6 +52,14 @@ class ProtoTest {
         assertTrue(s(""""connected":false""").contains("끊겼어요")); assertTrue(s(""""connected":false,"finishing":true""").contains("마무리"))
         assertTrue(s(""""connected":true,"record_only":true,"quiet":true""").contains("소리만")); assertEquals("소리가 작아요", s(""""connected":true,"quiet":true"""))
     }
+    @Test fun 차분하게_볼_말() {
+        val l = Lines()
+        l.update(JSONObject("""{"from":0,"lines":[{"speaker":1,"lang":"ja","text":"a b","tr":"가","tr_pending":true,"tr_parts":[["가",false],["나",true]]},{"speaker":1,"lang":"ja","text":"c","tr":"","tr_pending":true,"tr_parts":[["임시",true]]},
+            {"speaker":1,"lang":"ko","text":"라","tr":"","tr_pending":false},{"speaker":1,"lang":"en","text":"d","tr":"","tr_pending":false}]}"""))
+        assertEquals(listOf("가 나", "임시", null, null), l.last(9).map { it.tr })
+        assertEquals(listOf("a b" to "가", "라" to null, "d" to null), settled(l.last(9)).map { it.text to it.tr })     // 통역하지 못한 말은 원문으로 남는다
+        assertTrue(settled(l.last(9)).none { it.soft })
+    }
     @Test fun 시작_주소() {
         assertEquals("/ws/stream?num_speakers=1&mode=translate&langs=ko,ja&glossary_on=1&light=0", startPath("translate", "ko,ja", true))
         assertEquals("/ws/stream?num_speakers=0&stt_langs=ko", startPath("notes", "ko", false))
