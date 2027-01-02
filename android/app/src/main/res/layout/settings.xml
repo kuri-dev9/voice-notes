@@ -40,6 +40,7 @@
                 <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:accessibilityHeading="true" android:text="마이크" android:textColor="@color/ink" android:textSize="17sp" android:textStyle="bold" />
                 <CheckBox android:id="@+id/mic" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp" android:text="다른 마이크 방식 써 보기" android:textColor="@color/ink" android:textSize="15sp" />
                 <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="소리가 너무 작게 들어올 때만 켜 보세요. 앱을 완전히 닫으면 기본으로 돌아와요." android:textColor="@color/gray" android:textSize="13sp" />
+                <Button android:id="@+id/report" style="@style/Plain" android:text="마지막 녹음의 점검 기록 복사" />
             </LinearLayout>
             <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="12dp" android:background="@drawable/card" android:orientation="vertical" android:padding="14dp">
                 <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:accessibilityHeading="true" android:text="배터리" android:textColor="@color/ink" android:textSize="17sp" android:textStyle="bold" />

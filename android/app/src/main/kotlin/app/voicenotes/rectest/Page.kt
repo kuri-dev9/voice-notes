@@ -6,6 +6,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.media.AudioAttributes
@@ -79,7 +80,9 @@ abstract class Page : Activity() {
     protected fun nav(here: Int) {
         for ((id, to) in listOf(R.id.navHome to null, R.id.navPast to ListActivity::class.java, R.id.navSet to SetActivity::class.java)) v<Button>(id).apply {
             isSelected = id == here
-            setTextColor(getColor(if (id == here) R.color.blue else R.color.gray))
+            val c = getColor(if (id == here) R.color.blue else R.color.gray)
+            setTextColor(c)
+            compoundDrawableTintList = ColorStateList.valueOf(c)
             setOnClickListener { if (id != here) { if (to != null) startActivity(Intent(this@Page, to)); if (here != R.id.navHome) finish() } }
         }
     }

@@ -200,7 +200,7 @@ class MainActivity : Page() {
             v<Button>(R.id.send).apply { text = if (j.state == "ACTIVE") "이어서 보내기" else if (j.upload != null) "이어서 올리기" else "전체 소리 올리기"; isEnabled = ready }
         }
         val sum = store.lastSummary
-        show(R.id.result, s == State.IDLE && sum != null)
+        show(R.id.result, s == State.IDLE && sum != null && store.lastUri != null && j?.state != "DONE")      // 노트북에 없는 녹음만 여기서 듣는다
         v<TextView>(R.id.summary).text = sum
         show(R.id.play, store.lastUri != null)
         if (store.lastUri == null) sound.reset()
@@ -234,15 +234,16 @@ class MainActivity : Page() {
 
     private fun drawText(s: State) {
         val tr = mode == "translate"
-        val lines = Live.lines          // 끝나도 다음 녹음까지 남겨 둔다
-        val now = if (s == State.REC) Live.open else ""
-        val draft = if (s == State.REC && tr) Live.draft else ""
+        if (s != State.REC) { show(R.id.tools, false); show(R.id.text, false); texts = null; return }      // 끝난 녹음은 [지난 녹음]에서 본다
+        val lines = Live.lines
+        val now = Live.open
+        val draft = if (tr) Live.draft else ""
         show(R.id.tools, tr && lines.isNotEmpty())
-        val all = listOf(lines, now, draft, tr, store.view, store.calm, pick, s == State.REC)
+        val all = listOf(lines, now, draft, tr, store.view, store.calm, pick)
         if (all == texts) return
         texts = all
         if (tr) { v<Button>(R.id.orig).text = "보기: ${VIEWS[store.view].first}  ▾"; v<Button>(R.id.pick).text = pickName(lines, pick) }
-        val t = liveText(lines, now, draft, tr, pick, s == State.REC, if (s == State.REC) 4 else 40, s == State.REC)
+        val t = liveText(lines, now, draft, tr, pick, true, 4, true)
         v<TextView>(R.id.text).text = t
         show(R.id.text, t.isNotEmpty())
     }

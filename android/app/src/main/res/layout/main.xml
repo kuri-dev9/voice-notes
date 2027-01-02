@@ -46,7 +46,7 @@
             <Button android:id="@+id/later" style="@style/Plain" android:text="나중에 보내기" android:visibility="gone" />
             <LinearLayout android:id="@+id/rest" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="16dp" android:background="@drawable/card" android:orientation="vertical" android:padding="14dp" android:visibility="gone">
                 <TextView android:id="@+id/restText" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="@color/ink" android:textSize="16sp" />
-                <Button android:id="@+id/openNote" style="@style/Plain" android:text="글과 통역 보기" />
+                <Button android:id="@+id/openNote" style="@style/Plain" android:text="마지막 녹음 보기" />
                 <Button android:id="@+id/send" style="@style/Plain" />
                 <Button android:id="@+id/leave" style="@style/Plain" android:text="휴대폰에만 두기" />
             </LinearLayout>

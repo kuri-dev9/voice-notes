@@ -81,6 +81,7 @@ class Store(private val ctx: Context) {
     var view: Int get() = prefs.getInt("view", if (prefs.getBoolean("orig", false)) 2 else 0).coerceIn(0, 2); set(x) = prefs.edit().putInt("view", x).apply()     // 번역 화면에 보일 말 (VIEWS). orig: 시험판 10까지의 [원문도 보기]
     var calm: Boolean get() = prefs.getBoolean("calm", true); set(x) = prefs.edit().putBoolean("calm", x).apply()      // 글을 차분하게: 완성된 것만 모아서
     var mode: String get() = prefs.getString("mode", "notes")!!; set(x) = prefs.edit().putString("mode", x).apply()
+    var held: Boolean get() = prefs.getBoolean("held", false); set(x) = prefs.edit().putBoolean("held", x).apply()      // 목록을 꾹 눌러 봤다: 안내를 그만 보인다
     var one: Boolean get() = prefs.getBoolean("one", false); set(x) = prefs.edit().putBoolean("one", x).apply()
     /** 내가 쓰는 언어: 녹음과 번역이 같이 쓴다. 시험판 7까지 따로 고른 것이 있으면 합친다 */
     var langs: String

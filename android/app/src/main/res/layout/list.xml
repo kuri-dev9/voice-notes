@@ -16,6 +16,7 @@
             <Button android:id="@+id/again" style="@style/Plain" android:text="다시 해 보기" android:visibility="gone" />
             <Button android:id="@+id/empty" style="@style/Plain" android:text="휴지통 비우기" android:textColor="@color/red" android:visibility="gone" />
         </LinearLayout>
+        <TextView android:id="@+id/tip" android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingStart="20dp" android:paddingTop="12dp" android:paddingEnd="20dp" android:paddingBottom="8dp" android:text="녹음을 꾹 누르면 이름 바꾸기, 요약, 삭제를 할 수 있어요." android:textColor="@color/gray" android:textSize="14sp" android:visibility="gone" />
         <ListView android:id="@+id/items" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:divider="#e0e0e0" android:dividerHeight="1dp" />
     </LinearLayout>
     <include layout="@layout/nav" />

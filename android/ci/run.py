@@ -189,6 +189,11 @@ def tap(text, part=False):
     shell(f"input tap {at[0]} {at[1]}")
 
 
+def hold(text):
+    """꾹 누른다"""
+    x, y = find(text, part=True); shell(f"input swipe {x} {y} {x} {y} 900"); time.sleep(.7)
+
+
 def still(text):
     """자리가 멈춘 뒤 누른다: 글을 넣으면 키보드가 올라오며 창이 움직여, 먼저 본 자리를 누르면 빗나간다"""
     at = None
@@ -405,7 +410,7 @@ def part3():
     watching(rid)
     # 녹음이 끝난 뒤에 켠다: 미리 켜 두면 마무리하면서 저절로 요약한다
     A.settings.engines = lambda order=None: [A.settings.Engine("ollama", "fake-model", "http://127.0.0.1:9")]
-    tap("글과 통역 보기"); see("끝난 녹음의 글을 다시 봄", "발표 자료부터"); shot("note")
+    ok("끝난 뒤 홈에는 글이 없음", find("발표 자료부터", 1, True) is None); shot("home"); tap("마지막 녹음 보기"); see("끝난 녹음의 글을 다시 봄", "발표 자료부터"); shot("note")
     ok("휴대폰의 소리를 들을 수 있음", find("휴대폰에 저장된 소리 듣기", 3) is not None)
     # 재생 막대가 계속 움직이는 동안에는 uiautomator가 화면을 읽지 못한다: 소리가 나는지는 시스템에 묻고, 같은 자리를 눌러 멈춘다
     uid = re.search(r"uid:(\d+)", shell(f"pm list packages -U {P}")).group(1)
@@ -424,6 +429,11 @@ def part3():
     tap("휴지통 (1)"); see("휴지통에는 있음", "Demo", 8); shot("trash"); tap("Demo", True); tap("되살리기")
     ok("되살림", until(lambda: not meta(rid).get("deleted_at"), 10)); time.sleep(1.5); tap("뒤로"); time.sleep(1)
     tap("지난 녹음으로 돌아가기"); see("목록에 다시 보임", "Demo"); shot("list")
+    hold("Demo"); see("꾹 누르면 할 일이 나옴", "정확하게 다시 받아쓰기"); shot("hold"); tap("이름 바꾸기"); find("바꾸기"); shell("input text 2"); still("바꾸기")
+    ok("목록에서 이름을 바꿈", until(lambda: meta(rid).get("title") == "Demo2", 10), meta(rid).get("title")); see("목록에도 바뀐 이름", "Demo2")
+    hold("Demo2"); tap("휴지통으로 옮기기"); tap("옮기기"); ok("목록에서 휴지통으로", until(lambda: meta(rid).get("deleted_at"), 10)); time.sleep(1.5)
+    tap("휴지통 (1)"); hold("Demo2"); see("휴지통에서는 지우기도", "완전히 지우기"); tap("되살리기"); ok("목록에서 되살림", until(lambda: not meta(rid).get("deleted_at"), 10)); time.sleep(1.5)
+    tap("지난 녹음으로 돌아가기"); see("다시 보임", "Demo2")
     road.cut(); tap("Demo", True); see("끊기면 까닭을 알려 줌", "노트북에 연결하지 못했어요", 25); shot("offline"); road.up = True
     tap("다시 해 보기"); see("다시 이어짐", "발표 자료부터", 20)
     tap("더보기"); tap("휴지통으로 옮기기"); tap("옮기기"); until(lambda: meta(rid).get("deleted_at"), 10); time.sleep(1.5)
@@ -441,7 +451,7 @@ def part3():
     # 휴대폰에 소리가 없으면 노트북의 소리를 듣는다
     got = []; real_audio = A.find_audio_path
     A.find_audio_path = lambda i: (got.append(i), real_audio(i))[1]
-    tap("글과 통역 보기"); at = find("노트북에 저장된 소리 듣기"); ok("노트북의 소리를 들을 수 있음", at is not None); shot("far")
+    tap("마지막 녹음 보기"); at = find("노트북에 저장된 소리 듣기"); ok("노트북의 소리를 들을 수 있음", at is not None); shot("far")
     shell(f"input tap {at[0]} {at[1]}"); ok("노트북의 소리를 틂", until(playing, 10) and rid in got, got); shot("far-play"); shell(f"input tap {at[0]} {at[1]}")
     ok("다시 누르면 멈춤", until(lambda: not playing(), 8)); A.find_audio_path = real_audio
     # 휴지통 비우기

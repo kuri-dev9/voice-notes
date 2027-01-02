@@ -29,6 +29,7 @@ class SetActivity : Page() {
         v<CheckBox>(R.id.mic).apply { isChecked = Live.otherMic; setOnCheckedChangeListener { _, x -> Live.otherMic = x } }
         on(R.id.clean) { clean() }
         on(R.id.battery) { appInfo() }
+        on(R.id.report) { copy(store.lastReport) }
         on(R.id.version) { check() }
         set(R.id.ver, "시험판 ${packageManager.getPackageInfo(packageName, 0).versionName?.removePrefix("test-")}")
     }
@@ -48,6 +49,7 @@ class SetActivity : Page() {
         v<Button>(R.id.forget).apply { text = if (origin == null) "홈에서 연결하기" else "연결 바꾸기"; isEnabled = Live.state == State.IDLE }
         set(R.id.view, "번역 화면에 보일 말: ${VIEWS[store.view].first}  ▾")
         set(R.id.pace, "나오는 속도: ${paceName(store.calm)}  ▾")
+        show(R.id.report, store.lastReport.isNotEmpty())
         set(R.id.langNote, langNames(store.langs))
         v<View>(R.id.langs).isEnabled = Live.state == State.IDLE
         val l = left
